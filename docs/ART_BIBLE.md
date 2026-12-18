@@ -170,7 +170,7 @@ open with the MCP add-on started.
   A mission that starts at dusk ends in the dark.
   *As built 2026-11-13:* one set of sky states for all biomes, not one per
   biome. Dawn, morning, noon, afternoon, golden hour and dusk are measured
-  from Blender renders. Night, overcast and storm are still set by hand. The
+  from Blender renders. Overcast, storm and night are measured from CC0 Poly Haven sky photographs (`overcast_soil_puresky`, `mud_road_puresky`, `kloppenheim_02_puresky`). The
   sky is fixed for the length of a battle; it does not move on with the turns
   yet.
 - Night is dark. Moon phase follows the date; a new moon under cloud is nearly

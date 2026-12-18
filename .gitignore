@@ -4,3 +4,7 @@
 __pycache__/
 source_assets/blender/creatures/*/renders/*
 !source_assets/blender/creatures/*/renders/contact.png
+# Non-shipped CC0 sky EXRs (fetched via source_assets/polyhaven/skies/SOURCE.md) and generated ribbon PNGs (rebuilt via source_assets/ribbons/build.py)
+source_assets/polyhaven/skies/*.exr
+source_assets/ribbons/*.png
+source_assets/ribbons/bars/*.png

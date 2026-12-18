@@ -29,9 +29,13 @@ sound are generated at runtime by the Rust/macroquad code in `src/`.
   dry_mud_field_001, gravel_road — packed into `assets/ground/*.png`. A sixth
   download, farm_furrows, is kept in `source_assets/polyhaven/` but is not
   used or shipped. See `source_assets/polyhaven/SOURCE.md`.
+  Sky photographs (CC0 1.0, 2k EXRs in `source_assets/polyhaven/skies/`, not
+  shipped; see `source_assets/polyhaven/skies/SOURCE.md`):
+  overcast_soil_puresky, mud_road_puresky, kloppenheim_02_puresky.
 * Sky colours in `assets/sky/looks.txt` are measured from this project's own
-  Blender sky renders in `source_assets/blender/sky/`. No outside sky images
-  are used.
+  Blender sky renders in `source_assets/blender/sky/` for the six clear states,
+  and from the three CC0 Poly Haven sky photographs above for overcast, storm
+  and night.
 
 ## Fonts
 
