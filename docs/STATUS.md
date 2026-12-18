@@ -43,7 +43,7 @@ See `ROADMAP.md`.
 **2026-12-18 (Wave 4 — Package 0 Slices 4 & 5, campaign bug fixes, Package 1a soldier records & Package 1b Trestle reservation):**
 - **Package 0 Slices 4 & 5 (`src/tactical.rs`, `src/tactical/actions.rs`):** extracted pure window-free `Battle::resolve_reach` (`Read`, `Rout`, `Take` at 25 TU with `psi_skill > 0` and LOS validation, wired for both player and alien AI), creature natural melee `Battle::resolve_melee` scaling from `AlienKind.melee` (replacing the `weapons[0]` pistol stand-in while keeping `--self-test` Tender rolls untouched), `Battle::resolve_explosion` & `Battle::resolve_throw`, `Battle::resolve_ground_shot` enforcing LOF and scatter/wall-stop on ground right-click `Cannon`/`Launcher`/blast attacks, unified `Unit::is_stun_knockout()` (`hp > 0 && stun >= max_hp`) across `hit_unit`/`resolve_explosion`/`kill_unit`/`resolve_post_battle`, and `mind_controlled` roster protection in `finalize`.
 - **Campaign bug fixes (`src/main.rs`, `src/base.rs`):** `monthly_tick` (`run_monthly_review`) records `lost = -n.funding` before zeroing `n.funding` (reporting `0` thereafter); `daily_tick` (`Base::consume_studied_captive`) removes studied captives from `captured_aliens` when `STUDY_*` completes so holding cells free up, and `src/base.rs` filters `!a.studied` defensively.
-- **Package 1a & 1b (`src/data.rs`, `src/main.rs`, `MECHANICS.md`, `mechanics.json`, `docs/*`):** added `SoldierHistory`, `recovery_days_for_soldier`, post-battle `missions` increment and `wounded_days` rest recovery (bumping HP on unhurt `+1 stats.health` promotees so they never enter sickbay), and removed land kind `8` (`Trestle`) from `roll_alien` tier `6+` land spawns (`[3, 4, 4, 9]`) while preserving sea `Hulk` (`8`) and reserving fixed-order slots `58`, `69`, and land `8`. **62 unit tests** passing with **0 compiler warnings**.
+- **Package 1a & 1b (`src/data.rs`, `src/main.rs`, `MECHANICS.md`, `mechanics.json`, `docs/*`):** added `SoldierHistory`, `recovery_days_for_soldier`, post-battle `missions` increment and `wounded_days` rest recovery (bumping HP on unhurt `+1 stats.health` promotees so they never enter sickbay), and removed land kind `8` (`Trestle`) from `roll_alien` tier `6+` land spawns (`[3, 4, 4, 9]`) while preserving sea `Hulk` (`8`) and reserving fixed-order slots `58`, `69`, and land `8`. **66 unit tests** passing with **0 compiler warnings**.
 
 ## Third lore session (2026-11-13)
 
@@ -177,7 +177,7 @@ See `ROADMAP.md`.
   `NAMES.md`, `CODE_MAP.md` and `LORE.md` ("Still to decide") have been
   brought in step with the settled decisions through the tenth session
   (battlefield square 2 m, creature looks and footprints, 24 face sliders +
-  age/weight, six portrait stages, 11 ribbon names including `CHARMED`,
+  age/weight, six portrait stages, 11 ribbons names including `CHARMED`,
   weapon flashlight, two flares, and yellow-green Glow).
 
 ## Second lore session (2026-11-13)
