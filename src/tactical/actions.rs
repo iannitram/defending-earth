@@ -783,8 +783,8 @@ impl Battle {
             }
             if dist > 1.6 && self.units[i].tu >= 12.0 && { let n = self.units[i].name.clone(); self.dice.check(&n, "alien moves closer", 40) } {
                 let from = (self.units[i].x.round() as i32, self.units[i].y.round() as i32);
-                let path = self.path_to(from, (self.units[ti].x.round() as i32, self.units[ti].y.round() as i32), self.units[i].tu * 0.6);
-                if path.len() > 1 {
+                let path = self.path_toward(from, (self.units[ti].x.round() as i32, self.units[ti].y.round() as i32), self.units[i].tu * 0.6);
+                if !path.is_empty() {
                     let steps: Vec<(i32, i32)> = path.into_iter().take(3).collect();
                     self.start_move(&g.data, i, &steps);
                     if self.units[i].alive && self.can_overwatch(&g.data, i) { self.units[i].overwatch = true; }
@@ -803,7 +803,7 @@ impl Battle {
                 }).map(|u| (u.x.round() as i32, u.y.round() as i32));
             if let Some((tx, ty)) = target {
                 let from = (self.units[i].x.round() as i32, self.units[i].y.round() as i32);
-                let path = self.path_to(from, (tx, ty), self.units[i].tu);
+                let path = self.path_toward(from, (tx, ty), self.units[i].tu);
                 if !path.is_empty() {
                     let steps: Vec<(i32, i32)> = path.into_iter().take(4).collect();
                     self.start_move(&g.data, i, &steps);
@@ -985,11 +985,15 @@ impl Battle {
                 self.units[i].vis_facing = None;
                 let pending = std::mem::take(&mut self.units[i].vis_reactions);
                 for (sq, reactor, sev) in pending {
-                    // Temporarily place mover's visual pos at `sq` so tracers land on the reaction square.
+                    // Temporarily place mover's visual pos at `sq` and aim reactor's visual facing at `sq`.
                     self.units[i].vis_pos = Some((sq.0 as f32, sq.1 as f32));
+                    let prev_rfacing = self.units[reactor].vis_facing;
+                    let (rx, ry) = self.units[reactor].draw_xy();
+                    self.units[reactor].vis_facing = Some(facing_angle(sq.0 as f32 - rx, sq.1 as f32 - ry));
                     let rname = self.units[reactor].name.clone();
                     self.log(format!("{} REACTION FIRE!", rname), AMBER);
                     self.play_shot(g, &sev);
+                    self.units[reactor].vis_facing = prev_rfacing;
                 }
                 self.units[i].vis_pos = None;
             }
@@ -1042,9 +1046,13 @@ impl Battle {
                 }
                 let had_reactions = !pending_here.is_empty();
                 for (reactor, sev) in pending_here {
+                    let prev_rfacing = self.units[reactor].vis_facing;
+                    let (rx, ry) = self.units[reactor].draw_xy();
+                    self.units[reactor].vis_facing = Some(facing_angle(tx as f32 - rx, ty as f32 - ry));
                     let rname = self.units[reactor].name.clone();
                     self.log(format!("{} REACTION FIRE!", rname), AMBER);
                     self.play_shot(g, &sev);
+                    self.units[reactor].vis_facing = prev_rfacing;
                 }
                 if self.units[i].path.is_empty() {
                     self.units[i].vis_pos = None;
