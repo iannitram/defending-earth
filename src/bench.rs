@@ -77,6 +77,7 @@ pub struct SingleBattleSummary {
     pub overwatch_reaction_shots: u32,
     pub hearth_deployed: u32,
     pub hearth_kia: u32,
+    pub hearth_lost_alive: u32,
     pub hearth_unconscious: u32,
     pub hearth_wounded: u32,
     pub aliens_deployed: u32,
@@ -110,6 +111,7 @@ pub struct BenchReport {
     pub stray_kill_incidents: u32,
     pub overwatch_reaction_shots: u32,
     pub hearth_kia: u32,
+    pub hearth_lost_alive: u32,
     pub hearth_unconscious: u32,
     pub hearth_wounded: u32,
     pub aliens_killed: u32,
@@ -646,9 +648,10 @@ fn step_hearth_turn_headless(b: &mut Battle, data: &GameData, counter: &mut Roun
                     .count()
                     >= 2;
                 let snap_odds = b.shot_odds(data, i, ti, ShotMode::Snap);
+                let max_hearth_throw = (b.max_throw_range() - 1.0).max(4.5);
                 if !tried_throw
                     && b.units[i].grenades > 0
-                    && (4.5..=11.0).contains(&dist)
+                    && (4.5..=max_hearth_throw).contains(&dist)
                     && (clustered || snap_odds.blocked || snap_odds.percent < 28)
                     && !friendly_near_tile(b, Side::Player, tx, ty, 4.2)
                 {
@@ -875,6 +878,14 @@ fn step_alien_ai_with_counter(b: &mut Battle, data: &GameData, counter: &mut Rou
         if !b.units[i].alive || b.units[i].side != Side::Alien || b.units[i].tu <= 0.0 {
             continue;
         }
+        if b.apply_creature_ai_hook(data, i) {
+            b.compute_visibility();
+            b.check_end();
+            if i < b.units.len() && b.units[i].alive && b.can_overwatch(data, i) {
+                b.units[i].overwatch = true;
+            }
+            continue;
+        }
 
         let mut best: Option<(usize, f32)> = None;
         for j in 0..b.units.len() {
@@ -919,7 +930,7 @@ fn step_alien_ai_with_counter(b: &mut Battle, data: &GameData, counter: &mut Rou
                 }
             }
             if b.units[i].grenades > 0
-                && (3.5..=12.0).contains(&dist)
+                && (3.5..=b.max_throw_range()).contains(&dist)
                 && b.units[i].tu >= (b.units[i].max_tu / 4.0).max(1.0)
                 && {
                     let n = b.units[i].name.clone();
@@ -1075,7 +1086,12 @@ pub fn run_single_battle_headless(
         Phase::Player | Phase::Alien => BenchOutcomeKind::Timeout,
     };
 
-    let (victory, kills, lost, live_captured, _survivors) = b.resolve_post_battle(&mut soldiers);
+    let post = b.resolve_post_battle_outcome(&mut soldiers);
+    let victory = post.victory;
+    let kills = post.kills;
+    let hearth_kia = post.kia;
+    let hearth_lost_alive = post.lost_alive.len() as u32;
+    let live_captured = post.live_captured;
     let hearth_unconscious = b
         .units
         .iter()
@@ -1132,7 +1148,8 @@ pub fn run_single_battle_headless(
         stray_kill_incidents,
         overwatch_reaction_shots: b.reaction_shots,
         hearth_deployed,
-        hearth_kia: lost,
+        hearth_kia,
+        hearth_lost_alive,
         hearth_unconscious,
         hearth_wounded,
         aliens_deployed,
@@ -1170,6 +1187,7 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
     let mut stray_kill_incidents = 0u32;
     let mut overwatch_reaction_shots = 0u32;
     let mut hearth_kia = 0u32;
+    let mut hearth_lost_alive = 0u32;
     let mut hearth_unconscious = 0u32;
     let mut hearth_wounded = 0u32;
     let mut aliens_killed = 0u32;
@@ -1216,6 +1234,7 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
         stray_kill_incidents += summary.stray_kill_incidents;
         overwatch_reaction_shots += summary.overwatch_reaction_shots;
         hearth_kia += summary.hearth_kia;
+        hearth_lost_alive += summary.hearth_lost_alive;
         hearth_unconscious += summary.hearth_unconscious;
         hearth_wounded += summary.hearth_wounded;
         aliens_killed += summary.aliens_killed;
@@ -1258,6 +1277,7 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
         stray_kill_incidents,
         overwatch_reaction_shots,
         hearth_kia,
+        hearth_lost_alive,
         hearth_unconscious,
         hearth_wounded,
         aliens_killed,
@@ -1295,7 +1315,7 @@ Cover hits:               {} ({} friendly unit, {} scenery)
 Stray rounds:             {} ({} stray unit hits, {} stray kills)
 Friendly-fire incidents:  {}
 Overwatch reaction shots: {}
-Hearth casualties:        {} KIA, {} unconscious, {} wounded survivors
+Hearth casualties:        {} KIA, {} lost alive, {} unconscious, {} wounded survivors
 Enemy casualties:         {} killed, {} stunned or captured
 Panics:                   {}
 Total logged dice rolls:  {}
@@ -1323,6 +1343,7 @@ Total logged dice rolls:  {}
         r.friendly_fire_incidents,
         r.overwatch_reaction_shots,
         r.hearth_kia,
+        r.hearth_lost_alive,
         r.hearth_unconscious,
         r.hearth_wounded,
         r.aliens_killed,
@@ -1355,6 +1376,7 @@ pub fn bench_report_to_json(r: &BenchReport) -> String {
                 "overwatch_reaction_shots": b.overwatch_reaction_shots,
                 "hearth_deployed": b.hearth_deployed,
                 "hearth_kia": b.hearth_kia,
+                "hearth_lost_alive": b.hearth_lost_alive,
                 "hearth_unconscious": b.hearth_unconscious,
                 "hearth_wounded": b.hearth_wounded,
                 "aliens_deployed": b.aliens_deployed,
@@ -1393,6 +1415,7 @@ pub fn bench_report_to_json(r: &BenchReport) -> String {
         "stray_kill_incidents": r.stray_kill_incidents,
         "overwatch_reaction_shots": r.overwatch_reaction_shots,
         "hearth_kia": r.hearth_kia,
+        "hearth_lost_alive": r.hearth_lost_alive,
         "hearth_unconscious": r.hearth_unconscious,
         "hearth_wounded": r.hearth_wounded,
         "aliens_killed": r.aliens_killed,
@@ -1543,6 +1566,7 @@ mod tests {
                 assert!(b.turns >= 1 && b.turns <= cfg.max_turns);
                 assert_eq!(b.hearth_deployed, 8);
                 assert!(b.hearth_kia + b.hearth_unconscious <= b.hearth_deployed);
+                assert!(b.hearth_kia + b.hearth_lost_alive <= b.hearth_deployed);
                 assert!(b.hearth_wounded <= b.hearth_deployed - b.hearth_kia);
                 assert_eq!(
                     b.aliens_deployed,
@@ -1550,9 +1574,10 @@ mod tests {
                 );
                 if b.outcome == BenchOutcomeKind::HearthWin {
                     assert_eq!(b.aliens_remaining, 0);
+                    assert_eq!(b.hearth_lost_alive, 0);
                 }
                 if b.outcome == BenchOutcomeKind::HearthLoss {
-                    assert_eq!(b.hearth_kia + b.hearth_unconscious, b.hearth_deployed);
+                    assert_eq!(b.hearth_kia + b.hearth_lost_alive, b.hearth_deployed);
                 }
                 assert!(b.aimed_hits + b.cover_hits_friend + b.cover_hits_scenery + b.stray_rounds <= b.shots_fired);
                 sum_rolls += b.logged_rolls;
@@ -1591,5 +1616,60 @@ mod tests {
             assert_eq!(b.turns, 1);
         }
         assert_eq!(rep.hearth_wins + rep.hearth_losses + rep.timeouts, 3);
+    }
+
+    #[test]
+    fn bench_defeat_accounting_separates_kia_from_abducted_and_taken_without_double_counting() {
+        let data = GameData::load();
+        let mut setup_dice = Dice::from_seed(0xC0DE_5001);
+        let mut next_id = 1usize;
+        let (mut soldiers, spec) = build_bench_setup(&data, &mut setup_dice, &mut next_id, 1, 2, false);
+        let mut b = Battle::new_headless(&data, 0xC0DE_5001, 1, &soldiers, spec, 0xBEEF);
+
+        // 8 deployed soldiers on a non-withdrawn defeat:
+        // - 3 KIA (hp = 0, alive = false)
+        // - 2 stun-unconscious -> Abducted (hp > 0, stun = max_hp, alive = false)
+        // - 2 Reach-controlled -> Taken (hp > 0, side = Side::Alien, mind_controlled = true)
+        // - 1 conscious stranded -> LeftBehind (hp > 0, alive = true)
+        let player_indices: Vec<usize> = b
+            .units
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| !u.is_alien_roster())
+            .map(|(idx, _)| idx)
+            .collect();
+        assert_eq!(player_indices.len(), 8);
+
+        for &u in &player_indices[0..3] {
+            b.units[u].hp = 0;
+            b.units[u].alive = false;
+        }
+        for &u in &player_indices[3..5] {
+            b.units[u].hp = 12;
+            b.units[u].stun = b.units[u].max_hp;
+            b.units[u].alive = false;
+        }
+        for &u in &player_indices[5..7] {
+            b.units[u].hp = 20;
+            b.units[u].side = Side::Alien;
+            b.units[u].mind_controlled = true;
+            b.units[u].alive = true;
+        }
+        b.units[player_indices[7]].hp = 18;
+        b.units[player_indices[7]].alive = true;
+        b.phase = Phase::Defeat;
+
+        let post = b.resolve_post_battle_outcome(&mut soldiers);
+        let hearth_unconscious = b
+            .units
+            .iter()
+            .filter(|u| !u.is_alien_roster() && !u.alive && u.is_stun_knockout())
+            .count() as u32;
+        assert_eq!(post.kia, 3);
+        assert_eq!(post.lost_alive.len(), 5);
+        assert_eq!(post.lost, 8);
+        assert_eq!(hearth_unconscious, 2);
+        assert!(post.kia + hearth_unconscious <= 8, "KIA must never double-count stun-unconscious soldiers");
+        assert_eq!(post.kia + post.lost_alive.len() as u32, 8);
     }
 }

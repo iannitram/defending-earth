@@ -26,6 +26,7 @@ const MAX_SEED_INPUT_CHARS: usize = 22;
 /// Persistent UI state for the campaign seed input bar and debrief `ROLL LOG` modal.
 #[derive(Clone, Debug, Default)]
 pub struct DebriefUiState {
+    pub pending_seed: Option<u64>,
     pub seed_input: String,
     pub seed_editing: bool,
     pub roll_log_open: bool,
@@ -34,7 +35,32 @@ pub struct DebriefUiState {
 }
 
 impl DebriefUiState {
+    /// Prepares a fresh or CLI-pinned seed for `Screen::CampaignSelect` without mutating `Game.dbg_seed`.
+    pub fn prepare_campaign_select(&mut self, cli_seed: Option<u64>, salt: u64) -> u64 {
+        let seed = cli_seed.unwrap_or_else(|| fresh_clock_seed(salt));
+        self.pending_seed = Some(seed);
+        self.seed_input = seed.to_string();
+        self.seed_editing = false;
+        seed
+    }
+
+    /// Consumes any seed staged on `Screen::CampaignSelect` (including un-committed valid text in `seed_input`),
+    /// otherwise falling back to `cli_seed` (`--seed`) or `fallback_clock()`.
+    pub fn take_campaign_seed(&mut self, cli_seed: Option<u64>, fallback_clock: impl FnOnce() -> u64) -> u64 {
+        if self.pending_seed.is_some() {
+            if let Some(typed) = parse_seed_input(&self.seed_input) {
+                self.pending_seed = None;
+                return typed;
+            }
+        }
+        if let Some(seed) = self.pending_seed.take() {
+            return seed;
+        }
+        cli_seed.unwrap_or_else(fallback_clock)
+    }
+
     pub fn on_new_campaign(&mut self, seed: u64) {
+        self.pending_seed = None;
         self.seed_input = seed.to_string();
         self.seed_editing = false;
         self.roll_log_open = false;
@@ -252,11 +278,10 @@ fn fresh_clock_seed(salt: u64) -> u64 {
 
 /// Draws the `CAMPAIGN SEED` bar and `NEW SEED` button on `Screen::CampaignSelect`.
 pub fn draw_seed_bar(g: &mut Game) {
-    if !g.debrief_ui.seed_editing && g.debrief_ui.seed_input.is_empty() {
-        let active = g.dbg_seed.unwrap_or(g.campaign_seed);
-        g.dbg_seed = Some(active);
+    if g.debrief_ui.pending_seed.is_none() {
+        let salt = g.frame ^ g.campaign_seed.rotate_left(13);
+        let active = g.debrief_ui.prepare_campaign_select(g.dbg_seed, salt);
         g.campaign_seed = active;
-        g.debrief_ui.seed_input = active.to_string();
     }
 
     let w = screen_width();
@@ -294,7 +319,7 @@ pub fn draw_seed_bar(g: &mut Game) {
 
     if button(&g.ui, new_btn_r, "NEW SEED", Btn::Normal, true) {
         let fresh = fresh_clock_seed(g.frame ^ g.campaign_seed.rotate_left(13));
-        g.dbg_seed = Some(fresh);
+        g.debrief_ui.pending_seed = Some(fresh);
         g.campaign_seed = fresh;
         g.debrief_ui.seed_input = fresh.to_string();
         g.debrief_ui.seed_editing = false;
@@ -307,11 +332,11 @@ pub fn draw_seed_bar(g: &mut Game) {
             }
         } else if g.debrief_ui.seed_editing {
             if let Some(valid) = parse_seed_input(&g.debrief_ui.seed_input) {
-                g.dbg_seed = Some(valid);
+                g.debrief_ui.pending_seed = Some(valid);
                 g.campaign_seed = valid;
             } else {
-                let fallback = g.dbg_seed.unwrap_or(g.campaign_seed);
-                g.dbg_seed = Some(fallback);
+                let fallback = g.debrief_ui.pending_seed.or(g.dbg_seed).unwrap_or(g.campaign_seed);
+                g.debrief_ui.pending_seed = Some(fallback);
                 g.debrief_ui.seed_input = fallback.to_string();
             }
             g.debrief_ui.seed_editing = false;
@@ -329,22 +354,22 @@ pub fn draw_seed_bar(g: &mut Game) {
             g.debrief_ui.seed_input.pop();
         }
         if let Some(valid) = parse_seed_input(&g.debrief_ui.seed_input) {
-            g.dbg_seed = Some(valid);
+            g.debrief_ui.pending_seed = Some(valid);
             g.campaign_seed = valid;
         }
         if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
             if let Some(valid) = parse_seed_input(&g.debrief_ui.seed_input) {
-                g.dbg_seed = Some(valid);
+                g.debrief_ui.pending_seed = Some(valid);
                 g.campaign_seed = valid;
             } else {
-                let fallback = g.dbg_seed.unwrap_or(g.campaign_seed);
-                g.dbg_seed = Some(fallback);
+                let fallback = g.debrief_ui.pending_seed.or(g.dbg_seed).unwrap_or(g.campaign_seed);
+                g.debrief_ui.pending_seed = Some(fallback);
                 g.debrief_ui.seed_input = fallback.to_string();
             }
             g.debrief_ui.seed_editing = false;
         } else if is_key_pressed(KeyCode::Escape) {
-            let fallback = g.dbg_seed.unwrap_or(g.campaign_seed);
-            g.dbg_seed = Some(fallback);
+            let fallback = g.debrief_ui.pending_seed.or(g.dbg_seed).unwrap_or(g.campaign_seed);
+            g.debrief_ui.pending_seed = Some(fallback);
             g.debrief_ui.seed_input = fallback.to_string();
             g.debrief_ui.seed_editing = false;
         }
@@ -819,5 +844,38 @@ mod tests {
         };
         let line = format_incident_line(&inc);
         assert_eq!(line, "T3 FRIENDLY FIRE: Claire Harper hit Nikolai Volkov (WOUNDED)");
+    }
+
+    #[test]
+    fn seed_lifecycle_keeps_cli_seed_clean_and_rolls_fresh_seeds_across_campaigns() {
+        let mut ui = DebriefUiState::default();
+        let cli_seed: Option<u64> = None;
+
+        // Campaign 1: enter CampaignSelect without `--seed`, type a custom hex seed, and launch.
+        let s1 = ui.prepare_campaign_select(cli_seed, 101);
+        assert_eq!(ui.pending_seed, Some(s1));
+        ui.seed_editing = true;
+        ui.seed_input = "0x5EED_CAFE".to_string();
+        let chosen1 = ui.take_campaign_seed(cli_seed, || 999_999);
+        assert_eq!(chosen1, 0x5EED_CAFE);
+        ui.on_new_campaign(chosen1);
+        assert!(ui.pending_seed.is_none());
+        assert!(!ui.seed_editing);
+
+        // Campaign 2: direct `new_campaign` without `--seed` must NOT reuse `0x5EED_CAFE`.
+        let direct2 = ui.take_campaign_seed(cli_seed, || 777_777);
+        assert_eq!(direct2, 777_777);
+        ui.on_new_campaign(direct2);
+
+        // Campaign 3: re-entering CampaignSelect without `--seed` rolls a fresh clock seed, not `0x5EED_CAFE`.
+        let s3 = ui.prepare_campaign_select(cli_seed, 202);
+        assert_ne!(s3, 0x5EED_CAFE);
+        let chosen3 = ui.take_campaign_seed(cli_seed, || 0);
+        assert_eq!(chosen3, s3);
+
+        // When `--seed 4242` IS passed on CLI, prepare_campaign_select defaults to `4242`.
+        let s_cli = ui.prepare_campaign_select(Some(4242), 303);
+        assert_eq!(s_cli, 4242);
+        assert_eq!(ui.take_campaign_seed(Some(4242), || 0), 4242);
     }
 }
