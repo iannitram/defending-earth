@@ -195,7 +195,7 @@ Friendly fire and incidents:
 | 8 | Mineral | Cinder |
 | 9 | Slick | Brooder, Silt |
 | 10 | Beast hide | Gorger, Hulk |
-| 11 | Machine plate | Trestle (to be removed, see section 14) |
+| 11 | Machine plate | Reserved (former Trestle; kept so column indices stay fixed, see section 14) |
 | 12 | Drone casing | Lathe, Lamp |
 | 13 | Pressure shell | Bell |
 
@@ -276,7 +276,7 @@ Promotion happens at the monthly review (**under review for 2.0**):
 * Open places go to the highest merit: `(missions + kills) × 10` plus the sum
   of TU, health, stamina, reactions, firing, throwing, strength and bravery.
 
-A wounded soldier is out for a number of days and returns at full health.
+Each soldier also carries a persistent `SoldierHistory` (`missions`, `times_wounded`, `times_panicked`, `friends_lost`, `kills_by_kind`). After a mission, `recovery_days_for_soldier` assigns `1..=21` days of sickbay rest (`ceil(missing_hp / 5) + wounds * 3`, capped at `21`; tuning constants marked to settle) whenever a survivor took health loss or open wounds, and `daily_tick` counts `wounded_days` down to `0` and restores full health.
 
 ## 9. Morale, panic and leadership
 
@@ -420,7 +420,7 @@ Land:
 | 5 | Brooder | 84 | 96 | 66 | 100 | 30/26/26/22/14 | 9 | 40 | 0 | NATURAL WEAPON | 75 | no |
 | 6 | Lathe | 105 | 58 | 58 | 76 | 32/28/28/24/20 | 12 | 95 | 0 | ARC TORCH | 0 | yes |
 | 7 | Gorger | 150 | 70 | 55 | 95 | 26/24/24/20/6 | 10 | 15 | 0 | NATURAL WEAPON | 85 | no |
-| 8 | Trestle | 115 | 50 | 52 | 78 | 120/100/100/70/60 | 11 | 95 | 0 | ARC TORCH | 0 | no |
+| 8 | Trestle *(reserved, not spawned)* | 115 | 50 | 52 | 78 | 120/100/100/70/60 | 11 | 95 | 0 | ARC TORCH | 0 | no |
 | 9 | Bloat | 60 | 64 | 38 | 60 | 14/14/14/14/14 | 4 | 35 | 0 | ARC STYLUS | 0 | yes |
 | 10 | Cinder | 95 | 34 | 30 | 85 | 60/48/48/40/15 | 8 | 80 | 0 | NATURAL WEAPON | 70 | no |
 
@@ -441,10 +441,7 @@ Sea:
 Which kinds appear depends on how far the campaign has gone
 (`src/main.rs` `roll_alien`). Cinder is in no spawn pool yet.
 
-The land table shows what the code runs today. `docs/LORE.md` has since
-decided changes that are not built: the Trestle is dropped as a unit (it is
-still in the code and can still appear), and the Maul, Brooder, Lathe, Kite,
-Bloat, Cinder and Gorger get rules of their own. See section 26.
+The land table keeps fixed kind indices `0..=10`: land kind `8` (`Trestle`) is removed from `roll_alien` spawn pools and kept only as a reserved row (along with `SURFACE_ITEMS` slots `58` and `69`) so no fixed index shifts. The Maul, Brooder, Lathe, Kite, Bloat, Cinder and Gorger still await their species-specific rules in later packages. See section 26.
 
 ## 15. Weapons
 
@@ -706,7 +703,7 @@ UNDERTOW:
 | LIVE STUDY: MANTLE | 230 | a live Mantle | Mantle file |
 | LIVE STUDY: DEACON | 330 | a live Deacon | Deacon file |
 
-A live study uses up the captive.
+A live study uses up the captive and removes it from `Base.captured_aliens`, freeing its holding cell.
 
 ## 22. Workshop
 
@@ -750,7 +747,7 @@ Each month, for each funding state or group:
 * Otherwise no change. Funding never drops below $40,000 while the member
   stays.
 * A member with satisfaction below 15 and panic of 70 or more signs SEPARATE
-  TERMS and pays nothing from then on.
+  TERMS, recording `-old_funding` as that month's `last_delta` before zeroing funding (`0` thereafter).
 
 Assembly rating from the running score: above 500 EXCELLENT, above 0 GOOD,
 above −300 SATISFACTORY, above −600 POOR, otherwise TERRIBLE. Debt beyond
@@ -819,7 +816,7 @@ the game yet. The build order is the game systems track in `docs/ROADMAP.md`.
 * **Weapons.** Two more starting weapons for close range: SHOTGUN and KNIFE.
 * **Base modules.** MESS HALL, SCRUB ROOM and REFUGEE QUARTERS.
 * **Creatures.**
-  * The Trestle is removed as a unit. Its job is folded into the Brooder.
+  * The Trestle is removed from land spawn pools (Package 1b built: land kind `8` and item slots `58`/`69` remain reserved in place). Its job is folded into the Brooder.
   * Maul: an animal with no weapon. It blasts magma, eats bodies and dropped
     kit, and its corpse gives more SLAG the fuller it was. A Registrar
     control spike sits in its core. Destroy the spike and the Maul turns
