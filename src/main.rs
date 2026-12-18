@@ -250,6 +250,61 @@ impl Base {
         self.facilities.iter().filter(|f| f.ftype == FacilityType::Holding && f.days_left == 0).count() * 8
     }
 
+    /// Number of unstudied live captives currently occupying holding cells.
+    pub fn live_captive_count(&self) -> usize {
+        self.captured_aliens.iter().filter(|a| !a.studied).count()
+    }
+
+    /// True when at least one unstudied live captive matches `species_upper`.
+    pub fn has_live_captive_matching(&self, species_upper: &str) -> bool {
+        self.captured_aliens
+            .iter()
+            .any(|a| !a.studied && a.name.to_uppercase().contains(species_upper))
+    }
+
+    /// Admits new live captives up to remaining holding capacity, returning `(admitted, lost)`.
+    pub fn admit_live_captives(&mut self, incoming: Vec<CapturedAlienSpec>) -> (usize, usize) {
+        let cap = self.holding_cap();
+        let current = self.live_captive_count();
+        let free_slots = cap.saturating_sub(current);
+        let mut admitted = 0;
+        let mut lost = 0;
+        for mut alien in incoming {
+            alien.studied = false;
+            if admitted < free_slots {
+                self.captured_aliens.push(alien);
+                admitted += 1;
+            } else {
+                lost += 1;
+            }
+        }
+        (admitted, lost)
+    }
+
+    /// Consumes and removes one unstudied captive matching `species_upper` when a `STUDY_*` topic finishes.
+    pub fn consume_studied_captive(&mut self, species_upper: &str) -> bool {
+        if let Some(pos) = self
+            .captured_aliens
+            .iter()
+            .position(|a| !a.studied && a.name.to_uppercase().contains(species_upper))
+        {
+            self.captured_aliens.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Removes one unstudied live captive when liquidated on the salvage market.
+    pub fn sell_one_live_captive(&mut self) -> bool {
+        if let Some(pos) = self.captured_aliens.iter().position(|a| !a.studied) {
+            self.captured_aliens.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn can_build(&self, ftype: FacilityType, x: usize, y: usize) -> Result<(), &'static str> {
         let def = facility_def(ftype);
         if x + def.size > 6 || y + def.size > 6 { return Err("OUT OF BOUNDS"); }
@@ -705,18 +760,10 @@ impl Game {
         self.data.weapons.iter().position(|w| w.name == name).unwrap_or(0)
     }
     pub fn make_soldier(&mut self) -> Soldier {
-        let mut gen = self.dice.generator("recruit");
-        let look = Look::random(&mut gen);
-        let name = look.name(&mut gen);
-        let stats = Stats::recruit(&mut gen);
-        let hp = stats.health;
-        let id = self.next_id();
-        Soldier {
-            id, name, look, stats, rank: 0, missions: 0, kills: 0,
-            weapon: self.weapon_index("SERVICE RIFLE"), ammo: 20, spare: 2, armor: 0,
-            hp, stun: 0, wounds: 0, dead: false, wounded_days: 0, assigned: true,
-            grenades: 2, smoke_grenades: 1, medkits: 1, tu: 0,
-        }
+        let mut next_id = self.next_id;
+        let s = make_soldier_with_dice(&mut self.dice, &mut next_id, &self.data);
+        self.next_id = next_id;
+        s
     }
 
     pub fn campaign_progress(&self) -> f32 { (self.missions_won as f32 / 12.0).min(1.0) }
@@ -916,13 +963,7 @@ impl Game {
     }
 
     pub fn roll_alien(&mut self, underwater: bool, tier: u32) -> u8 {
-        if underwater {
-            let pool: &[u8] = match tier { 0..=1 => &[0, 0, 1, 1, 5], 2..=3 => &[1, 2, 2, 5, 6], _ => &[2, 2, 3, 4, 7, 8] };
-            pool[self.dice.index("campaign", "alien kind", pool.len())]
-        } else {
-            let pool: &[u8] = match tier { 0..=1 => &[0, 0, 1, 5], 2..=3 => &[1, 2, 2, 6], 4..=5 => &[2, 3, 3, 7], _ => &[3, 4, 4, 8, 9] };
-            pool[self.dice.index("campaign", "alien kind", pool.len())]
-        }
+        roll_alien_with_dice(&mut self.dice, underwater, tier)
     }
 
     pub fn make_final_mission(&mut self, underwater: bool) {
@@ -957,21 +998,11 @@ impl Game {
 
             // Handle live captured alien specimens
             if !live_captured.is_empty() {
-                let mut admitted = 0;
-                let mut died = 0;
-                if let Some(b) = self.bases.get_mut(self.selected_base) {
-                    let cap = b.holding_cap();
-                    let current = b.captured_aliens.len();
-                    let free_slots = cap.saturating_sub(current);
-                    for alien in live_captured {
-                        if admitted < free_slots {
-                            b.captured_aliens.push(alien);
-                            admitted += 1;
-                        } else {
-                            died += 1;
-                        }
-                    }
-                }
+                let (admitted, died) = if let Some(b) = self.bases.get_mut(self.selected_base) {
+                    b.admit_live_captives(live_captured)
+                } else {
+                    (0, live_captured.len())
+                };
                 if admitted > 0 {
                     self.log(format!("LIVE CAPTIVES RECOVERED: {} MOVED TO HOLDING.", admitted), ui::GREEN);
                 }
@@ -979,19 +1010,8 @@ impl Game {
                     self.log("LIVE CAPTIVE LOST: NO ROOM IN HOLDING.", ui::RED);
                 }
             }
-            // Surviving soldiers gain combat stat increases based on survival and kills!
-            for s in self.soldiers.iter_mut() {
-                if s.assigned && !s.dead {
-                    s.stats.health = (s.stats.health + 1).min(80);
-                    s.stats.tu = (s.stats.tu + 1).min(80);
-                    s.stats.stamina = (s.stats.stamina + 2).min(100);
-                    s.stats.reactions = (s.stats.reactions + 1).min(100);
-                    s.stats.firing = (s.stats.firing + 2).min(120);
-                    s.stats.throwing = (s.stats.throwing + 1).min(120);
-                    s.stats.strength = (s.stats.strength + 1).min(70);
-                    s.stats.bravery = (s.stats.bravery + 5).min(100);
-                }
-            }
+            // Package 1a: update mission history, sickbay rest, and victory stat gains for deployed survivors
+            update_deployed_survivors_after_battle(&mut self.soldiers, true, lost);
             // Materials and enemy tools brought back go into the active base
             if let Some(b) = self.bases.get_mut(self.selected_base) {
                 b.add_item("ALIEN CORPSE", kills as i32);
@@ -1047,6 +1067,8 @@ impl Game {
                 self.make_final_mission(false);
             }
         } else {
+            // Package 1a: surviving deployed soldiers still served on the mission and rest if wounded
+            update_deployed_survivors_after_battle(&mut self.soldiers, false, lost);
             self.score -= 60;
             if let Some(s_idx) = site {
                 if let Some(s) = self.sites.get(s_idx) {
@@ -1071,101 +1093,20 @@ impl Game {
 
     pub fn monthly_tick(&mut self) {
         if self.date.month != self.last_month {
-            let mut report = MonthlyReport::default();
-            report.month = self.last_month;
-            report.year = self.date.year;
-            report.score = self.score;
-
-            // 1. National Funding
-            let mut total_inc = 0i64;
-            for n in self.nations.iter_mut() {
-                if n.pact_signed {
-                    report.nation_changes.push((n.name.clone(), 0, -n.funding));
-                    continue;
-                }
-                let net_act = n.defence_activity - n.alien_activity;
-                // Funding change per state: a random 0–14 percent plus 5 percent
-                let pct = (5 + self.dice.range(&n.name, "funding change", 0, 16)) as f64 / 100.0;
-                let delta = if net_act > 30 || n.satisfaction >= 80 {
-                    n.satisfaction = (n.satisfaction + 8).min(100);
-                    n.panic = (n.panic - 15).max(0);
-                    (n.funding as f64 * pct) as i64
-                } else if net_act < -30 || n.panic > 50 {
-                    n.satisfaction = (n.satisfaction - 15).max(0);
-                    n.panic = (n.panic + 18).min(100);
-                    -((n.funding as f64 * pct) as i64)
-                } else {
-                    0
-                };
-                if n.satisfaction < 15 && n.panic >= 70 {
-                    n.pact_signed = true;
-                    n.funding = 0;
-                    n.last_delta = -n.funding;
-                    report.nation_changes.push((n.name.clone(), 0, -n.funding));
-                    continue;
-                }
-                n.funding = (n.funding + delta).max(40_000);
-                n.last_delta = delta;
-                n.defence_activity = 0;
-                n.alien_activity = 0;
-                total_inc += n.funding;
-                report.nation_changes.push((n.name.clone(), n.funding, delta));
+            let (report, logs) = run_monthly_review(
+                self.last_month,
+                self.date.year,
+                self.score,
+                &mut self.funds,
+                &mut self.last_funding,
+                &mut self.nations,
+                &self.bases,
+                &mut self.soldiers,
+                &mut self.dice,
+            );
+            for (msg, col) in logs {
+                self.log(msg, col);
             }
-            report.total_funding = total_inc;
-
-            // 2. Expenses
-            let mut fac_maint = 0i64;
-            let mut craft_maint = 0i64;
-            let mut total_sci = 0i32;
-            let mut total_eng = 0i32;
-            for b in &self.bases {
-                fac_maint += b.monthly_upkeep();
-                for c in &b.craft {
-                    craft_maint += craft_def(c.ctype).upkeep;
-                }
-                total_sci += b.scientists;
-                total_eng += b.engineers;
-            }
-            let sold_sal = self.soldiers.iter().filter(|s| !s.dead).count() as i64 * 20_000;
-            let sci_sal = total_sci as i64 * 30_000;
-            let eng_sal = total_eng as i64 * 25_000;
-
-            report.facility_maint = fac_maint;
-            report.craft_maint = craft_maint;
-            report.soldier_salaries = sold_sal;
-            report.scientist_salaries = sci_sal;
-            report.engineer_salaries = eng_sal;
-            report.total_expenses = fac_maint + craft_maint + sold_sal + sci_sal + eng_sal;
-            report.net_balance = report.total_funding - report.total_expenses;
-
-            self.funds += report.net_balance;
-            self.last_funding = report.total_funding;
-
-            // 3. Assembly rating
-            report.rating = if self.score > 500 {
-                "EXCELLENT"
-            } else if self.score > 0 {
-                "GOOD"
-            } else if self.score > -300 {
-                "SATISFACTORY"
-            } else if self.score > -600 {
-                "POOR"
-            } else {
-                "TERRIBLE"
-            };
-
-            // Debt and termination rules
-            if self.funds < -1_000_000 {
-                self.log("WARNING: THE ASSEMBLY HAS SERVED A DEFICIT NOTICE. DEBT EXCEEDS $1,000,000.", AMBER);
-            }
-
-            // 4. Force-wide promotions
-            let awards = evaluate_force_promotions(&mut self.soldiers);
-            for a in awards {
-                report.promotions.push(format!("{} PROMOTED TO {}", a.name, RANKS[a.new_rank as usize]));
-                self.log(format!("PROMOTION: {} -> {}", a.name, RANKS[a.new_rank as usize]), CYAN);
-            }
-
             self.last_month = self.date.month;
             self.last_report = Some(report);
             self.screen = Screen::AssemblyReport;
@@ -1217,9 +1158,7 @@ impl Game {
                     self.log(format!("LIVE STUDY COMPLETE: {}. The subject did not survive it.", tid), ui::GREEN);
                     if let Some(b) = self.bases.get_mut(b_idx) {
                         let key = tid.trim_start_matches("STUDY_").replace('_', " ");
-                        if let Some(pos) = b.captured_aliens.iter().position(|a| a.name.to_uppercase().contains(&key) && !a.studied) {
-                            b.captured_aliens[pos].studied = true;
-                        }
+                        b.consume_studied_captive(&key);
                     }
                 } else {
                     self.log(format!("RESEARCH COMPLETE: {}", tid), CYAN);
@@ -2262,7 +2201,8 @@ impl Game {
             ("NET MONTHLY BALANCE", format!("{}${ }", if rep.net_balance >= 0 { "+" } else { "-" }, fmt_money(rep.net_balance.abs())), if rep.net_balance >= 0 { ui::GREEN } else { ui::RED }),
         ];
 
-        for (item, val, col) in statement {
+        for (item, val, col)) in statement.into_iter().map(|(a, b, c)| (a, (b, c))) {
+            let (val, col) = val;
             self.ui.text(fx + 6.0, fy + 12.0, 10.0, TEXT, item);
             self.ui.bold(fx + col_w - self.ui.bwidth(11.0, &val) - 6.0, fy + 12.0, 11.0, col, &val);
             fy += 24.0;
@@ -2526,5 +2466,380 @@ fn window_conf() -> Conf {
             ..Default::default()
         },
         ..Default::default()
+    }
+}
+
+pub(crate) const DEPLOYED_SQUAD_CAP: usize = 8;
+
+pub(crate) fn make_soldier_with_dice(dice: &mut Dice, next_id: &mut usize, data: &GameData) -> Soldier {
+    let mut gen = dice.generator("recruit");
+    let look = Look::random(&mut gen);
+    let name = look.name(&mut gen);
+    let stats = Stats::recruit(&mut gen);
+    let hp = stats.health;
+    let id = *next_id;
+    *next_id += 1;
+    let weapon = data.weapons.iter().position(|w| w.name == "SERVICE RIFLE").unwrap_or(0);
+    Soldier {
+        id, name, look, stats, rank: 0, missions: 0, kills: 0,
+        history: SoldierHistory::default(),
+        weapon, ammo: 20, spare: 2, armor: 0,
+        hp, stun: 0, wounds: 0, dead: false, wounded_days: 0, assigned: true,
+        grenades: 2, smoke_grenades: 1, medkits: 1, tu: 0,
+    }
+}
+
+pub(crate) fn roll_alien_with_dice(dice: &mut Dice, underwater: bool, tier: u32) -> u8 {
+    if underwater {
+        let pool: &[u8] = match tier { 0..=1 => &[0, 0, 1, 1, 5], 2..=3 => &[1, 2, 2, 5, 6], _ => &[2, 2, 3, 4, 7, 8] };
+        pool[dice.index("campaign", "alien kind", pool.len())]
+    } else {
+        // Package 1b: land kind 8 (Trestle) removed from tier 6+ land spawns; sea kind 8 (Hulk) stays above.
+        let pool: &[u8] = match tier { 0..=1 => &[0, 0, 1, 5], 2..=3 => &[1, 2, 2, 6], 4..=5 => &[2, 3, 3, 7], _ => &[3, 4, 4, 9] };
+        pool[dice.index("campaign", "alien kind", pool.len())]
+    }
+}
+
+/// Updates mission count, service history, post-battle sickbay rest, and victory stat gains for
+/// the deployed survivors (`assigned && !dead && wounded_days == 0`, capped at `DEPLOYED_SQUAD_CAP`).
+pub(crate) fn update_deployed_survivors_after_battle(soldiers: &mut [Soldier], victory: bool, lost: u32) {
+    for s in soldiers.iter_mut().filter(|s| s.assigned && !s.dead && s.wounded_days == 0).take(DEPLOYED_SQUAD_CAP) {
+        let rest = recovery_days_for_soldier(s.hp, s.stats.health, s.wounds);
+        s.missions = s.missions.saturating_add(1);
+        s.history.missions = s.missions;
+        if lost > 0 {
+            s.history.friends_lost = s.history.friends_lost.saturating_add(lost);
+        }
+        if victory {
+            s.stats.health = (s.stats.health + 1).min(80);
+            s.stats.tu = (s.stats.tu + 1).min(80);
+            s.stats.stamina = (s.stats.stamina + 2).min(100);
+            s.stats.reactions = (s.stats.reactions + 1).min(100);
+            s.stats.firing = (s.stats.firing + 2).min(120);
+            s.stats.throwing = (s.stats.throwing + 1).min(120);
+            s.stats.strength = (s.stats.strength + 1).min(70);
+            s.stats.bravery = (s.stats.bravery + 5).min(100);
+            if rest == 0 {
+                // Unhurt survivor: raise current HP along with the +1 max health increase.
+                s.hp = s.stats.health;
+            }
+        }
+        if rest > 0 {
+            s.wounded_days = rest;
+            s.history.times_wounded = s.history.times_wounded.saturating_add(1);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_monthly_review(
+    last_month: Month,
+    year: i32,
+    score: i32,
+    funds: &mut i64,
+    last_funding: &mut i64,
+    nations: &mut [NationState],
+    bases: &[Base],
+    soldiers: &mut [Soldier],
+    dice: &mut Dice,
+) -> (MonthlyReport, Vec<(String, Color)>) {
+    let mut report = MonthlyReport::default();
+    let mut logs = Vec::new();
+    report.month = last_month;
+    report.year = year;
+    report.score = score;
+
+    // 1. National Funding
+    let mut total_inc = 0i64;
+    for n in nations.iter_mut() {
+        if n.pact_signed {
+            n.funding = 0;
+            n.last_delta = 0;
+            n.defence_activity = 0;
+            n.alien_activity = 0;
+            report.nation_changes.push((n.name.clone(), 0, 0));
+            continue;
+        }
+        let net_act = n.defence_activity - n.alien_activity;
+        // Funding change per state: a random 0–16 percent plus 5 percent
+        let pct = (5 + dice.range(&n.name, "funding change", 0, 16)) as f64 / 100.0;
+        let delta = if net_act > 30 || n.satisfaction >= 80 {
+            n.satisfaction = (n.satisfaction + 8).min(100);
+            n.panic = (n.panic - 15).max(0);
+            (n.funding as f64 * pct) as i64
+        } else if net_act < -30 || n.panic > 50 {
+            n.satisfaction = (n.satisfaction - 15).max(0);
+            n.panic = (n.panic + 18).min(100);
+            -((n.funding as f64 * pct) as i64)
+        } else {
+            0
+        };
+        if n.satisfaction < 15 && n.panic >= 70 {
+            let lost = -n.funding;
+            n.pact_signed = true;
+            n.funding = 0;
+            n.last_delta = lost;
+            n.defence_activity = 0;
+            n.alien_activity = 0;
+            report.nation_changes.push((n.name.clone(), 0, lost));
+            continue;
+        }
+        n.funding = (n.funding + delta).max(40_000);
+        n.last_delta = delta;
+        n.defence_activity = 0;
+        n.alien_activity = 0;
+        total_inc += n.funding;
+        report.nation_changes.push((n.name.clone(), n.funding, delta));
+    }
+    report.total_funding = total_inc;
+
+    // 2. Expenses
+    let mut fac_maint = 0i64;
+    let mut craft_maint = 0i64;
+    let mut total_sci = 0i32;
+    let mut total_eng = 0i32;
+    for b in bases {
+        fac_maint += b.monthly_upkeep();
+        for c in &b.craft {
+            craft_maint += craft_def(c.ctype).upkeep;
+        }
+        total_sci += b.scientists;
+        total_eng += b.engineers;
+    }
+    let sold_sal = soldiers.iter().filter(|s| !s.dead).count() as i64 * 20_000;
+    let sci_sal = total_sci as i64 * 30_000;
+    let eng_sal = total_eng as i64 * 25_000;
+
+    report.facility_maint = fac_maint;
+    report.craft_maint = craft_maint;
+    report.soldier_salaries = sold_sal;
+    report.scientist_salaries = sci_sal;
+    report.engineer_salaries = eng_sal;
+    report.total_expenses = fac_maint + craft_maint + sold_sal + sci_sal + eng_sal;
+    report.net_balance = report.total_funding - report.total_expenses;
+
+    *funds += report.net_balance;
+    *last_funding = report.total_funding;
+
+    // 3. Assembly rating
+    report.rating = if score > 500 {
+        "EXCELLENT"
+    } else if score > 0 {
+        "GOOD"
+    } else if score > -300 {
+        "SATISFACTORY"
+    } else if score > -600 {
+        "POOR"
+    } else {
+        "TERRIBLE"
+    };
+
+    if *funds < -1_000_000 {
+        logs.push(("WARNING: THE ASSEMBLY HAS SERVED A DEFICIT NOTICE. DEBT EXCEEDS $1,000,000.".into(), AMBER));
+    }
+
+    // 4. Force-wide promotions
+    let awards = evaluate_force_promotions(soldiers);
+    for a in awards {
+        report.promotions.push(format!("{} PROMOTED TO {}", a.name, RANKS[a.new_rank as usize]));
+        logs.push((format!("PROMOTION: {} -> {}", a.name, RANKS[a.new_rank as usize]), CYAN));
+    }
+
+    (report, logs)
+}
+
+#[cfg(test)]
+mod campaign_tests {
+    use super::*;
+
+    #[test]
+    fn monthly_tick_pact_signing_records_negative_delta_then_zero_thereafter() {
+        let mut dice = Dice::from_seed(71);
+        let mut funds = 500_000i64;
+        let mut last_funding = 0i64;
+        let bases = vec![Base::new("HEARTH-1".into(), 40.0, -105.0, false)];
+        let mut soldiers = Vec::new();
+        let mut nations = vec![
+            NationState {
+                name: "NORTHERN UNION".into(),
+                game: 0,
+                funding: 240_000,
+                satisfaction: 18,
+                panic: 65,
+                defence_activity: 0,
+                alien_activity: 100, // net_act = -100 -> satisfaction 3 (< 15), panic 83 (>= 70) -> signs separate terms!
+                pact_signed: false,
+                last_delta: 0,
+                lat: 45.0,
+                lon: -90.0,
+            },
+            NationState {
+                name: "PACIFIC COMMONWEALTH".into(),
+                game: 0,
+                funding: 180_000,
+                satisfaction: 60,
+                panic: 20,
+                defence_activity: 0,
+                alien_activity: 0,
+                pact_signed: false,
+                last_delta: 0,
+                lat: 35.0,
+                lon: 139.0,
+            },
+        ];
+
+        let (rep1, _) = run_monthly_review(
+            Month::Jan, 2027, 100, &mut funds, &mut last_funding, &mut nations, &bases, &mut soldiers, &mut dice,
+        );
+        assert!(nations[0].pact_signed);
+        assert_eq!(nations[0].funding, 0);
+        assert_eq!(nations[0].last_delta, -240_000, "pact signing month must record -old_funding");
+        assert_eq!(rep1.nation_changes[0], ("NORTHERN UNION".into(), 0, -240_000));
+        assert_eq!(rep1.total_funding, 180_000);
+
+        // Following month: already-signed nation stays at 0 funding and records 0 delta.
+        nations[0].alien_activity = 50;
+        let (rep2, _) = run_monthly_review(
+            Month::Feb, 2027, 100, &mut funds, &mut last_funding, &mut nations, &bases, &mut soldiers, &mut dice,
+        );
+        assert_eq!(nations[0].funding, 0);
+        assert_eq!(nations[0].last_delta, 0);
+        assert_eq!(nations[0].alien_activity, 0);
+        assert_eq!(rep2.nation_changes[0], ("NORTHERN UNION".into(), 0, 0));
+    }
+
+    #[test]
+    fn daily_tick_live_study_removes_captive_frees_holding_and_filters_studied_entries() {
+        let mut base = Base::new("HEARTH-1".into(), 40.0, -105.0, false);
+        base.add_facility_direct(FacilityType::Holding, 2, 0, 0);
+        assert_eq!(base.holding_cap(), 8);
+
+        let captives: Vec<CapturedAlienSpec> = (0..8)
+            .map(|i| CapturedAlienSpec {
+                kind: if i == 0 { 4 } else { 0 },
+                name: if i == 0 { "Regent".into() } else { "Tender".into() },
+                underwater: false,
+                studied: false,
+            })
+            .collect();
+        let (admitted, lost) = base.admit_live_captives(captives);
+        assert_eq!((admitted, lost), (8, 0));
+        assert_eq!(base.live_captive_count(), 8);
+        assert!(base.has_live_captive_matching("REGENT"));
+
+        // Completing `STUDY_REGENT` consumes and removes the Regent, freeing 1 holding slot!
+        assert!(base.consume_studied_captive("REGENT"));
+        assert!(!base.has_live_captive_matching("REGENT"));
+        assert_eq!(base.live_captive_count(), 7);
+        assert_eq!(base.captured_aliens.len(), 7);
+
+        // New live captive can now be admitted into the freed 8th slot.
+        let (adm2, lost2) = base.admit_live_captives(vec![CapturedAlienSpec {
+            kind: 2,
+            name: "Lash".into(),
+            underwater: false,
+            studied: false,
+        }]);
+        assert_eq!((adm2, lost2), (1, 0));
+        assert_eq!(base.live_captive_count(), 8);
+
+        // Defensive hygiene: a legacy `studied: true` entry is ignored by live count, matching, and sale.
+        base.captured_aliens[0].studied = true;
+        assert_eq!(base.live_captive_count(), 7);
+        assert!(base.sell_one_live_captive());
+        assert_eq!(base.live_captive_count(), 6);
+    }
+
+    #[test]
+    fn finish_battle_updates_missions_history_unhurt_health_gain_sickbay_rest_and_recovery() {
+        let data = GameData::load();
+        let mut dice = Dice::from_seed(88);
+        let mut next_id = 1;
+        let mut soldiers: Vec<Soldier> = (0..3)
+            .map(|_| make_soldier_with_dice(&mut dice, &mut next_id, &data))
+            .collect();
+
+        // Soldier 0: unhurt survivor (`hp == stats.health, wounds == 0`).
+        let s0_hp0 = soldiers[0].stats.health;
+        // Soldier 1: damaged & wounded survivor (`-8` HP, `2` open wounds).
+        let s1_hp0 = soldiers[1].stats.health;
+        soldiers[1].hp = s1_hp0 - 8;
+        soldiers[1].wounds = 2;
+        // Soldier 2: already resting in sickbay (`wounded_days = 4`) -> did NOT deploy!
+        soldiers[2].wounded_days = 4;
+
+        update_deployed_survivors_after_battle(&mut soldiers, true, 1);
+
+        // Soldier 0 gained +1 mission, +1 friend_lost, +1 stats.health AND current hp bumped so rest == 0!
+        assert_eq!(soldiers[0].missions, 1);
+        assert_eq!(soldiers[0].history.missions, 1);
+        assert_eq!(soldiers[0].history.friends_lost, 1);
+        assert_eq!(soldiers[0].stats.health, (s0_hp0 + 1).min(80));
+        assert_eq!(soldiers[0].hp, soldiers[0].stats.health);
+        assert_eq!(soldiers[0].wounded_days, 0);
+        assert_eq!(soldiers[0].history.times_wounded, 0);
+
+        // Soldier 1 gained +1 mission, +1 times_wounded, and `wounded_days = ceil(8/5) + 2*3 = 2 + 6 = 8`.
+        assert_eq!(soldiers[1].missions, 1);
+        assert_eq!(soldiers[1].history.missions, 1);
+        assert_eq!(soldiers[1].history.times_wounded, 1);
+        assert_eq!(soldiers[1].wounded_days, 8);
+
+        // Soldier 2 was already in sickbay and did not deploy -> untouched (`missions == 0`).
+        assert_eq!(soldiers[2].missions, 0);
+        assert_eq!(soldiers[2].wounded_days, 4);
+
+        // Simulate daily_tick wound countdown on Soldier 1 until recovered.
+        for _ in 0..8 {
+            if soldiers[1].wounded_days > 0 {
+                soldiers[1].wounded_days -= 1;
+                if soldiers[1].wounded_days == 0 {
+                    soldiers[1].hp = soldiers[1].stats.health;
+                    soldiers[1].wounds = 0;
+                }
+            }
+        }
+        assert_eq!(soldiers[1].wounded_days, 0);
+        assert_eq!(soldiers[1].hp, soldiers[1].stats.health);
+        assert_eq!(soldiers[1].wounds, 0);
+    }
+
+    #[test]
+    fn roll_alien_never_spawns_land_trestle_preserves_sea_hulk_and_has_no_tech_gate() {
+        let mut dice = Dice::from_seed(1234);
+        for tier in 0..=10 {
+            for _ in 0..200 {
+                let kind = roll_alien_with_dice(&mut dice, false, tier);
+                assert_ne!(kind, 8, "land roll_alien spawned reserved Trestle kind 8 at tier {}", tier);
+            }
+        }
+        let mut saw_sea_hulk = false;
+        for _ in 0..200 {
+            if roll_alien_with_dice(&mut dice, true, 6) == 8 {
+                saw_sea_hulk = true;
+                break;
+            }
+        }
+        assert!(saw_sea_hulk, "underwater tier 6+ must still spawn kind 8 (sea Hulk)");
+
+        // Confirm no research topic or blueprint gates on Trestle.
+        for t in RESEARCH_SURFACE.iter().chain(RESEARCH_WATER.iter()) {
+            assert!(!t.id.contains("TRESTLE"));
+            assert!(!t.prereqs.iter().any(|p| p.contains("TRESTLE")));
+        }
+        for bp in WORKSHOP_BLUEPRINTS.iter() {
+            assert!(!bp.tech_req.contains("TRESTLE"));
+        }
+    }
+
+    #[test]
+    fn recovery_days_for_soldier_formula_and_bounds() {
+        assert_eq!(recovery_days_for_soldier(40, 40, 0), 0);
+        assert_eq!(recovery_days_for_soldier(42, 40, 0), 0);
+        assert_eq!(recovery_days_for_soldier(39, 40, 0), 1);
+        assert_eq!(recovery_days_for_soldier(35, 40, 0), 1);
+        assert_eq!(recovery_days_for_soldier(34, 40, 0), 2);
+        assert_eq!(recovery_days_for_soldier(40, 40, 1), 3);
+        assert_eq!(recovery_days_for_soldier(1, 80, 6), RECOVERY_MAX_DAYS);
     }
 }
