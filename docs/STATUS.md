@@ -295,7 +295,7 @@ See `ROADMAP.md`.
    phase 3 lights/skies). Apart from the drawing-only flashlights and `--fx`
    flares, nothing from the tenth session is in the game yet. Run and judge
    the remaining design jobs in `docs/briefs/`, and ask the owner the open
-   build questions (`ROADMAP.md`, items 62 to 69).
+   build questions (`ROADMAP.md`, items 62 to 73).
 2. **Graphics phase 3, the rest:** fire (G3), yellow-green Glow lights (G4),
    then night, overcast and storm skies (G5). Flashlights and flares are
    built.
@@ -337,8 +337,14 @@ See `ROADMAP.md`.
 - The Moon is not drawn. The final assault's marker sits on Earth and the
   battle is an ordinary one. The win screen says the Seed is dead, but the
   decided ending is a vote (the Registrar cannot be killed).
-- `mechanics.json`, `NAMES.md` and `CODE_MAP.md` may still use the old
-  words until they are brought in step.
+- Rule bugs verified in `src/` (queued for Package 0 Slices 2–5 and Package 1):
+  `order_move` writes `facing = dy.atan2(dx)` while armour facing and
+  flashlights read `(sin, cos)` (90° off); `monthly_tick` zeroes `n.funding`
+  before recording `last_delta` on separate terms; ground right-click with
+  `Cannon`/`Launcher` calls `explode` without LOF or a hit roll;
+  `opportunity_fire` stops checking defenders after the first miss while
+  allowing repeat shots across tiles; stun tests `max_hp` in `hit_unit` vs `hp`
+  in `kill_unit`/`finalize`; and studied captives stay in `captured_aliens`.
 - Battles still get the old stepped screen-edge darkening and scan lines
   drawn over them (`ui::vignette`, `scanlines` in `src/main.rs`), on top of
   the new lens.

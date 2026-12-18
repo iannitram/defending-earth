@@ -466,6 +466,20 @@ gfx.finish(dt, &Lens { .. });                 // exposure, bloom, lens → scree
   off.
 - `world_index` decides land or water and the biome for every site. A
   change there changes terrain game-wide.
+- **Unit `facing` has two conventions today (`tactical.rs`):** `order_move`
+  (1246) writes `dy.atan2(dx)` (`0` = +X East), while `hit_unit` armour facing
+  (1634), `draw_soldier` (3743), and `flashlights` (4206) evaluate
+  `(facing.sin(), facing.cos())` (`0` = +Y South). Unify to one convention in
+  Slice 2 before orienting `1×2` or `1×5` footprints.
+- **Five live rule bugs to clear in Slices 2–5 / Package 1:** (1) `monthly_tick`
+  (`main.rs` 1098–1103) sets `n.funding = 0` before `n.last_delta = -n.funding`;
+  (2) ground right-click with `Cat::Cannon` / `Cat::Launcher` (`tactical.rs`
+  2325–2346) calls `explode` with no LOF or hit roll; (3) `opportunity_fire`
+  (2189–2211) `break`s on the first defender's miss and lets one defender shoot
+  on multiple tiles of one move; (4) `hit_unit` (1658) knocks out at
+  `stun >= max_hp` while `kill_unit` (1313) and `finalize` (2576) test
+  `stun >= hp`; (5) live study (`main.rs` 1215) logs the captive's death without
+  removing it from `Base.captured_aliens` (`base.rs` 1424).
 
 ## On screen / in code
 
@@ -1617,7 +1631,7 @@ New questions the third session raises:
     fear is measured, and the numbers for light steadying fear of the dark.
 
 What the fourth through tenth sessions settled (`LORE.md`), and the open
-code/rule questions added by the tenth session (`ROADMAP.md` items 62–69):
+code/rule questions added by the tenth session (`ROADMAP.md` items 62–73):
 
 - **Settled in the tenth session (2026-11-13):** a battlefield square is
   2 m across and a soldier is 1.8 m tall (`TILE` is still `1.65` in
@@ -1636,7 +1650,7 @@ code/rule questions added by the tenth session (`ROADMAP.md` items 62–69):
   CITATIONS` and the dress uniform; two flares (hand flare and sky flare),
   weapon-mounted auto flashlight, yellow-green Glow, and light steadying
   fear of the dark.
-- **Still to decide from the tenth session (`ROADMAP.md` 62–69):**
+- **Still to decide from the tenth session (`ROADMAP.md` 62–73):**
   24. The sky flare: its on-screen name, cost and exact numbers (`ROADMAP.md` 62).
   25. Whether a lit soldier (flashlight on, or near a flare) is easier for
       the enemy to spot (`ROADMAP.md` 63).
@@ -1651,3 +1665,12 @@ code/rule questions added by the tenth session (`ROADMAP.md` items 62–69):
       `--lights off` (`tactical.rs` 3755–3760; `ROADMAP.md` 68).
   31. Whether some soldiers spot the buried Gorger's faint sign better than
       others (`ROADMAP.md` 69).
+  32. Exact numbers for flare, flashlight, and non-feared-fire light steadying
+      fear of the dark (`ROADMAP.md` 70).
+  33. Lamp shadow arbitration when a hand flare, fire group, and Glow pool
+      share a dark firefight (`ROADMAP.md` 71).
+  34. Fallen or stunned `kind = 11` human worker item-slot policy (`None` vs
+      free `SURFACE_ITEMS` slots `74`/`75`, avoiding occupied slots `61`
+      `LIVE TENDER` and `72` `SPINE`; `ROADMAP.md` 72).
+  35. Single-square cover tie-break order (`obstacle -> friend -> smoke` in
+      `tactical.rs` 1076–1083; `ROADMAP.md` 73).

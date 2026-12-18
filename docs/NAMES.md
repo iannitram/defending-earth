@@ -440,8 +440,8 @@ are final on-screen names (decided 2026-11-13, tenth session; not yet in the
 game). Ribbons replace jobs: there are no classes. Each ribbon is a woven
 cloth bar in its own two or three colours and has five levels on the same
 cloth with added dull metal: level 1 is bare cloth, levels 2 to 4 add one,
-two, then three small metal studs, and level 5 adds a thin metal frame round
-the whole bar (55 designs in all; see `LORE.md`). More citation names beyond
+two, then three small metal studs, and level 5 keeps the three metal studs
+inside a thin metal frame round the whole bar (55 designs in all; see `LORE.md`). More citation names beyond
 the four starting ones below, and exact citation and `CHARMED` effects, are
 still to settle.
 
