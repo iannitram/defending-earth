@@ -379,7 +379,7 @@ impl Ethnicity {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
     pub gender: Gender,
     pub ethnicity: Ethnicity,
@@ -424,7 +424,7 @@ impl Look {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stats {
     pub tu: i32, pub stamina: i32, pub health: i32, pub bravery: i32, pub reactions: i32,
     pub firing: i32, pub throwing: i32, pub strength: i32, pub psi_skill: i32, pub psi_strength: i32,
@@ -491,6 +491,64 @@ pub fn recovery_days_for_soldier(hp: i32, max_hp: i32, wounds: i32) -> u32 {
     }
     let hp_days = ((missing_hp + RECOVERY_HP_PER_DAY - 1) / RECOVERY_HP_PER_DAY) as u32;
     (hp_days + open_wounds * RECOVERY_DAYS_PER_WOUND).clamp(1, RECOVERY_MAX_DAYS)
+}
+
+pub const EARTH_GRAVITY: f32 = 1.0;
+pub const MOON_GRAVITY: f32 = 0.166;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum MissionKind {
+    #[default]
+    Normal,
+    Signpost,
+    Moon,
+}
+
+impl MissionKind {
+    pub fn default_gravity(self) -> f32 {
+        match self {
+            MissionKind::Moon => MOON_GRAVITY,
+            MissionKind::Normal | MissionKind::Signpost => EARTH_GRAVITY,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LostKind {
+    LeftBehind,
+    Taken,
+    Abducted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LostSoldier {
+    pub id: usize,
+    pub name: String,
+    pub look: Look,
+    pub stats: Stats,
+    pub rank: u8,
+    pub missions: u32,
+    pub kills: u32,
+    pub history: SoldierHistory,
+    pub kind: LostKind,
+    pub mission_name: String,
+}
+
+impl LostSoldier {
+    pub fn from_soldier(s: &Soldier, kind: LostKind, mission_name: impl Into<String>) -> Self {
+        Self {
+            id: s.id,
+            name: s.name.clone(),
+            look: s.look,
+            stats: s.stats.clone(),
+            rank: s.rank,
+            missions: s.missions,
+            kills: s.kills,
+            history: s.history.clone(),
+            kind,
+            mission_name: mission_name.into(),
+        }
+    }
 }
 
 pub const RANKS: [&str; 7] = ["RECRUIT", "PRIVATE", "CORPORAL", "SERGEANT", "LIEUTENANT", "CAPTAIN", "MAJOR"];
@@ -1283,5 +1341,4 @@ pub struct MonthlyReport {
     pub promotions: Vec<String>,
     pub pact_warnings: Vec<String>,
 }
-
 

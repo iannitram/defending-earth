@@ -300,6 +300,13 @@
     {"name": "comfortable range (Pistol/Rifle/Cannon/Heavy/Launcher)", "group": "combat", "value": "8 / 16 / 14 / 14 / 18 (-2% per square past)", "unit": "squares", "source": "src/tactical.rs comfortable_range"},
     {"name": "cover penalty (light / heavy)", "group": "combat", "value": "-10 / -25", "unit": "% points", "source": "src/tactical.rs cover_penalty"},
     {"name": "stray hit chance (standing / kneeling / rock / crystal)", "group": "combat", "value": "50 / 25 / 25 / 10", "unit": "%", "source": "src/tactical.rs fly_stray"},
-    {"name": "friendly-fire morale fraction (unhurt / hurt / killed)", "group": "morale", "value": "25 / 50 / 100", "unit": "% of death morale loss", "source": "src/tactical.rs friendly_fire_loss"}
+    {"name": "friendly-fire morale fraction (unhurt / hurt / killed)", "group": "morale", "value": "25 / 50 / 100", "unit": "% of death morale loss", "source": "src/tactical.rs friendly_fire_loss"},
+    {"name": "earth gravity", "group": "field", "value": 1.0, "unit": "g", "source": "src/data.rs EARTH_GRAVITY"},
+    {"name": "moon gravity", "group": "field", "value": 0.166, "unit": "g", "source": "src/data.rs MOON_GRAVITY"},
+    {"name": "low-gravity grenade range", "group": "movement", "value": "12.0 if gravity == 1.0 else min(22.0, 12.0 / sqrt(max(gravity, 0.1)))", "unit": "tiles", "source": "src/tactical.rs Battle::max_throw_range"},
+    {"name": "evac zone (Heron / Gannet)", "group": "field", "value": "x in 2..=8 and y in 11..=14 with obstacle == 0", "unit": "squares", "source": "src/tactical.rs Battle::is_in_evac_zone"},
+    {"name": "lost soldier ways", "group": "soldiers", "value": "LeftBehind (outside evac zone or unconscious on withdraw), Taken (mind_controlled on withdraw/defeat), Abducted (stun knockout on defeat)", "unit": "LostKind", "source": "src/tactical/actions.rs Battle::resolve_post_battle_outcome"},
+    {"name": "status: dazed", "group": "status", "value": "halves turn-start TU, suppresses overwatch while > 0, decrements by 1 each turn", "unit": "turns", "source": "src/tactical.rs Battle::apply_creature_turn_hook"},
+    {"name": "status: melt", "group": "status", "value": "wears 1 point per stack off armor_cur[0..4] at turn start and decrements by 1", "unit": "stacks", "source": "src/tactical.rs Battle::apply_creature_turn_hook"}
   ]
 }

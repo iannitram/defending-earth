@@ -57,9 +57,10 @@ up to 8 hostiles. **All TU costs are under review for 2.0.**
 | Stand up | 8 TU |
 | Reload | 15 TU |
 | Fire | weapon's TU% for the mode × the unit's maximum TU ÷ 100 |
-| Throw a grenade | 25% of maximum TU; range 12 tiles |
+| Throw a grenade | 25% of maximum TU; range 12 tiles on Earth/sea (`gravity = 1.0`), scaling up to 22 tiles in lunar low gravity (`MissionKind::Moon`, `gravity = 0.166`) |
 | Trauma kit action | 10 TU |
 | Reach action | 25 TU |
+| Withdraw (`X` / `WITHDRAW [X]`) | 0 TU (two-press confirmation during HEARTH's turn; evacuates living, non-taken soldiers inside the Heron/Gannet bay and ramp `x: 2..=8, y: 11..=14`) |
 
 Polar ground means ice-sheet tiles (terrain 9 on the world map). Snow lying on
 other terrain is drawing only and costs nothing extra.
@@ -89,8 +90,7 @@ Inventory (`I`):
 
 A soldier carrying more weight than their Strength is shown as overburdened.
 
-Start of each HEARTH turn, in order: smoke and fire tick; TU refill; each open
-wound bleeds 1 HP; morale +15; panic check.
+Start of each side's turn, in order: expired Reach mind control releases (`−30` morale); on the alien turn `marked_by_kite` clears on HEARTH units; TU refills; each open wound bleeds 1 HP; burning tiles deal fire damage (and on the HEARTH turn smoke and fire tiles decay and spread); morale recovers `+15`; `CreatureStatus` hooks run (`melt` wears `1` point per stack off front/left/right/rear armour and decrements by `1`; `dazed` halves TU, suppresses overwatch, and decrements by `1`), followed by fear and bond hooks; panic check (`morale < 50`).
 
 ## 4. Shooting, cover, strays and friendly fire
 
@@ -278,6 +278,13 @@ Promotion happens at the monthly review (**under review for 2.0**):
 
 Each soldier also carries a persistent `SoldierHistory` (`missions`, `times_wounded`, `times_panicked`, `friends_lost`, `kills_by_kind`). After a mission, `recovery_days_for_soldier` assigns `1..=21` days of sickbay rest (`ceil(missing_hp / 5) + wounds * 3`, capped at `21`; tuning constants marked to settle) whenever a survivor took health loss or open wounds, and `daily_tick` counts `wounded_days` down to `0` and restores full health.
 
+Ways to lose a soldier alive (`LostKind`, `LostSoldier`, `Game.lost_soldiers`, `Game.story_flags`):
+
+* **Victory:** every non-KIA HEARTH soldier (`hp > 0`, including stun-unconscious soldiers on the secured field) returns to `Game.soldiers`.
+* **Withdraw (`WITHDRAW [X]`):** only living, conscious, non-taken HEARTH soldiers standing inside the open Heron/Gannet bay and rear ramp (`x: 2..=8, y: 11..=14`, `obstacle == 0`) evacuate to `Game.soldiers`. Any soldier with `hp > 0` under enemy Reach control moves to `Game.lost_soldiers` as `LostKind::Taken`; any living soldier outside the evac zone or stun-unconscious on the field moves to `Game.lost_soldiers` as `LostKind::LeftBehind`.
+* **Defeat without withdrawing:** any HEARTH soldier with `hp > 0` under enemy Reach control moves to `Game.lost_soldiers` as `LostKind::Taken`, and any stun-unconscious soldier (`hp > 0 && stun >= max_hp`) moves to `Game.lost_soldiers` as `LostKind::Abducted` instead of KIA.
+* Soldiers moved to `Game.lost_soldiers` are not marked `dead = true`; each entry records `+1` mission and preserves `id`, `name`, `look`, `stats`, `rank`, `missions`, `kills`, `SoldierHistory`, `kind`, and `mission_name`, and counts toward `friends_lost` for the squadmates who returned.
+
 ## 9. Morale, panic and leadership
 
 `src/tactical.rs` `team_leadership`, `check_unit_panic`. **Under review for 2.0.**
@@ -391,7 +398,7 @@ levels higher block it. So does smoke once the smoke along the line adds up to
 
 ## 13. Enemy behaviour
 
-`src/tactical.rs`. One action per hostile per turn:
+`src/tactical.rs` `CreatureStatus`, `apply_creature_turn_hook`; `src/tactical/actions.rs` `apply_creature_ai_hook`, `update_ai`. Each unit carries a `CreatureStatus` block (`dazed`, `marked_by_kite`, `melt`, `buried`, `fullness`, `work_turns`, `spike_intact`; land Maul `kind 3` starts with `spike_intact = true`). At the top of each hostile's step `apply_creature_ai_hook` runs first (returning `false` by default until Package 4 species overrides land), falling through to one standard action per hostile per turn:
 
 1. Reach, if the kind has both Reach strength and Reach skill.
 2. Melee, if its melee value is above 25 and a soldier is within 1.7 tiles.

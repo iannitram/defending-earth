@@ -13,6 +13,8 @@ mod audio;
 mod sky;
 mod gfx;
 mod fx_lights;
+mod bench;
+mod debrief_ui;
 pub use fx_lights::{FX_FIRE, FX_GLOW};
 
 use data::*;
@@ -411,6 +413,19 @@ pub struct MissionSpec {
     pub final_mission: bool,
     pub month: Month,
     pub minute_of_day: i32,
+    pub kind: MissionKind,
+    pub gravity: f32,
+}
+
+impl MissionSpec {
+    pub fn kind_and_gravity_for(final_mission: bool, underwater: bool) -> (MissionKind, f32) {
+        let kind = if final_mission && !underwater {
+            MissionKind::Moon
+        } else {
+            MissionKind::Normal
+        };
+        (kind, kind.default_gravity())
+    }
 }
 
 pub struct Game {
@@ -441,6 +456,8 @@ pub struct Game {
     pub water_unlocked: bool,
     pub campaign_type: u8, // 0 = Landfall (surface), 1 = Undertow (underwater)
     pub soldiers: Vec<Soldier>,
+    pub lost_soldiers: Vec<LostSoldier>,
+    pub story_flags: Vec<String>,
     pub bases: Vec<Base>,
     pub ufos: Vec<Ufo>,
     pub sites: Vec<Site>,
@@ -521,6 +538,8 @@ pub struct Game {
     pub dbg_lights: u8,
     /// Debug: effects to show in a battle, one bit each (`--fx`): 1 hand flare, 2 sky flare, 4 fire, 8 Glow.
     pub dbg_fx: u8,
+    /// UI state for the campaign seed bar and debrief `ROLL LOG` viewer.
+    pub debrief_ui: debrief_ui::DebriefUiState,
 }
 
 /// A seed from the system clock (nanoseconds since 1970).
@@ -545,7 +564,7 @@ impl Game {
             funds: 6_000_000, score: 0,
             missions_won: 0, water_missions: 0, water_unlocked: false,
             campaign_type: 0,
-            soldiers: Vec::new(), bases: Vec::new(), ufos: Vec::new(), sites: Vec::new(),
+            soldiers: Vec::new(), lost_soldiers: Vec::new(), story_flags: Vec::new(), bases: Vec::new(), ufos: Vec::new(), sites: Vec::new(),
             nations: Vec::new(), researched_techs: Vec::new(), last_report: None,
             selected_facility_cell: None, building_catalog_open: false,
             base_architecture_mode: true, inspector_gear_tab: 0,
@@ -568,6 +587,7 @@ impl Game {
             demo: false,
             last_kills: 0, last_lost: 0, last_shots: 0, last_hits: 0, last_mission: String::new(), last_reward: 0,
             gfx: None, dbg_clock: None, dbg_weather: None, dbg_frametime: false, dbg_biome: None, dbg_site: None, dbg_seed: None, dbg_view: 0, dbg_t: 0.0, dbg_lights: 0, dbg_fx: 0,
+            debrief_ui: debrief_ui::DebriefUiState::default(),
         };
         // Title and demo paths run without a new campaign, so seed from the clock here too.
         g.campaign_seed = clock_seed();
@@ -582,9 +602,19 @@ impl Game {
     }
     pub fn toast(&mut self, text: impl Into<String>) { self.toast = Some((text.into(), 3.5)); }
 
+    pub fn has_story_flag(&self, flag: &str) -> bool {
+        story_flag_contains(&self.story_flags, flag)
+    }
+
+    pub fn set_story_flag(&mut self, flag: &str) -> bool {
+        story_flag_insert(&mut self.story_flags, flag)
+    }
+
     pub fn new_campaign(&mut self, campaign_type: u8) {
         self.campaign_type = campaign_type;
         self.soldiers.clear();
+        self.lost_soldiers.clear();
+        self.story_flags.clear();
         self.bases.clear();
         self.ufos.clear();
         self.sites.clear();
@@ -604,12 +634,13 @@ impl Game {
         self.game_over = false;
         self.won = false;
         self.campaign_started = true;
-        // A new campaign gets a new seed (from the clock, or `--seed N`) and fresh dice.
-        self.campaign_seed = self.dbg_seed.unwrap_or_else(clock_seed);
+        // A new campaign gets its staged CampaignSelect seed, `--seed N`, or a fresh clock seed.
+        self.campaign_seed = self.debrief_ui.take_campaign_seed(self.dbg_seed, clock_seed);
         self.dice = Dice::from_seed(self.campaign_seed);
         self.battles_started = 0;
         self.last_roll_log.clear();
         self.last_incidents.clear();
+        self.debrief_ui.on_new_campaign(self.campaign_seed);
         self.pending_final = false;
         self.first_campaign_done = false;
         self.last_month = Month::Jan;
@@ -833,13 +864,17 @@ impl Game {
         let site = self.sites[i].clone();
         let biome = self.data.terrain_at(site.lat, site.lon);
         let underwater = site.underwater || (self.data.is_water(site.lat, site.lon) && self.water_unlocked);
+        let final_mission = site.kind == SiteKind::Final;
+        let (kind, gravity) = MissionSpec::kind_and_gravity_for(final_mission, underwater);
         let spec = MissionSpec {
             name: site.name.clone(), lat: site.lat, lon: site.lon,
             underwater, raid: site.raid, biome: if self.data.is_water(site.lat, site.lon) { 13 } else { biome },
             aliens: site.aliens.clone(), tier: site.tier, site: Some(i), reward: site.reward,
-            final_mission: site.kind == SiteKind::Final,
+            final_mission,
             month: self.date.month,
             minute_of_day: self.date.minute,
+            kind,
+            gravity,
         };
         tactical::start(self, spec);
     }
@@ -999,6 +1034,35 @@ impl Game {
         live_captured: Vec<CapturedAlienSpec>,
         deployed_survivors: Option<&[usize]>,
     ) {
+        let mission_name = site
+            .and_then(|i| self.sites.get(i))
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| self.last_mission.clone());
+        let outcome = tactical::PostBattleOutcome {
+            victory,
+            withdrawn: false,
+            kills,
+            kia: lost,
+            lost,
+            live_captured,
+            deployed_survivors: deployed_survivors.map(|s| s.to_vec()).unwrap_or_default(),
+            lost_alive: Vec::new(),
+        };
+        self.finish_battle_with_outcome(outcome, site, reward, final_mission, &mission_name, deployed_survivors.is_some());
+    }
+
+    pub fn finish_battle_with_outcome(
+        &mut self,
+        outcome: tactical::PostBattleOutcome,
+        site: Option<usize>,
+        reward: i64,
+        final_mission: bool,
+        mission_name: &str,
+        explicit_deployed: bool,
+    ) {
+        let victory = outcome.victory;
+        let kills = outcome.kills;
+        let lost = outcome.lost;
         self.last_kills = kills;
         self.last_lost = lost;
         self.last_reward = if victory { reward } else { 0 };
@@ -1012,11 +1076,12 @@ impl Game {
             self.log(format!("MISSION COMPLETE. {} HOSTILES NEUTRALISED. +${}", kills, fmt_money(reward)), ui::GREEN);
 
             // Handle live captured alien specimens
-            if !live_captured.is_empty() {
+            if !outcome.live_captured.is_empty() {
+                let cap_len = outcome.live_captured.len();
                 let (admitted, died) = if let Some(b) = self.bases.get_mut(self.selected_base) {
-                    b.admit_live_captives(live_captured)
+                    b.admit_live_captives(outcome.live_captured.clone())
                 } else {
-                    (0, live_captured.len())
+                    (0, cap_len)
                 };
                 if admitted > 0 {
                     self.log(format!("LIVE CAPTIVES RECOVERED: {} MOVED TO HOLDING.", admitted), ui::GREEN);
@@ -1025,11 +1090,18 @@ impl Game {
                     self.log("LIVE CAPTIVE LOST: NO ROOM IN HOLDING.", ui::RED);
                 }
             }
-            // Package 1a: update mission history, sickbay rest, and victory stat gains for deployed survivors
-            if let Some(indices) = deployed_survivors {
-                update_specific_survivors_after_battle(&mut self.soldiers, indices, true, lost, false);
+            // Package 1a & 1a-2: update survivors first, then transfer any lost-alive soldiers in descending index order.
+            let lost_logs = if explicit_deployed {
+                apply_post_battle_outcome_to_roster(&mut self.soldiers, &mut self.lost_soldiers, &outcome, mission_name)
             } else {
                 update_deployed_survivors_after_battle(&mut self.soldiers, true, lost);
+                Vec::new()
+            };
+            if self.selected_soldier >= self.soldiers.len() {
+                self.selected_soldier = self.soldiers.len().saturating_sub(1);
+            }
+            for (name, kind) in lost_logs {
+                self.log_lost_soldier(&name, kind);
             }
             // Materials and enemy tools brought back go into the active base
             if let Some(b) = self.bases.get_mut(self.selected_base) {
@@ -1086,11 +1158,18 @@ impl Game {
                 self.make_final_mission(false);
             }
         } else {
-            // Package 1a: surviving deployed soldiers still served on the mission and rest if wounded
-            if let Some(indices) = deployed_survivors {
-                update_specific_survivors_after_battle(&mut self.soldiers, indices, false, lost, false);
+            let boarded_count = outcome.deployed_survivors.len();
+            let lost_logs = if explicit_deployed {
+                apply_post_battle_outcome_to_roster(&mut self.soldiers, &mut self.lost_soldiers, &outcome, mission_name)
             } else {
                 update_deployed_survivors_after_battle(&mut self.soldiers, false, lost);
+                Vec::new()
+            };
+            if self.selected_soldier >= self.soldiers.len() {
+                self.selected_soldier = self.soldiers.len().saturating_sub(1);
+            }
+            for (name, kind) in lost_logs {
+                self.log_lost_soldier(&name, kind);
             }
             self.score -= 60;
             if let Some(s_idx) = site {
@@ -1103,8 +1182,13 @@ impl Game {
                     }
                 }
             }
-            self.log("MISSION FAILED. THE SQUAD IS LOST.", ui::RED);
-            self.toast("MISSION FAILED");
+            if outcome.withdrawn {
+                self.log(format!("SQUAD WITHDREW. {} EVACUATED, {} LOST.", boarded_count, lost), AMBER);
+                self.toast("SQUAD WITHDREW");
+            } else {
+                self.log("MISSION FAILED. THE SQUAD IS LOST.", ui::RED);
+                self.toast("MISSION FAILED");
+            }
         }
         if let Some(i) = site {
             if i < self.sites.len() { self.sites.remove(i); }
@@ -1112,6 +1196,15 @@ impl Game {
         }
         if !event_shown { self.screen = Screen::Debrief; }
         self.paused = true;
+    }
+
+    fn log_lost_soldier(&mut self, name: &str, kind: LostKind) {
+        let msg = match kind {
+            LostKind::LeftBehind => format!("{} WAS LEFT BEHIND ON THE FIELD.", name),
+            LostKind::Taken => format!("{} WAS TAKEN BY THE ENEMY.", name),
+            LostKind::Abducted => format!("{} WAS ABDUCTED UNCONSCIOUS.", name),
+        };
+        self.log(msg, AMBER);
     }
 
     pub fn monthly_tick(&mut self) {
@@ -1586,6 +1679,8 @@ impl Game {
         self.ui.text(x, y + 128.0, 12.0, DIM, "Every shot, every roll, every consequence.");
         let r = Rect::new(x, y + 160.0, 230.0, 44.0);
         if button(&self.ui, r, "NEW CAMPAIGN", Btn::Primary, true) {
+            let salt = self.frame ^ self.campaign_seed.rotate_left(13);
+            self.campaign_seed = self.debrief_ui.prepare_campaign_select(self.dbg_seed, salt);
             self.screen = Screen::CampaignSelect;
         }
         let r2 = Rect::new(x, y + 212.0, 230.0, 32.0);
@@ -1630,6 +1725,9 @@ impl Game {
         let right_x = w * 0.5 + gap * 0.5;
         let card_y = cy + 66.0;
 
+        // Process the campaign seed bar before BEGIN buttons so clicking BEGIN commits any in-progress edit cleanly.
+        debrief_ui::draw_seed_bar(self);
+
         // ---------- CARD 1: LANDFALL (2027) ----------
         let r1 = Rect::new(left_x, card_y, card_w, card_h);
         let hover1 = r1.contains(vec2(mouse_position().0, mouse_position().1));
@@ -1667,6 +1765,7 @@ impl Game {
         let btn_rect1 = Rect::new(r1.x + 22.0, r1.y + r1.h - 52.0, r1.w - 44.0, 38.0);
         if button(&self.ui, btn_rect1, "BEGIN LANDFALL [2027]", Btn::Normal, true) {
             self.new_campaign(0);
+            return;
         }
 
         // ---------- CARD 2: UNDERTOW (2027) ----------
@@ -1706,12 +1805,15 @@ impl Game {
         let btn_rect2 = Rect::new(r2.x + 22.0, r2.y + r2.h - 52.0, r2.w - 44.0, 38.0);
         if button(&self.ui, btn_rect2, "BEGIN UNDERTOW [2027]", Btn::Primary, true) {
             self.new_campaign(1);
+            return;
         }
 
         // Return button
         let back_w = 180.0;
         let back_r = Rect::new(w * 0.5 - back_w * 0.5, h - 48.0, back_w, 32.0);
         if button(&self.ui, back_r, "RETURN TO TITLE", Btn::Ghost, true) {
+            self.debrief_ui.pending_seed = None;
+            self.debrief_ui.seed_editing = false;
             self.screen = Screen::Title;
         }
     }
@@ -2088,7 +2190,7 @@ impl Game {
         panel(r, PANEL, CYAN);
         self.ui.label(r.x + 24.0, r.y + 28.0, 10.0, DIM, "AFTER-ACTION REPORT");
         self.ui.bold(r.x + 24.0, r.y + 52.0, 24.0, CYAN, "MISSION DEBRIEF");
-        self.ui.bold(r.x + 24.0, r.y + 78.0, 13.0, TEXT, &self.ui.fit(13.0, &self.last_mission, r.w - 48.0, true));
+        self.ui.bold(r.x + 24.0, r.y + 78.0, 13.0, TEXT, &self.ui.fit(13.0, &self.last_mission, (r.w - 260.0).max(180.0), true));
         draw_rectangle(r.x + 24.0, r.y + 90.0, r.w - 48.0, 1.0, Color { a: 0.45, ..CYAN_DIM });
         let stats = [
             ("HOSTILES DOWN", format!("{}", self.last_kills), ui::GREEN),
@@ -2112,13 +2214,14 @@ impl Game {
             for line in wrap(&self.ui, l, 11.0, r.w - 56.0) { self.ui.text(r.x + 28.0, y, 11.0, TEXT, &line); y += 17.0; }
         }
         self.ui.text(r.x + 28.0, r.y + r.h - 62.0, 9.0, DIM, &format!("FUNDS ${}   OPERATIONS {}   DATE {}", fmt_money(self.funds), self.missions_won, self.date.pretty()));
-        if button(&self.ui, Rect::new(r.x + r.w - 264.0, r.y + r.h - 54.0, 240.0, 36.0), "RETURN TO SITUATION MAP", Btn::Primary, true) {
+        if button(&self.ui, Rect::new(r.x + r.w - 264.0, r.y + r.h - 54.0, 240.0, 36.0), "RETURN TO SITUATION MAP", Btn::Primary, !self.debrief_ui.roll_log_open) {
             self.screen = Screen::SituationMap;
             self.paused = false;
             if !self.won && self.missions_won >= 12 && self.water_unlocked && self.sites.iter().any(|s| s.kind == SiteKind::Final) {
                 self.selected_site = self.sites.iter().position(|s| s.kind == SiteKind::Final);
             }
         }
+        debrief_ui::draw_debrief_roll_log(self);
     }
 
     fn draw_event(&mut self) {
@@ -2162,6 +2265,8 @@ impl Game {
         self.ui.center(w * 0.5, h * 0.42, 15.0, TEXT, body_text);
         self.ui.center(w * 0.5, h * 0.50, 12.0, DIM, &format!("FINAL SCORE {}   OPERATIONS {}", self.score, if self.campaign_type == 1 { self.water_missions } else { self.missions_won }));
         if button(&self.ui, Rect::new(w * 0.5 - 110.0, h * 0.62, 220.0, 42.0), "NEW CAMPAIGN", Btn::Primary, true) {
+            let salt = self.frame ^ self.campaign_seed.rotate_left(13);
+            self.campaign_seed = self.debrief_ui.prepare_campaign_select(self.dbg_seed, salt);
             self.screen = Screen::CampaignSelect;
         }
     }
@@ -2285,8 +2390,14 @@ pub fn fmt_money(v: i64) -> String {
     if neg { format!("-{}", out) } else { out }
 }
 
-#[macroquad::main(window_conf)]
-async fn main() {
+fn main() {
+    if let Some(code) = bench::try_run_cli_from_env() {
+        std::process::exit(code);
+    }
+    macroquad::Window::from_config(window_conf(), amain());
+}
+
+async fn amain() {
     macroquad::window::gl_set_drawcall_buffer_capacity(65_535, 400_000);
     let data = GameData::load();
     let ui = Ui::load();
@@ -2395,7 +2506,7 @@ async fn main() {
                         name: "SUNKEN LINER // DEEP CONTACT".into(), lat: 20.0, lon: -160.0,
                         underwater: true, raid: false, biome: 13, aliens: vec![2,2,3,1,0], tier: 4,
                         site: None, reward: 300_000, final_mission: false,
-                        month: Month::May, minute_of_day: 860,
+                        month: Month::May, minute_of_day: 860, kind: MissionKind::Normal, gravity: EARTH_GRAVITY,
                     };
                     tactical::start(&mut game, spec);
                 }
@@ -2563,6 +2674,51 @@ pub(crate) fn update_specific_survivors_after_battle(
             s.history.times_wounded = s.history.times_wounded.saturating_add(1);
         }
     }
+}
+
+pub(crate) fn story_flag_contains(flags: &[String], flag: &str) -> bool {
+    flags.iter().any(|f| f == flag)
+}
+
+pub(crate) fn story_flag_insert(flags: &mut Vec<String>, flag: &str) -> bool {
+    if story_flag_contains(flags, flag) {
+        false
+    } else {
+        flags.push(flag.to_string());
+        true
+    }
+}
+
+/// Updates returning survivors first (so `deployed_survivors` indices remain exact), then snapshots
+/// and removes `lost_alive` soldiers from `soldiers` into `lost_soldiers` in descending index order.
+pub(crate) fn apply_post_battle_outcome_to_roster(
+    soldiers: &mut Vec<Soldier>,
+    lost_soldiers: &mut Vec<LostSoldier>,
+    outcome: &tactical::PostBattleOutcome,
+    mission_name: &str,
+) -> Vec<(String, LostKind)> {
+    update_specific_survivors_after_battle(
+        soldiers,
+        &outcome.deployed_survivors,
+        outcome.victory,
+        outcome.lost,
+        false,
+    );
+    let mut logged = Vec::new();
+    let mut to_remove = Vec::new();
+    for &(idx, kind) in &outcome.lost_alive {
+        if idx < soldiers.len() && !to_remove.contains(&idx) {
+            let s = &soldiers[idx];
+            lost_soldiers.push(LostSoldier::from_soldier(s, kind, mission_name));
+            logged.push((s.name.clone(), kind));
+            to_remove.push(idx);
+        }
+    }
+    to_remove.sort_unstable_by(|a, b| b.cmp(a));
+    for idx in to_remove {
+        soldiers.remove(idx);
+    }
+    logged
 }
 
 pub(crate) fn update_deployed_survivors_after_battle(soldiers: &mut [Soldier], victory: bool, lost: u32) {
@@ -2886,5 +3042,53 @@ mod campaign_tests {
         assert_eq!(recovery_days_for_soldier(34, 40, 0), 2);
         assert_eq!(recovery_days_for_soldier(40, 40, 1), 3);
         assert_eq!(recovery_days_for_soldier(1, 80, 6), RECOVERY_MAX_DAYS);
+    }
+
+    #[test]
+    fn mission_kind_gravity_mapping_and_story_flags_idempotency() {
+        assert_eq!(MissionKind::default(), MissionKind::Normal);
+        assert_eq!(MissionSpec::kind_and_gravity_for(false, false), (MissionKind::Normal, EARTH_GRAVITY));
+        assert_eq!(MissionSpec::kind_and_gravity_for(false, true), (MissionKind::Normal, EARTH_GRAVITY));
+        assert_eq!(MissionSpec::kind_and_gravity_for(true, true), (MissionKind::Normal, EARTH_GRAVITY));
+        assert_eq!(MissionSpec::kind_and_gravity_for(true, false), (MissionKind::Moon, MOON_GRAVITY));
+        assert!((MissionKind::Signpost.default_gravity() - EARTH_GRAVITY).abs() < 1e-6);
+        assert!((MissionKind::Moon.default_gravity() - MOON_GRAVITY).abs() < 1e-6);
+
+        let mut flags = Vec::new();
+        assert!(!story_flag_contains(&flags, "FIRST_SOLDIER_READ"));
+        assert!(story_flag_insert(&mut flags, "FIRST_SOLDIER_READ"));
+        assert!(story_flag_contains(&flags, "FIRST_SOLDIER_READ"));
+        assert!(!story_flag_insert(&mut flags, "FIRST_SOLDIER_READ"), "duplicate story flag insert must return false");
+        assert_eq!(flags.len(), 1);
+        assert!(story_flag_insert(&mut flags, "FIRST_WORDS"));
+        assert_eq!(flags, vec!["FIRST_SOLDIER_READ".to_string(), "FIRST_WORDS".to_string()]);
+    }
+
+    #[test]
+    fn lost_soldier_from_soldier_preserves_identity_look_stats_rank_and_history() {
+        let data = GameData::load();
+        let mut dice = Dice::from_seed(555);
+        let mut next_id = 42;
+        let mut s = make_soldier_with_dice(&mut dice, &mut next_id, &data);
+        s.rank = 3;
+        s.missions = 5;
+        s.kills = 7;
+        s.history.missions = 5;
+        s.history.times_wounded = 2;
+        s.history.times_panicked = 1;
+        s.history.friends_lost = 3;
+        s.history.kills_by_kind[4] = 2;
+
+        let lost = LostSoldier::from_soldier(&s, LostKind::Taken, "CITY RAID // THORN");
+        assert_eq!(lost.id, 42);
+        assert_eq!(lost.name, s.name);
+        assert_eq!(lost.look, s.look);
+        assert_eq!(lost.stats, s.stats);
+        assert_eq!(lost.rank, 3);
+        assert_eq!(lost.missions, 5);
+        assert_eq!(lost.kills, 7);
+        assert_eq!(lost.history, s.history);
+        assert_eq!(lost.kind, LostKind::Taken);
+        assert_eq!(lost.mission_name, "CITY RAID // THORN");
     }
 }

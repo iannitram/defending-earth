@@ -474,7 +474,7 @@ impl Battle {
         }
     }
 
-    pub(super) fn check_end(&mut self) {
+    pub(crate) fn check_end(&mut self) {
         if self.phase == Phase::Victory || self.phase == Phase::Defeat { return; }
         if self.alive_aliens() == 0 {
             self.phase = Phase::Victory;
@@ -511,7 +511,7 @@ impl Battle {
         self.refresh_move_tiles();
     }
 
-    pub(super) fn kneel(&mut self, data: &GameData, idx: usize) {
+    pub(crate) fn kneel(&mut self, data: &GameData, idx: usize) {
         if idx >= self.units.len() { return; }
         let u = &mut self.units[idx];
         let cost = if u.kneeling { 8.0 } else { 4.0 };
@@ -544,7 +544,7 @@ impl Battle {
         let Some(cost) = self.snap_shot_cost(data, unit_idx) else { return false };
         let u = &self.units[unit_idx];
         let wd = &data.weapons[u.weapon];
-        u.alive && u.tu >= cost as f32 && (wd.infinite || u.ammo > 0)
+        u.alive && !u.status.blocks_overwatch() && u.tu >= cost as f32 && (wd.infinite || u.ammo > 0)
     }
 
     /// Toggle symmetric `OVERWATCH` for a player soldier (`'O'` key or HUD button).
@@ -1009,11 +1009,11 @@ impl Battle {
             return;
         }
         for e in events {
-            match *e {
+            match e {
                 ExplosionEvent::Detonated { at: (tx, ty), dtype, radius, .. } => {
-                    let center_h = tile_at(self, tx, ty).h;
-                    let p = world_pos(tx as f32, ty as f32, center_h) + vec3(0.0, 0.25, 0.0);
-                    if dtype == 5 {
+                    let center_h = tile_at(self, *tx, *ty).h;
+                    let p = world_pos(*tx as f32, *ty as f32, center_h) + vec3(0.0, 0.25, 0.0);
+                    if *dtype == 5 {
                         g.audio.play_reload();
                     } else if self.underwater {
                         g.audio.play_uw_explosion();
@@ -1023,44 +1023,44 @@ impl Battle {
                     self.effects.push(Effect::Explosion {
                         p,
                         t: 0.0,
-                        life: if dtype == 5 { 0.45 } else { 0.70 },
-                        radius,
+                        life: if *dtype == 5 { 0.45 } else { 0.70 },
+                        radius: *radius,
                     });
                     self.effects.push(Effect::Flash {
                         p,
                         t: 0.0,
                         life: 0.32,
-                        color: if dtype == 5 {
+                        color: if *dtype == 5 {
                             Color::new(0.8, 0.8, 0.85, 0.8)
-                        } else if dtype == 1 {
+                        } else if *dtype == 1 {
                             Color::new(1.0, 0.45, 0.1, 1.0)
                         } else {
                             Color::new(1.0, 0.75, 0.25, 1.0)
                         },
-                        size: radius * 1.2,
+                        size: *radius * 1.2,
                     });
-                    self.screen_flash = if dtype == 5 { 0.2 } else { 0.85 };
+                    self.screen_flash = if *dtype == 5 { 0.2 } else { 0.85 };
                 }
                 ExplosionEvent::SceneryHit { x, y, change, .. } => match change {
                     ObstacleChange::Crumbled => {
                         self.log("WALL CRUMBLED INTO LOW COVER!", AMBER);
                         g.audio.play_demolish();
-                        self.debris(x, y, None);
+                        self.debris(*x, *y, None);
                     }
                     ObstacleChange::Destroyed { was } => {
                         g.audio.play_demolish();
-                        if was == 4 {
+                        if *was == 4 {
                             self.log("WALL BREACHED! SIGHTLINE OPENED.", CYAN);
-                        } else if was == 2 {
+                        } else if *was == 2 {
                             self.log("COVER DEMOLISHED BY BLAST.", TEXT);
                         }
-                        self.debris(x, y, Some(was));
+                        self.debris(*x, *y, Some(*was));
                     }
                     ObstacleChange::Damaged | ObstacleChange::Unbreakable => {}
                 },
                 ExplosionEvent::UnitHit { unit, damage, stun, .. } => {
-                    if stun {
-                        let (ux, uy) = (self.units[unit].x, self.units[unit].y);
+                    if *stun {
+                        let (ux, uy) = (self.units[*unit].x, self.units[*unit].y);
                         self.effects.push(Effect::Text {
                             p: vec3(ux * TILE, tile_at(self, ux.round() as i32, uy.round() as i32).h as f32 * 0.62 + 1.2, uy * TILE),
                             text: format!("STUN +{}", damage),
@@ -1069,10 +1069,10 @@ impl Battle {
                             life: 0.7,
                         });
                     } else {
-                        self.units[unit].hit_flash = 0.15;
-                        if damage > 0 {
+                        self.units[*unit].hit_flash = 0.15;
+                        if *damage > 0 {
                             self.effects.push(Effect::Text {
-                                p: self.chest_pos(unit),
+                                p: self.chest_pos(*unit),
                                 text: format!("-{}", damage),
                                 color: ui::RED,
                                 t: 0.0,
@@ -1082,7 +1082,7 @@ impl Battle {
                     }
                 }
                 ExplosionEvent::UnitDied { unit, killer, stunned, credited } => {
-                    self.play_shot(g, &[ShotEvent::Died { unit, killer, stunned, credited }]);
+                    self.play_shot(g, &[ShotEvent::Died { unit: *unit, killer: *killer, stunned: *stunned, credited: *credited }]);
                 }
                 ExplosionEvent::TileCloud { .. } | ExplosionEvent::FriendlyMorale { .. } => {}
             }
@@ -1130,7 +1130,7 @@ impl Battle {
         let (ux, uy) = (self.units[thrower].x, self.units[thrower].y);
         let (dx, dy) = (tx as f32 - ux, ty as f32 - uy);
         let dist = (dx * dx + dy * dy).sqrt();
-        if dist > 12.0 {
+        if dist > self.max_throw_range() {
             return refuse(ThrowRefusal::OutOfRange);
         }
         let from = self.square_of(thrower);
@@ -1404,7 +1404,7 @@ impl Battle {
         }
     }
 
-    pub(super) fn use_trauma_kit(&mut self, data: &GameData, idx: usize) {
+    pub(crate) fn use_trauma_kit(&mut self, data: &GameData, idx: usize) {
         if idx >= self.units.len() { return; }
         let u = &mut self.units[idx];
         if u.medkits == 0 || u.tu < 10.0 { return; }
@@ -1414,6 +1414,29 @@ impl Battle {
         u.wounds = (u.wounds - 1).max(0);
         if !self.can_overwatch(data, idx) { self.units[idx].overwatch = false; }
         self.refresh_move_tiles();
+    }
+
+    /// Package 1c per-creature AI behaviour hook called at the top of each hostile unit's step in
+    /// `update_ai`. Returns `true` when a species-specific override handled the unit's turn, or
+    /// `false` to fall through to standard AI (default until Package 4 creature rules land).
+    pub(crate) fn apply_creature_ai_hook(&mut self, _data: &GameData, unit_idx: usize) -> bool {
+        if unit_idx >= self.units.len() || !self.units[unit_idx].alive || !self.units[unit_idx].is_alien_roster() {
+            return false;
+        }
+        match (self.underwater, self.units[unit_idx].alien_kind) {
+            (false, 0) => false,  // Tender
+            (false, 1) => false,  // Kite
+            (false, 2) => false,  // Lash
+            (false, 3) => false,  // Maul
+            (false, 4) => false,  // Regent
+            (false, 5) => false,  // Brooder
+            (false, 6) => false,  // Lathe
+            (false, 7) => false,  // Gorger
+            (false, 8) => false,  // Reserved (former Trestle)
+            (false, 9) => false,  // Bloat
+            (false, 10) => false, // Cinder
+            _ => false,
+        }
     }
 
     pub(super) fn alien_fire(&mut self, g: &mut Game, ai: usize, ti: usize) {
@@ -1447,6 +1470,14 @@ impl Battle {
         if i >= self.units.len() || !self.units[i].alive || self.units[i].side != Side::Alien || self.units[i].tu <= 0.0 {
             return;
         }
+        if self.apply_creature_ai_hook(&g.data, i) {
+            self.compute_visibility();
+            self.check_end();
+            if i < self.units.len() && self.units[i].alive && self.can_overwatch(&g.data, i) {
+                self.units[i].overwatch = true;
+            }
+            return;
+        }
         let mut best: Option<(usize, f32)> = None;
         for j in 0..self.units.len() {
             if self.units[j].side != Side::Player || !self.units[j].alive { continue; }
@@ -1477,7 +1508,7 @@ impl Battle {
                 }
             }
             if self.units[i].grenades > 0
-                && (3.5..=12.0).contains(&dist)
+                && (3.5..=self.max_throw_range()).contains(&dist)
                 && self.units[i].tu >= (self.units[i].max_tu / 4.0).max(1.0)
                 && { let n = self.units[i].name.clone(); self.dice.check(&n, "alien throws grenade", 50) }
             {
@@ -1781,7 +1812,7 @@ impl Battle {
                 Effect::Tracer { t, .. } | Effect::Explosion { t, .. } | Effect::Flash { t, .. } | Effect::Text { t, .. } => *t += dt,
                 Effect::Debris { p, v, t, .. } => {
                     *p += *v * dt;
-                    v.y -= 9.8 * dt;
+                    v.y -= 9.8 * self.mission.gravity.max(0.05) * dt;
                     *t += dt;
                 }
             }
@@ -1800,6 +1831,7 @@ impl Battle {
             return;
         }
         if is_key_pressed(KeyCode::I) {
+            self.withdraw_armed = false;
             g.audio.play_click();
             self.inventory_open = !self.inventory_open;
         }
@@ -1816,6 +1848,7 @@ impl Battle {
             return;
         }
         if self.inventory_clicked {
+            self.withdraw_armed = false;
             self.inventory_clicked = false;
             g.audio.play_click();
             self.inventory_open = true;
@@ -1835,10 +1868,12 @@ impl Battle {
             self.view_level = (self.view_level - 1).max(0);
         }
         if is_key_pressed(KeyCode::P) {
+            self.withdraw_armed = false;
             g.audio.play_click();
             self.psi_open = !self.psi_open;
         }
         if self.psi_clicked {
+            self.withdraw_armed = false;
             self.psi_clicked = false;
             g.audio.play_click();
             self.psi_open = !self.psi_open;
@@ -1850,17 +1885,28 @@ impl Battle {
             }
             return;
         }
-        if is_key_pressed(KeyCode::Tab) { self.cycle_soldier(); self.refresh_move_tiles(); }
-        if is_key_pressed(KeyCode::Key1) { self.mode = ShotMode::Auto; }
-        if is_key_pressed(KeyCode::Key2) { self.mode = ShotMode::Snap; }
-        if is_key_pressed(KeyCode::Key3) { self.mode = ShotMode::Aimed; }
-        if is_key_pressed(KeyCode::K) { self.kneel(&g.data, self.selected); }
-        if is_key_pressed(KeyCode::O) { g.audio.play_click(); self.toggle_overwatch(&g.data, self.selected); }
-        if is_key_pressed(KeyCode::Space) { self.end_player_turn(g); }
-        if is_key_pressed(KeyCode::R) { self.reload_selected(g); }
-        if is_key_pressed(KeyCode::H) { self.use_trauma_kit(&g.data, self.selected); }
-        if is_key_pressed(KeyCode::G) { let h = self.hover; self.throw_grenade(g, self.selected, h.0, h.1); }
-        if is_key_pressed(KeyCode::V) || (is_key_down(KeyCode::LeftShift) && is_key_pressed(KeyCode::G)) { let h = self.hover; self.throw_smoke(g, self.selected, h.0, h.1); }
+        if self.phase == Phase::Player && is_key_pressed(KeyCode::X) {
+            g.audio.play_click();
+            self.press_withdraw(g);
+            return;
+        }
+        if self.withdraw_armed && is_key_pressed(KeyCode::Escape) {
+            self.withdraw_armed = false;
+            g.audio.play_click();
+            self.log("WITHDRAW CANCELLED.", DIM);
+            return;
+        }
+        if is_key_pressed(KeyCode::Tab) { self.withdraw_armed = false; self.cycle_soldier(); self.refresh_move_tiles(); }
+        if is_key_pressed(KeyCode::Key1) { self.withdraw_armed = false; self.mode = ShotMode::Auto; }
+        if is_key_pressed(KeyCode::Key2) { self.withdraw_armed = false; self.mode = ShotMode::Snap; }
+        if is_key_pressed(KeyCode::Key3) { self.withdraw_armed = false; self.mode = ShotMode::Aimed; }
+        if is_key_pressed(KeyCode::K) { self.withdraw_armed = false; self.kneel(&g.data, self.selected); }
+        if is_key_pressed(KeyCode::O) { self.withdraw_armed = false; g.audio.play_click(); self.toggle_overwatch(&g.data, self.selected); }
+        if is_key_pressed(KeyCode::Space) { self.withdraw_armed = false; self.end_player_turn(g); }
+        if is_key_pressed(KeyCode::R) { self.withdraw_armed = false; self.reload_selected(g); }
+        if is_key_pressed(KeyCode::H) { self.withdraw_armed = false; self.use_trauma_kit(&g.data, self.selected); }
+        if is_key_pressed(KeyCode::G) { self.withdraw_armed = false; let h = self.hover; self.throw_grenade(g, self.selected, h.0, h.1); }
+        if is_key_pressed(KeyCode::V) || (is_key_down(KeyCode::LeftShift) && is_key_pressed(KeyCode::G)) { self.withdraw_armed = false; let h = self.hover; self.throw_smoke(g, self.selected, h.0, h.1); }
         if is_key_pressed(KeyCode::Q) { self.cam_yaw -= 0.22; }
         if is_key_pressed(KeyCode::E) { self.cam_yaw += 0.22; }
         if is_key_down(KeyCode::A) || is_key_down(KeyCode::Left) { self.cam_pan.x -= 7.0 * dt; }
@@ -1872,6 +1918,7 @@ impl Battle {
         if is_mouse_button_pressed(MouseButton::Left) { self.lmb_press = self.time; }
         if is_mouse_button_released(MouseButton::Left) {
             if self.time - self.lmb_press < 0.4 {
+                self.withdraw_armed = false;
                 let hit = self.unit_at(self.hover.0, self.hover.1);
                 if let Some(i) = hit {
                     if self.units[i].side == Side::Player { self.selected = i; self.refresh_move_tiles(); }
@@ -1884,6 +1931,7 @@ impl Battle {
         if is_mouse_button_pressed(MouseButton::Right) { self.rmb_press = self.time; }
         if is_mouse_button_released(MouseButton::Right) {
             if self.time - self.rmb_press < 0.4 {
+                self.withdraw_armed = false;
                 if let Some(ti) = self.unit_at(self.hover.0, self.hover.1) {
                     if self.units[ti].side == Side::Alien { let sel = self.selected; let m = self.mode; self.fire(g, sel, ti, m); }
                 } else if self.phase == Phase::Player {
@@ -1905,34 +1953,41 @@ impl Battle {
             }
         }
         if self.fire_clicked {
+            self.withdraw_armed = false;
             self.fire_clicked = false;
             g.audio.play_click();
             if let Some(ti) = self.unit_at(self.hover.0, self.hover.1) { let sel = self.selected; let m = self.mode; self.fire(g, sel, ti, m); }
         }
-        if self.end_turn_clicked { self.end_turn_clicked = false; g.audio.play_click(); self.end_player_turn(g); }
-        if self.reload_clicked { self.reload_clicked = false; g.audio.play_click(); self.reload_selected(g); }
-        if self.kneel_clicked { self.kneel_clicked = false; g.audio.play_click(); self.kneel(&g.data, self.selected); }
-        if self.grenade_clicked { self.grenade_clicked = false; g.audio.play_click(); let h = self.hover; self.throw_grenade(g, self.selected, h.0, h.1); }
-        if self.smoke_clicked { self.smoke_clicked = false; g.audio.play_click(); let h = self.hover; self.throw_smoke(g, self.selected, h.0, h.1); }
-        if self.medkit_clicked { self.medkit_clicked = false; g.audio.play_click(); self.use_trauma_kit(&g.data, self.selected); }
+        if self.end_turn_clicked { self.withdraw_armed = false; self.end_turn_clicked = false; g.audio.play_click(); self.end_player_turn(g); }
+        if self.reload_clicked { self.withdraw_armed = false; self.reload_clicked = false; g.audio.play_click(); self.reload_selected(g); }
+        if self.kneel_clicked { self.withdraw_armed = false; self.kneel_clicked = false; g.audio.play_click(); self.kneel(&g.data, self.selected); }
+        if self.grenade_clicked { self.withdraw_armed = false; self.grenade_clicked = false; g.audio.play_click(); let h = self.hover; self.throw_grenade(g, self.selected, h.0, h.1); }
+        if self.smoke_clicked { self.withdraw_armed = false; self.smoke_clicked = false; g.audio.play_click(); let h = self.hover; self.throw_smoke(g, self.selected, h.0, h.1); }
+        if self.medkit_clicked { self.withdraw_armed = false; self.medkit_clicked = false; g.audio.play_click(); self.use_trauma_kit(&g.data, self.selected); }
+    }
+
+    /// Pure window-free reload rule (15 TU, 1 spare clip) shared by HUD and `src/bench.rs`.
+    pub(crate) fn resolve_reload(&mut self, data: &GameData, idx: usize) -> bool {
+        if idx >= self.units.len() || !self.units[idx].alive || self.units[idx].tu < 15.0 { return false; }
+        let wd = data.weapons[self.units[idx].weapon].clone();
+        if wd.infinite { return false; }
+        let clip = data.clip_size(&wd);
+        let need = clip - self.units[idx].ammo;
+        if need <= 0 || self.units[idx].spare <= 0 { return false; }
+        self.units[idx].tu -= 15.0;
+        self.units[idx].ammo = (self.units[idx].ammo + need).min(clip);
+        self.units[idx].spare -= 1;
+        if !self.can_overwatch(data, idx) { self.units[idx].overwatch = false; }
+        self.refresh_move_tiles();
+        true
     }
 
     pub(super) fn reload_selected(&mut self, g: &mut Game) {
         let i = self.selected;
-        if i >= self.units.len() { return; }
-        if self.units[i].tu < 15.0 { return; }
-        let wd = g.data.weapons[self.units[i].weapon].clone();
-        if wd.infinite { return; }
-        let clip = g.data.clip_size(&wd);
-        let need = clip - self.units[i].ammo;
-        if need <= 0 || self.units[i].spare <= 0 { return; }
-        self.units[i].tu -= 15.0;
-        self.units[i].ammo = (self.units[i].ammo + need).min(clip);
-        self.units[i].spare -= 1;
-        if !self.can_overwatch(&g.data, i) { self.units[i].overwatch = false; }
-        self.refresh_move_tiles();
-        g.audio.play_reload();
-        self.log("RELOADED.", CYAN);
+        if self.resolve_reload(&g.data, i) {
+            g.audio.play_reload();
+            self.log("RELOADED.", CYAN);
+        }
     }
 
     pub(super) fn update_selftest(&mut self, g: &mut Game, st: &mut SelfTest, dt: f32) {
@@ -2002,11 +2057,11 @@ pub(super) fn soldier_armor_cur(armor: u8) -> [i32; 5] {
 }
 
 pub(super) fn reaction_score(u: &Unit) -> i32 {
-    if u.max_tu <= 0.0 { return 0; }
+    if u.max_tu <= 0.0 || u.status.blocks_overwatch() { return 0; }
     (u.reactions * u.tu.round() as i32) / (u.max_tu.round() as i32).max(1)
 }
 
-pub(super) fn alien_def(data: &GameData, underwater: bool, kind: u8, _tier: u32) -> AlienKind {
+pub(crate) fn alien_def(data: &GameData, underwater: bool, kind: u8, _tier: u32) -> AlienKind {
     let widx = |n: &str| data.weapons.iter().position(|w| w.name == n).unwrap_or(0);
     // name, hp, tu, reactions, accuracy, armour F/L/R/Rr/U, class, psi str/skill, weapon, body, accent, scale, melee, float
     let rec = if underwater {
@@ -2076,7 +2131,7 @@ pub fn start_selftest(g: &mut Game) {
     let spec = MissionSpec {
         name: "AUTOMATED FIELD TEST".into(), lat: 0.0, lon: 0.0, underwater: false, raid: false,
         biome: 0, aliens: vec![0], tier: 1, site: None, reward: 0, final_mission: false,
-        month: Month::May, minute_of_day: 900,
+        month: Month::May, minute_of_day: 900, kind: MissionKind::Normal, gravity: EARTH_GRAVITY,
     };
     let mut b = Battle::new(g, spec);
     for y in 11..14 { for x in 3..18 {
@@ -2134,17 +2189,82 @@ pub fn update(g: &mut Game, dt: f32) {
 }
 
 impl Battle {
-    /// Pure window-free post-battle tally and soldier roster write-back used by `finalize`.
-    /// Unifies stun knockout (`Unit::is_stun_knockout` = `hp > 0 && stun >= max_hp`) across
-    /// alien live captures and non-lethal soldier knockouts, and filters `u.side == Side::Player && !u.mind_controlled`
-    /// so Reach-controlled aliens never overwrite `soldiers[0]` and still count as aliens for kills/captures.
-    pub fn resolve_post_battle(&self, soldiers: &mut [Soldier]) -> (bool, u32, u32, Vec<CapturedAlienSpec>, Vec<usize>) {
-        let victory = self.phase == Phase::Victory;
+    /// Pure window-free tactical evacuation (`WITHDRAW`, Package 1a-2).
+    /// Marks `withdrawn = true`, sets `phase = Phase::Defeat` (`end_timer = 0.0`), and classifies
+    /// non-KIA Hearth soldiers into `boarded` (living, non-taken, inside `is_in_evac_zone`),
+    /// `taken` (under enemy Reach `mind_controlled`), and `left_behind` (outside evac zone or stun-unconscious).
+    pub fn resolve_withdraw(&mut self) -> WithdrawSummary {
+        self.withdraw_armed = false;
+        self.withdrawn = true;
+        self.phase = Phase::Defeat;
+        self.end_timer = 0.0;
+        let mut summary = WithdrawSummary::default();
+        for i in 0..self.units.len() {
+            self.units[i].path.clear();
+            self.units[i].vis_pos = None;
+            self.units[i].vis_facing = None;
+            self.units[i].vis_reactions.clear();
+        }
+        for (i, u) in self.units.iter().enumerate() {
+            if u.is_alien_roster() || u.hp <= 0 {
+                continue;
+            }
+            if u.mind_controlled {
+                summary.taken.push(i);
+            } else {
+                let sq = (u.x.round() as i32, u.y.round() as i32);
+                if u.alive && !u.is_stun_knockout() && self.is_in_evac_zone(sq.0, sq.1) {
+                    summary.boarded.push(i);
+                } else {
+                    summary.left_behind.push(i);
+                }
+            }
+        }
+        summary
+    }
+
+    /// Executes interactive `WITHDRAW` after flushing any pending movement animations.
+    pub(super) fn withdraw(&mut self, g: &mut Game) {
+        self.flush_move_visuals(g);
+        if self.phase != Phase::Player {
+            self.withdraw_armed = false;
+            return;
+        }
+        let summary = self.resolve_withdraw();
+        self.refresh_move_tiles();
+        let left_total = summary.left_behind.len() + summary.taken.len();
+        self.log(
+            format!("EVACUATING CRAFT: {} ABOARD, {} LEFT ON THE FIELD.", summary.boarded.len(), left_total),
+            AMBER,
+        );
+    }
+
+    /// Two-press confirmation handler for HUD `WITHDRAW` button and key `X` during `Phase::Player`.
+    pub(super) fn press_withdraw(&mut self, g: &mut Game) {
+        if self.phase != Phase::Player || self.inventory_open || self.psi_open {
+            return;
+        }
+        if !self.withdraw_armed {
+            self.withdraw_armed = true;
+            self.log("PRESS WITHDRAW [X] AGAIN TO EVACUATE CRAFT.", AMBER);
+        } else {
+            self.withdraw(g);
+        }
+    }
+
+    /// Pure window-free post-battle tally and soldier roster resolution (Package 1a-2).
+    /// Distinguishes:
+    /// 1. Returned survivors (`deployed_survivors`): on `Victory`, all non-KIA Hearth soldiers (`hp > 0`,
+    ///    including stun-unconscious soldiers recovered from the secured field); on `withdrawn`, only
+    ///    living non-taken Hearth soldiers standing inside `is_in_evac_zone`.
+    /// 2. Soldiers lost alive (`lost_alive`): on `withdrawn`, `Taken` if `mind_controlled` else `LeftBehind`;
+    ///    on non-withdrawn `Defeat`, `Taken` if `mind_controlled`, `Abducted` if `is_stun_knockout()`, else `LeftBehind`.
+    ///    Each records `+1` mission & battle history before being moved from `g.soldiers` to `g.lost_soldiers`.
+    /// 3. Killed in action (`u.hp <= 0`): marked `s.dead = true; s.hp = 0`.
+    pub fn resolve_post_battle_outcome(&self, soldiers: &mut [Soldier]) -> PostBattleOutcome {
+        let victory = self.phase == Phase::Victory && !self.withdrawn;
         let kills = self.units.iter()
             .filter(|u| u.is_alien_roster() && !u.alive && !u.is_stun_knockout())
-            .count() as u32;
-        let lost = self.units.iter()
-            .filter(|u| !u.is_alien_roster() && !u.alive && !u.is_stun_knockout())
             .count() as u32;
         let mut live_captured = Vec::new();
         if victory {
@@ -2159,7 +2279,9 @@ impl Battle {
                 });
             }
         }
+        let mut kia = 0u32;
         let mut deployed_survivors = Vec::new();
+        let mut lost_alive = Vec::new();
         for u in self.units.iter().filter(|u| !u.is_alien_roster()) {
             if let Some(s) = soldiers.get_mut(u.soldier_idx) {
                 s.missions = s.missions.saturating_add(1);
@@ -2169,9 +2291,55 @@ impl Battle {
                 for (dst, &add) in s.history.kills_by_kind.iter_mut().zip(u.kills_by_kind.iter()) {
                     *dst = dst.saturating_add(add);
                 }
-                if !u.alive && !u.is_stun_knockout() {
+                if u.hp <= 0 || (!u.alive && !u.is_stun_knockout()) {
                     s.dead = true;
                     s.hp = 0;
+                    kia += 1;
+                } else if victory {
+                    s.hp = u.hp.max(1);
+                    s.stun = 0;
+                    s.ammo = u.ammo;
+                    s.spare = u.spare;
+                    s.grenades = u.grenades;
+                    s.smoke_grenades = u.smoke_grenades;
+                    s.medkits = u.medkits;
+                    s.wounds = u.wounds;
+                    deployed_survivors.push(u.soldier_idx);
+                } else if self.withdrawn {
+                    let sq = (u.x.round() as i32, u.y.round() as i32);
+                    let boarded = u.alive && !u.is_stun_knockout() && !u.mind_controlled && self.is_in_evac_zone(sq.0, sq.1);
+                    if boarded {
+                        s.hp = u.hp.max(1);
+                        s.stun = 0;
+                        s.ammo = u.ammo;
+                        s.spare = u.spare;
+                        s.grenades = u.grenades;
+                        s.smoke_grenades = u.smoke_grenades;
+                        s.medkits = u.medkits;
+                        s.wounds = u.wounds;
+                        deployed_survivors.push(u.soldier_idx);
+                    } else {
+                        s.hp = u.hp.max(1);
+                        s.stun = 0;
+                        s.wounds = u.wounds;
+                        let kind = if u.mind_controlled { LostKind::Taken } else { LostKind::LeftBehind };
+                        lost_alive.push((u.soldier_idx, kind));
+                    }
+                } else if u.mind_controlled {
+                    s.hp = u.hp.max(1);
+                    s.stun = 0;
+                    s.wounds = u.wounds;
+                    lost_alive.push((u.soldier_idx, LostKind::Taken));
+                } else if u.is_stun_knockout() {
+                    s.hp = u.hp.max(1);
+                    s.stun = 0;
+                    s.wounds = u.wounds;
+                    lost_alive.push((u.soldier_idx, LostKind::Abducted));
+                } else if self.phase == Phase::Defeat {
+                    s.hp = u.hp.max(1);
+                    s.stun = 0;
+                    s.wounds = u.wounds;
+                    lost_alive.push((u.soldier_idx, LostKind::LeftBehind));
                 } else {
                     s.hp = u.hp.max(1);
                     s.stun = 0;
@@ -2185,19 +2353,39 @@ impl Battle {
                 }
             }
         }
-        (victory, kills, lost, live_captured, deployed_survivors)
+        let lost = kia + lost_alive.len() as u32;
+        PostBattleOutcome {
+            victory,
+            withdrawn: self.withdrawn,
+            kills,
+            kia,
+            lost,
+            live_captured,
+            deployed_survivors,
+            lost_alive,
+        }
+    }
+
+    /// Backwards-compatible tuple wrapper over `resolve_post_battle_outcome`.
+    pub fn resolve_post_battle(&self, soldiers: &mut [Soldier]) -> (bool, u32, u32, Vec<CapturedAlienSpec>, Vec<usize>) {
+        let out = self.resolve_post_battle_outcome(soldiers);
+        (out.victory, out.kills, out.lost, out.live_captured, out.deployed_survivors)
     }
 }
 
 pub(super) fn finalize(g: &mut Game, mut b: Battle) {
-    let (victory, kills, lost, live_captured, deployed_survivors) = b.resolve_post_battle(&mut g.soldiers);
+    let outcome = b.resolve_post_battle_outcome(&mut g.soldiers);
     let site = b.mission.site;
     let reward = b.mission.reward;
     let final_mission = b.mission.final_mission;
+    let mission_name = b.mission.name.clone();
+    g.last_shots = b.shots_fired;
+    g.last_hits = b.hits;
+    g.last_mission = mission_name.clone();
     g.last_roll_log = b.dice.take_log();
     g.last_incidents = std::mem::take(&mut b.incidents);
     g.battle = None;
-    g.finish_battle_for_deployed(victory, kills, lost, site, reward, final_mission, live_captured, Some(&deployed_survivors));
+    g.finish_battle_with_outcome(outcome, site, reward, final_mission, &mission_name, true);
 }
 
 // ================================================================ rendering
@@ -2208,3 +2396,4 @@ pub(super) const GLOW_LEVEL: f32 = 6.0;
 pub(super) const GLOW_PER_LIT: f32 = 20.0;
 /// Lamps and indicator lights, relative to fire (applied before gamma).
 pub(super) const LAMP_GAIN: f32 = 0.38;
+
