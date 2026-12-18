@@ -33,6 +33,7 @@ pub struct Tile {
 #[derive(Clone)]
 pub struct Unit {
     pub side: Side,
+    pub orig_side: Side,
     pub x: f32,
     pub y: f32,
     pub facing: f32,
@@ -78,6 +79,8 @@ pub struct Unit {
     pub wounds: i32,
     pub soldier_idx: usize,
     pub kills: u32,
+    pub kills_by_kind: [u32; 12],
+    pub times_panicked: u32,
     pub shot_flash: f32,
     pub moved_this_turn: f32,
     /// Flag retained for the HUD/save shape; there is no
@@ -108,10 +111,10 @@ impl Unit {
     pub fn is_stun_knockout(&self) -> bool {
         self.hp > 0 && self.stun >= self.max_hp
     }
-    /// True when this unit belongs to the enemy alien roster (currently `Side::Alien`, or temporarily
-    /// `Side::Player` while under Reach `mind_controlled`).
+    /// True when this unit belongs to the enemy alien roster (`orig_side == Side::Alien`, invariant
+    /// under symmetric Reach `Take` in either direction).
     pub fn is_alien_roster(&self) -> bool {
-        self.side == Side::Alien || self.mind_controlled
+        self.orig_side == Side::Alien
     }
 }
 
@@ -640,8 +643,12 @@ pub(super) fn stray_unit_odds(kneeling: bool) -> i32 { if kneeling { STRAY_HIT_K
 /// Obstacles that stop every shot and all sight: tree 2, wall 4, our hull 10, enemy hull 12, power plant 13.
 pub(super) fn obstacle_blocks(obstacle: u8) -> bool { matches!(obstacle, 2 | 4 | 10 | 12 | 13) }
 
-/// R7: small arms cannot break our craft's hull (10), the enemy hull (12) or the power plant (13).
+/// R7: small arms and infantry blasts cannot break our craft's hull (10), the enemy hull (12) or the power plant (13).
 pub(super) fn obstacle_shot_breakable(obstacle: u8) -> bool { obstacle != 0 && !matches!(obstacle, 10 | 12 | 13) }
+
+/// High sealed structures and cliffs (`4` building wall, `10` our hull, `12` enemy hull, `13` power core, or `h >= 2`)
+/// block thrown grenades, while low cover (`1` rock, `2` tree, `3` parapet, crystals, smoke, units) can be lobbed over.
+pub(super) fn obstacle_blocks_throw(obstacle: u8, h: i32) -> bool { matches!(obstacle, 4 | 10 | 12 | 13) || h >= 2 }
 
 /// T1 (confirmed 2026-11-13): odds that a stray strikes scenery it passes that does not fully
 /// block. None when the square has no such scenery.
@@ -973,6 +980,7 @@ pub enum ThrowRefusal {
     NoGrenades,
     NotEnoughTime,
     OutOfRange,
+    Blocked,
 }
 
 /// Everything a grenade or smoke throw did (`Battle::resolve_throw` -> `Battle::play_throw`).
@@ -1225,7 +1233,7 @@ impl Battle {
                 if ARMORS[armor as usize].underwater { armor = 0; }
             }
             let mut u = Unit {
-                side: Side::Player, x: x as f32, y: y as f32, facing: 0.0,
+                side: Side::Player, orig_side: Side::Player, x: x as f32, y: y as f32, facing: 0.0,
                 hp: s.hp.max(1), max_hp: s.stats.health, tu: s.stats.tu as f32, max_tu: s.stats.tu as f32,
                 acc: s.stats.firing, throwing: s.stats.throwing, reactions: s.stats.reactions, armor,
                 armor_class: ARMORS[armor as usize % ARMORS.len()].armor_class,
@@ -1239,7 +1247,7 @@ impl Battle {
                 spare: s.spare, kneeling: false, alive: true, path: Vec::new(), anim_phase: b.fx.unit() * 6.28,
                 muzzle: 0.0, hit_flash: 0.0, death_t: 0.0, name: s.name.clone(), rank: s.rank, look: s.look,
                 alien_kind: 0, grenades: s.grenades, smoke_grenades: s.smoke_grenades, medkits: s.medkits, wounds: s.wounds,
-                soldier_idx: ci, kills: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false,
+                soldier_idx: ci, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false,
                 mind_controlled: false, overwatch: false,
                 vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
             };
@@ -1253,7 +1261,7 @@ impl Battle {
             let (x, y) = aspa[ai];
             let ak = alien_def(&g.data, b.underwater, *kind, spec.tier);
             let mut u = Unit {
-                side: Side::Alien, x: x as f32, y: y as f32, facing: facing_angle(-1.0, 0.0),
+                side: Side::Alien, orig_side: Side::Alien, x: x as f32, y: y as f32, facing: facing_angle(-1.0, 0.0),
                 hp: ak.hp, max_hp: ak.hp, tu: ak.tu as f32, max_tu: ak.tu as f32,
                 acc: ak.acc, throwing: ak.acc, reactions: ak.reactions, armor: 0,
                 armor_class: ak.armor_class, armor_cur: ak.armor_locs,
@@ -1266,7 +1274,7 @@ impl Battle {
                 ammo: 99, spare: 0, kneeling: false, alive: true, path: Vec::new(),
                 anim_phase: b.fx.unit() * 6.28, muzzle: 0.0, hit_flash: 0.0, death_t: 0.0,
                 name: ak.name.to_string(), rank: 0, look: Look::random(&mut look_rng), alien_kind: *kind as usize,
-                grenades: 0, smoke_grenades: 0, medkits: 0, wounds: 0, soldier_idx: 0, kills: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false,
+                grenades: 0, smoke_grenades: 0, medkits: 0, wounds: 0, soldier_idx: 0, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false,
                 mind_controlled: false, overwatch: false,
                 vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
             };
@@ -1644,6 +1652,7 @@ impl Battle {
         };
         self.units[idx].tu = 0.0;
         self.units[idx].overwatch = false;
+        self.units[idx].times_panicked = self.units[idx].times_panicked.saturating_add(1);
         if kind == PanicKind::Berserk {
             self.units[idx].morale = (morale + 20).min(100);
         }
@@ -1710,6 +1719,12 @@ impl Battle {
                 let lead = self.team_leadership(self.units[k].side);
                 self.units[k].morale = (self.units[k].morale + (20 * lead / 100)).min(100);
                 self.units[k].kills = self.units[k].kills.saturating_add(1);
+                if self.units[victim_idx].is_alien_roster() {
+                    let ak = self.units[victim_idx].alien_kind;
+                    if ak < self.units[k].kills_by_kind.len() {
+                        self.units[k].kills_by_kind[ak] = self.units[k].kills_by_kind[ak].saturating_add(1);
+                    }
+                }
                 credited = true;
             }
         }
@@ -1762,7 +1777,7 @@ impl Battle {
         if !self.underwater {
             let cone_cos = FLASH_OUTER_DEG.to_radians().cos();
             for (j, other) in self.units.iter().enumerate() {
-                if j == unit_idx || !other.alive || other.side != Side::Player || other.mind_controlled {
+                if j == unit_idx || !other.alive || other.side != Side::Player || other.is_alien_roster() {
                     continue;
                 }
                 let (dx, dy) = (u.x - other.x, u.y - other.y);
@@ -1847,15 +1862,15 @@ impl Battle {
             self.phase = Phase::Alien;
             self.alien_timer = 0.0;
             self.alien_step = 0;
-            for i in 0..self.units.len() {
-                if self.units[i].mind_controlled {
-                    self.units[i].side = Side::Alien;
-                    self.units[i].mind_controlled = false;
-                    self.units[i].overwatch = false;
-                    if self.units[i].alive {
-                        self.units[i].morale = (self.units[i].morale - 30).max(0);
-                        events.push(TurnEvent::MindControlEnded { unit: i, morale_left: self.units[i].morale });
-                    }
+        }
+        for i in 0..self.units.len() {
+            if self.units[i].mind_controlled && self.units[i].orig_side == side {
+                self.units[i].side = side;
+                self.units[i].mind_controlled = false;
+                self.units[i].overwatch = false;
+                if self.units[i].alive {
+                    self.units[i].morale = (self.units[i].morale - 30).max(0);
+                    events.push(TurnEvent::MindControlEnded { unit: i, morale_left: self.units[i].morale });
                 }
             }
         }
@@ -2217,12 +2232,12 @@ mod odds_tests {
 
     pub(super) fn unit(side: Side, x: i32, y: i32, weapon: usize) -> Unit {
         Unit {
-            side, x: x as f32, y: y as f32, facing: 0.0, hp: 1000, max_hp: 1000, tu: 100.0, max_tu: 100.0,
+            side, orig_side: side, x: x as f32, y: y as f32, facing: 0.0, hp: 1000, max_hp: 1000, tu: 100.0, max_tu: 100.0,
             acc: 60, throwing: 65, reactions: 50, armor: 0, armor_class: 1, armor_cur: [0; 5], morale: 100, bravery_mod: 5,
             psi_strength: 0, psi_skill: 0, stun: 0, weapon, ammo: 30, spare: 0, kneeling: false, alive: true,
             path: Vec::new(), anim_phase: 0.0, muzzle: 0.0, hit_flash: 0.0, death_t: 0.0, name: format!("U{}{}", x, y),
             rank: 0, look: Look::random(&mut Rng::new(1)), alien_kind: 0, grenades: 0, smoke_grenades: 0, medkits: 0,
-            wounds: 0, soldier_idx: 0, kills: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false, mind_controlled: false,
+            wounds: 0, soldier_idx: 0, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false, mind_controlled: false,
             overwatch: false, vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
         }
     }
@@ -2775,6 +2790,7 @@ mod odds_tests {
         let w = rifle(&data);
         let u0 = unit(Side::Player, 5, 5, w);
         let mut mc_alien = unit(Side::Player, 8, 5, w);
+        mc_alien.orig_side = Side::Alien;
         mc_alien.mind_controlled = true;
         mc_alien.facing = facing_angle(-1.0, 0.0); // facing directly toward u0
         let mut b = open_battle(106, vec![u0, mc_alien]);
@@ -2783,6 +2799,7 @@ mod odds_tests {
         assert!(!b.unit_in_steadying_light(0));
         assert!(!flashlight_on(&b, 1, 1));
         // Real Hearth soldier facing u0 DOES steady u0.
+        b.units[1].orig_side = Side::Player;
         b.units[1].mind_controlled = false;
         assert!(b.unit_in_steadying_light(0));
 
@@ -3141,7 +3158,7 @@ mod odds_tests {
         assert!(b_lethal.units[1].hp <= 0);
         assert!(sev.contains(&ShotEvent::Died { unit: 1, killer: Some(0), stunned: false, credited: true }));
         b_lethal.phase = Phase::Victory;
-        let (_, kills, lost, caps) = b_lethal.resolve_post_battle(&mut []);
+        let (_, kills, lost, caps, _) = b_lethal.resolve_post_battle(&mut []);
         assert_eq!((kills, lost, caps.len()), (1, 0, 0));
 
         let mut u_stunned = unit(Side::Alien, 6, 5, w);
@@ -3208,16 +3225,19 @@ mod odds_tests {
         assert!(bu1.is_stun_knockout());
 
         let mut mc_dead = unit(Side::Player, 12, 5, w);
+        mc_dead.orig_side = Side::Alien;
         mc_dead.mind_controlled = true; mc_dead.soldier_idx = 0; mc_dead.alien_kind = 4; mc_dead.name = "Regent".into();
         mc_dead.hp = -5; mc_dead.max_hp = 48; mc_dead.alive = false; mc_dead.ammo = 99; mc_dead.kills = 9;
 
         let mut mc_live = unit(Side::Player, 14, 5, w);
+        mc_live.orig_side = Side::Alien;
         mc_live.mind_controlled = true; mc_live.soldier_idx = 0; mc_live.alien_kind = 2; mc_live.name = "Lash".into();
         mc_live.hp = 52; mc_live.max_hp = 52; mc_live.alive = true; mc_live.ammo = 99; mc_live.grenades = 0;
 
         let mut bf = open_battle(603, vec![bu0, bu1, mc_dead, mc_live]);
         bf.phase = Phase::Victory;
-        let (victory, kills, lost, live_captured) = bf.resolve_post_battle(&mut soldiers);
+        let (victory, kills, lost, live_captured, deployed_survivors) = bf.resolve_post_battle(&mut soldiers);
+        assert_eq!(deployed_survivors, vec![0, 1]);
         assert!(victory);
         assert_eq!(kills, 1);
         assert_eq!(lost, 0);
@@ -3231,5 +3251,151 @@ mod odds_tests {
         assert!(!soldiers[1].dead);
         assert_eq!(soldiers[1].hp, 15);
         assert_eq!(soldiers[1].stun, 0);
+    }
+
+    #[test]
+    pub(super) fn carbon_symmetric_reach_take_returns_soldier_to_player_and_preserves_roster() {
+        let data = GameData::load();
+        let w = rifle(&data);
+        let mut soldier = unit(Side::Player, 5, 10, w);
+        soldier.soldier_idx = 0;
+        soldier.psi_strength = 20;
+        let mut regent = unit(Side::Alien, 8, 10, w);
+        regent.psi_strength = 95;
+        regent.psi_skill = 80;
+
+        let mut b = open_battle(701, vec![soldier, regent]);
+        let tev = b.resolve_reach(&data, 1, 0, ReachAction::Take);
+        assert!(matches!(tev[0], ReachEvent::Take { succeeded: true, .. }));
+        assert_eq!(b.units[0].side, Side::Alien);
+        assert_eq!(b.units[0].orig_side, Side::Player);
+        assert!(b.units[0].mind_controlled);
+        assert!(!b.units[0].is_alien_roster());
+
+        let turn_ev = b.resolve_turn_start(Side::Player);
+        assert_eq!(b.units[0].side, Side::Player);
+        assert!(!b.units[0].mind_controlled);
+        assert!(turn_ev.iter().any(|e| matches!(e, TurnEvent::MindControlEnded { unit: 0, morale_left: 70 })));
+    }
+
+    #[test]
+    pub(super) fn carbon_explosion_protects_craft_hulls_and_applies_underwater_damage_table() {
+        let data = GameData::load();
+        let w = rifle(&data);
+        let mut b = open_battle(702, vec![unit(Side::Player, 2, 2, w), unit(Side::Alien, 20, 20, w)]);
+        b.tiles[tile_idx(10, 10)].obstacle = 10; b.tiles[tile_idx(10, 10)].obstacle_hp = 300;
+        b.tiles[tile_idx(11, 10)].obstacle = 12; b.tiles[tile_idx(11, 10)].obstacle_hp = 400;
+        b.tiles[tile_idx(10, 11)].obstacle = 13; b.tiles[tile_idx(10, 11)].obstacle_hp = 500;
+        let ev = b.resolve_explosion(&data, 10, 10, 120, 2, Some(0));
+        assert_eq!((b.tiles[tile_idx(10, 10)].obstacle, b.tiles[tile_idx(10, 10)].obstacle_hp), (10, 300));
+        assert_eq!((b.tiles[tile_idx(11, 10)].obstacle, b.tiles[tile_idx(11, 10)].obstacle_hp), (12, 400));
+        assert_eq!((b.tiles[tile_idx(10, 11)].obstacle, b.tiles[tile_idx(10, 11)].obstacle_hp), (13, 500));
+        assert!(ev.iter().any(|e| matches!(e, ExplosionEvent::SceneryHit { kind: 10, change: ObstacleChange::Unbreakable, .. })));
+
+        // Armour class 3 (`Seal`), `dtype = 2` (`Blast`): surface `80%`, underwater `100%` (or test across classes for a guaranteed table diff).
+        let diff_class = (0..14u8).find(|&c| damage_modifier(0, 2, c) != damage_modifier(1, 2, c)).expect("expected surface vs water blast diff");
+        let mut target_surf = unit(Side::Alien, 10, 10, w);
+        target_surf.armor_class = diff_class; target_surf.armor_cur = [0; 5];
+        let target_sea = target_surf.clone();
+        let mut b_surf = open_battle(703, vec![target_surf]);
+        let mut b_sea = open_battle(703, vec![target_sea]);
+        b_sea.underwater = true;
+        b_surf.resolve_explosion(&data, 10, 10, 80, 2, None);
+        b_sea.resolve_explosion(&data, 10, 10, 80, 2, None);
+        assert_ne!(b_surf.units[0].hp, b_sea.units[0].hp, "underwater blast must use sea damage_modifier(1, ..)");
+    }
+
+    #[test]
+    pub(super) fn carbon_throw_blocks_through_sealed_hulls_while_arcing_over_low_cover() {
+        let data = GameData::load();
+        let w = rifle(&data);
+        let mut grenadier = unit(Side::Player, 4, 12, w);
+        grenadier.grenades = 2;
+        grenadier.throwing = 120;
+        let foe = unit(Side::Alien, 20, 20, w);
+        let mut b = open_battle(704, vec![grenadier, foe]);
+
+        b.tiles[tile_idx(6, 12)].obstacle = 10;
+        assert_eq!(
+            b.resolve_throw(&data, 0, 8, 12, false),
+            vec![ThrowEvent::Refused { thrower: 0, smoke: false, reason: ThrowRefusal::Blocked }]
+        );
+        assert_eq!(b.units[0].grenades, 2);
+        assert_eq!(b.units[0].tu, 100.0);
+        assert!(b.dice.log().is_empty());
+
+        b.tiles[tile_idx(6, 12)].obstacle = 2;
+        let ok = b.resolve_throw(&data, 0, 8, 12, false);
+        assert!(matches!(ok[0], ThrowEvent::Thrown { landed_at: (8, 12), hit: true, .. }));
+        assert_eq!(b.units[0].grenades, 1);
+    }
+
+    #[test]
+    pub(super) fn carbon_kia_in_nine_soldier_roster_does_not_bleed_into_standby_ninth_soldier_and_records_history() {
+        let data = GameData::load();
+        let w = rifle(&data);
+        let rifle_def = data.weapons[w].clone();
+        let mut dice = Dice::from_seed(909);
+        let mut next_id = 1;
+        let mut soldiers: Vec<Soldier> = (0..9)
+            .map(|_| crate::make_soldier_with_dice(&mut dice, &mut next_id, &data))
+            .collect();
+        let standby_stats_before = soldiers[8].stats.clone();
+
+        // Deploy indices 0..8 (`soldiers[8]` stays at base on standby).
+        let mut units = Vec::new();
+        for idx in 0..8 {
+            let mut u = unit(Side::Player, 3 + idx as i32, 12, w);
+            u.soldier_idx = idx;
+            u.hp = soldiers[idx].hp;
+            u.max_hp = soldiers[idx].stats.health;
+            units.push(u);
+        }
+        // Add a Lash (`alien_kind = 2`, 1 HP) and kill it with Soldier 0; make Soldier 0 panic once; kill Soldier 2 KIA.
+        let mut lash = unit(Side::Alien, 14, 12, w);
+        lash.alien_kind = 2;
+        lash.hp = 1;
+        lash.max_hp = 52;
+        units.push(lash);
+
+        let mut b = open_battle(910, units);
+        let mut sev = Vec::new();
+        b.hit_unit(&data, 8, 0, &rifle_def, HitVia::Aimed, &mut sev);
+        assert_eq!(b.units[0].kills, 1);
+        assert_eq!(b.units[0].kills_by_kind[2], 1);
+
+        // Force Soldier 0 panic roll (`morale = 0` -> `hold_odds = 0`, guaranteed panic)
+        b.units[0].morale = 0;
+        assert!(b.resolve_unit_panic(0).is_some());
+        assert_eq!(b.units[0].times_panicked, 1);
+
+        // Soldier 2 falls KIA (`hp = 0, alive = false`)
+        b.units[2].hp = 0;
+        b.units[2].alive = false;
+        b.phase = Phase::Victory;
+
+        let (victory, kills, lost, _, deployed_survivors) = b.resolve_post_battle(&mut soldiers);
+        assert_eq!((victory, kills, lost), (true, 1, 1));
+        assert_eq!(deployed_survivors, vec![0, 1, 3, 4, 5, 6, 7]);
+
+        crate::update_specific_survivors_after_battle(&mut soldiers, &deployed_survivors, true, lost, false);
+
+        // Deployed KIA Soldier 2 recorded `missions == 1` and `dead == true`:
+        assert!(soldiers[2].dead);
+        assert_eq!(soldiers[2].missions, 1);
+        assert_eq!(soldiers[2].history.missions, 1);
+
+        // Deployed Survivor Soldier 0 recorded `missions == 1`, `kills_by_kind[2] == 1`, `times_panicked == 1`, `friends_lost == 1`:
+        assert_eq!(soldiers[0].missions, 1);
+        assert_eq!(soldiers[0].history.kills_by_kind[2], 1);
+        assert_eq!(soldiers[0].history.times_panicked, 1);
+        assert_eq!(soldiers[0].history.friends_lost, 1);
+
+        // Standby 9th Soldier (`soldiers[8]`) who never deployed MUST stay at 0 missions, 0 friends_lost, and unchanged stats!
+        assert_eq!(soldiers[8].missions, 0);
+        assert_eq!(soldiers[8].history.missions, 0);
+        assert_eq!(soldiers[8].history.friends_lost, 0);
+        assert_eq!(soldiers[8].stats.firing, standby_stats_before.firing);
+        assert_eq!(soldiers[8].stats.bravery, standby_stats_before.bravery);
     }
 }
