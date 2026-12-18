@@ -72,8 +72,13 @@ hour, `off` forces them off and draws the battle as it was before
 flashlights existed), `--fx <list>` (effects to show in a battle, separated
 by commas: `flare` puts one burning hand flare on the ground four squares
 from the middle of the map, toward the camera's starting side; `skyflare`
-hangs one sky flare over the middle of the map, 45 m up and sinking; later
-jobs add more names). `--biome`, `--weather` and `--fx` do nothing under
+hangs one sky flare over the middle of the map, 45 m up and sinking; `fire`
+puts a 3 by 3 patch of burning ground five squares from the middle of the map
+and sets the nearest tree or bush alight, with flames, darkening smoke, embers
+and merged fire-group point lamps; `glow` puts three ragged pools of Glow fluid
+— 0.8 m, 1.6 m and 2.4 m across — near the middle of the map with a 5 m broken
+spit streak leading to the largest, 10 cm dark wet rims, drifting internal veins
+and yellow-green under-lighting). `--biome`, `--weather` and `--fx` do nothing under
 water, and `--site` there only moves the place.
 
 The lab has its own flags: `--view wide|tele|site|low|top`, `--clock`,
@@ -94,7 +99,7 @@ world off, so every site in the game now gets different (correct) terrain.
 
 ```
 Defending Earth/
-  Cargo.toml            macroquad 0.4, serde, serde_json
+  Cargo.toml            macroquad 0.4, serde_json
   src/                  the game (below)
   examples/lightlab.rs  the lighting test scene; the reference for how to drive gfx.rs
   assets/               shipped files: earth_albedo/data/lights.png, fonts
@@ -124,22 +129,28 @@ Defending Earth/
 | `main.rs` | 2526 | `Screen` enum (23), `SiteKind` (26), `Site` (29), `UfoKind` (44), `Ufo` (47), `BaseFacility` (63), `CraftInstance` (71), `ActiveResearch` (84), `ActiveProduction` (92), `Base` (100–119), `MissionSpec` (343–357), `Game` struct (359–467, all campaign state plus `dbg_*` debug settings); `monthly_tick` (1070) and `daily_tick` (1175); `Game::update` (1355) and `Game::draw` (1571, one big match on screen, situation map at `draw_situation_map` 1755); argument parsing and `main` loop (2325–2509), which starts by setting the draw buffer size (2326); `window_conf` (2511: 1920×1080, 4× MSAA, no vsync). |
 | `dice.rs` | 177 | Rule dice. `Roll` (10), `Dice` (37): logs every draw (who, what, odds, roll, passed). `from_seed` (43), `for_battle(campaign_seed, battle_number)` (49), `check` (60) and `check_roll` (65, percent check on `0..=99`), `range` (73), `index` (80), `generator` (90, hands out a plain `Rng` for building maps, weather, faces or names and logs one 30-bit draw for it), `log` (99), `take_log` (101). Unit tests at 105–177. A battle replays only from the same campaign seed, battle number, mission spec and roster: the campaign dice are drawn on clock and click timing, so the roster itself can differ between runs with the same `--seed`. |
 | `data.rs` | 1257 | Tables and rules: `Rng` (9), `ItemRec` (39), `item_table` (58), `SURFACE_ITEMS` (72–124) and `WATER_ITEMS` (127–179), `Env` (182), `Cat` (185), `WeaponDef` (188–199), `GameData` (201) and `GameData::load` (236, decodes `earth_data.png` and builds the 32-row weapon list at 242–281), `world_index` (319, turns latitude and longitude into a place in those maps; used by `terrain_at` 325, `coast_at` 326, `is_water` 327), soldiers (`Gender` 345, `Ethnicity` 348, `Look` 381, `Stats` 426, `Soldier` 443–465, `RANKS` 467, name lists 523–549), `ARMORS` (481–488), `CapturedAlienSpec` (492), `AlienKind` (500), `Month` (553) and `Date` (566, starts 2027-01-01; `minute` is minute of day, UTC), `hit_chance` (582), `tu_cost` (594), `roll_damage` (599), `DAMAGE_MODS` (605–623) and `DAMAGE_MODS_WATER` (626–644), `FACILITY_CATALOG` (706–724), `CRAFT_CATALOG` (761–774), `CRAFT_WEAPONS` (810–825), `RESEARCH_SURFACE` (844–865) and `RESEARCH_WATER` (867–888), `WORKSHOP_BLUEPRINTS` (904–920), `NATIONS_SURFACE` (932) and `BLOCS_WATER` (951), `COUNTRY_BORDERS` (989), `evaluate_force_promotions` (1172–1235), `MonthlyReport` (1239–1255). |
-| `tactical.rs` | 5626 | The battle: simulation AND drawing in one file, plus `odds_tests` (5281–5626). See below. |
+| `tactical.rs` | 1838 | Battle types (`Battle`, `Unit`, `Tile`, `TILE = 2.0`, `RULE_SQUARE_M = 1.65`), visibility, line of fire, shot odds, pathfinding, morale, turn start, submodule wiring (`actions`, `scene`, `lighting`, `hud`), and `odds_tests` (21 unit tests). |
+| `tactical/actions.rs` | 1179 | Shooting (`resolve_shot`, `fly_stray`, `play_shot`), explosions, Reach actions, grenades, trauma kit, enemy AI, input handling, and `--self-test` driver. |
+| `tactical/scene.rs` | 1418 | 3D mesh batcher (`MB`), long-lens camera, ground/cliffs/props (`build_scene`), weather particles, landing craft, `1.80 m` procedural box soldier (`SOLDIER_HEIGHT_M`), and creature figures. |
+| `tactical/lighting.rs` | 619 | Ground & air texture maps, weapon-mounted auto flashlights, hand & sky flares, and `scene_light`. |
+| `tactical/hud.rs` | 685 | Frame render pass order (`pub fn draw`, `21.0 * TILE = 42.0 m` shadow radius, back-to-front `FX_LEVEL` composition), 2D HUD, inventory, and Reach overlays. |
 | `base.rs` | 1984 | Base screens (`update` 6, `draw` 107, `draw_soldiers` 368, `draw_facility_blueprint_tile` 573, `draw_facilities` 829, `draw_research` 1072, `draw_workshop` 1187, `draw_market` 1300, `draw_fleet` 1480, `draw_finances` 1610, `draw_launch` 1698) and the soldier editor (`update_editor` 1777, `draw_editor` 1808–1961). 2D, uses `ui.rs`. |
 | `dogfight.rs` | 798 | Interception minigame: `DogfightStance` (8), `DogfightPhase` (17), `DogfightState` (69, `new` 107, `tick` 241, `update_combat` 276, `finish_combat` 459, `render` 534), `update` (784), `draw` (792). |
 | `globe.rs` | 463 | Situation-map globe: GLSL 100 shaders `VERT` (5) and `FRAG` (21, ray-sphere), `ZoomDir` (255), `ZoomAnim` (257), `Globe` (269, `new` 289, `project` 338, `screen_to_latlon` 354, `handle_input` 367, `start_zoom` 406, `update_anim` 423, `draw` 437). Sun comes from `Globe.sun`, set every frame in `Game::draw` (`main.rs` 1580) from the campaign clock (`sky::globe_sun_dir`); city lights from `assets/earth_lights.png`, brighter places switching on first as night deepens. A shader that fails to compile prints `globe shader failed` and falls back to a flat disc. |
 | `ui.rs` | 386 | Colour constants `BG`..`WHITE` (4–14), `Ui` (16, fonts and text helpers), `panel` (63), `hline` (76), `bar` (80), `Btn` (89), `button` (91), `icon_button` (111), `glow` (115), `scanlines` (123), `vignette` (133), `grad_v` (148), `wrap` (157), soldier `portrait` (205). |
 | `audio.rs` | 424 | Every sound is generated in code: `SoundEffects` (4, `load` 27, `play_*` 54–72), `make_wav` (80), `gen_*` (102–405 → WAV bytes). |
 | `gfx.rs` | 2047 | The lighting pipeline (`mat` 20, `Geo` 32, `SkyLook` 188, `Light` 232, `Lamp` 338, `SkyLamp` 397, `Lens` 414, `Gfx` 509, GLSL 3.30 shaders 1156–1949, `baked_look` 1954, `state_look` 1975, `state_look_hand` 1994, `light_at` 2011). Used by `tactical::draw` since 2026-11-13 (`Game.gfx`). See below. |
+| `fx_lights.rs` | 1935 | Phase 3 battle effects and moving-lamp arbitration (drawing only): named tuning constants block at the top; job `G3_fire` (`--fx fire`, `FX_FIRE = 4`: scorched charcoal ground, scrolling-noise camera-facing flame sheets, darkening layered grey-brown smoke rising 17.5 m, cooling embers, and `<= 6` merged fire-group point lamps); job `G4_glow` (`--fx glow`, `FX_GLOW = 8`: sick yellow-green `(0.78, 0.90, 0.12)` ragged pools at 3.5 radiance with drifting 4.2 veins, 4 s `±8%` breathing swell, 10 cm dark wet soil rims, rain sheen, 5 m broken spit streak, and `<= 8` nearest Glow point lamps); `arbitrate_lamps` (deterministic `<= 24` priority cap: hand flares with `round` 4-way shadows → fire groups `<= 6` → Glow lamps `<= 8` → flashlights with selected-soldier claim and 1.5 m panning hysteresis); unit `tests`. |
 | `examples/lightlab.rs` | 203 | The lighting test scene (`TW`/`TILE`/`STEP` 13–15, `conf` 17, `Site` 25, `build` 30, `main` 131). Builds its own test site and drives `gfx.rs` and `sky.rs` directly. |
 | `sky.rs` | 417 | Sun/moon position from date, time, place (`day_of_year` 18, `days_since_2000` 30, `Moment` 46, `SkyPos` 151); `SkyState` (185) and `clear_sky_blend` (237); `parse_clock` (269), `clock_text` (310), `globe_sun_dir` (324); unit `tests` (331–417). |
 
 ### tactical.rs in detail
 
 Simulation (keep behaviour identical; `--self-test` guards it):
-- 8–10: `TW = TH = 26` tiles, `TILE = 1.65` m (to move to `2.0` m in job
-  `K1`, tenth session). Tile height step is 0.62 m (written as a literal
-  `0.62` in many places).
+- 8–12: `TW = TH = 26` tiles, `TILE = 2.0` m for drawing (moved from `1.65` m
+  in job `K1`), `RULE_SQUARE_M = 1.65` m for rule distances (`stray_miss_squares`)
+  until a dedicated rules slice moves them to `2.0` m. Tile height step is
+  0.62 m (written as a literal `0.62` in many places).
 - 13 `Phase`, 16 `Side` (`Player`, `Alien`), 19–29 `Tile` (h, kind = ground
   biome, obstacle, obstacle_hp, smoke, fire, scorched, visible, explored).
   Obstacles: 1 rock, 2 tree, 3 stone block, 4 wall with windows, 10 our
@@ -271,8 +282,8 @@ describes the older structure and has its line numbers brought up to date:
   `draw_prop` (3188) draws rocks, trees, blocks and walls.
 - `draw` (4622): updates `lamp_dark`/`lamp_bright` → collects `flashlights`,
   `hand_flares`, `sky_flare`, `flare_fx` and `build_scene` →
-  `set_lamps_round` + `set_sky_lamp` + `set_air` → `shadow_begin` (34 m
-  around map centre) → `lamp_shadows` → `scene_begin` → `overlay_begin(0)`
+  `set_lamps_round` + `set_sky_lamp` + `set_air` → `shadow_begin` (`21.0 * TILE` =
+  42.0 m around map centre) → `lamp_shadows` → `scene_begin` → `overlay_begin(0)`
   `over` → `beams` → `overlay_begin(FX_LEVEL)` `flare_fx` →
   `overlay_begin(glow)` `glow` + selection ring → `overlay_begin(tracers)` →
   `finish` (`ev_bias` = snow share × 0.5 + `SKY_NIGHT_STOPS` when a night
@@ -296,7 +307,7 @@ Drawing functions in file order, from 2606:
 - 2904 `build_scene`: ground plane, tiles, grass blades, cliffs, scorch,
   obstacles (`draw_prop`, 3188), smoke puffs and fire (see-through boxes),
   blue move tiles, landing craft (`draw_landing_craft`, 3463), corpses,
-  soldiers (`draw_soldier`, 3572), aliens (`draw_alien`, 3766), flare solids
+  soldiers (`draw_soldier`, 3580; 1.80 m standing height to top of helmet), aliens (`draw_alien`, 3781), flare solids
   (`draw_flare_solids`, 4427), then `draw_weather` (3357). The selection
   ring is `draw_selection_ring` (3138, `draw_line_3d`), called from `draw`.
 - 3814 `draw_effects_3d` (tracer lines), 3841 `draw_effects` (2D glows),
@@ -305,7 +316,7 @@ Drawing functions in file order, from 2606:
 - 4622 `pub fn draw(g)`: order as listed above, then HUD (`draw_hud`, 4789),
   inventory (`draw_tactical_inventory`, 4929), the Reach panel
   (`draw_tactical_psi`, 5185).
-- 5281–5626 `mod odds_tests`: 19 unit tests for shot odds, range, cover,
+- 5281–5626 `mod odds_tests`: 21 unit tests for shot odds, `scale_sheet.json` `2.0 m` tile / `1.80 m` soldier scale, `RULE_SQUARE_M = 1.65` stray isolation, range, cover,
   stray paths, damage rolls, friendly-fire morale and scenery destruction.
 
 ### gfx.rs in detail (the lighting pipeline)
@@ -417,6 +428,14 @@ gfx.finish(dt, &Lens { .. });                 // exposure, bloom, lens → scree
     scorch, parachute; called from `build_scene`) and `flare_fx` (sparks and
     lit smoke, drawn in `draw` after the beams in a pass of their own at
     `FX_LEVEL`). Nothing there is read by a rule.
+  - Fire, Glow and 24-lamp arbitration (`fx_lights.rs`, drawing only, 2026-12-17):
+    `build_battle_fx` builds scorched ground and 10 cm wet soil rims into `sm.lit`
+    plus Glow pools/veins/spit streak and depth-sorted fire flames/darkening
+    smoke/embers into the `FX_LEVEL` overlay pass. `arbitrate_battle_lamps`
+    caps moving lamps to `MAX_LAMPS` (24) before `set_lamps_round` in priority
+    order: hand flares (nearest keeps `round` 4-way shadows) → merged fire groups
+    (`<= 6`) → Glow lamps (`<= 8`, while every pool surface still draws) →
+    soldier flashlights (selected soldier first, 1.5 m panning hysteresis).
   - **Tuned by eye by the lead (2026-11-13); do not change without
     looking at a picture.** `FLASH_POOL` 0.07 (a strength from a brief
     must be divided by about 35 for this camera). Hand flare:
@@ -599,7 +618,7 @@ things without any error message.
 | Research `RESEARCH_SURFACE` | `data.rs` 844–865 | Exactly 20 (`RESEARCH_WATER` at 867–888 is also 20). Same rule. Ids are keys. |
 | Workshop `WORKSHOP_BLUEPRINTS` | `data.rs` 904–920 | Exactly 14 (8 land, 6 sea). Same rule. The three harnesses add three rows. |
 | Player files | none yet | The soldier pool lives in the player's data folder, outside the repository. Its names and slider values must never be committed. See package 10. |
-| Self-test dice | `tactical.rs` 2378–2433, 2513–2538 | It uses soldier 0, a snap shot and one Tender (kind 0). Any new dice roll on that path changes its result. Re-run and verified passing all three steps (`move`, `act`, `hud`) after the dice split, after range and cover, after ninth-session slice 1 (stray shots, cover hits and 50–150% damage roll), and after phase 3 flashlights and flares (`STATUS.md`), alongside all 33 unit tests (`dice.rs`, `sky.rs`, `tactical.rs`). |
+| Self-test dice | `tactical.rs` 2378–2433, 2513–2538 | It uses soldier 0, a snap shot and one Tender (kind 0). Any new dice roll on that path changes its result. Re-run and verified passing all three steps (`move`, `act`, `hud`) after the dice split, after range and cover, after ninth-session slice 1 (stray shots, cover hits and 50–150% damage roll), and after phase 3 flashlights and flares (`STATUS.md`), alongside all 42 unit tests (`7` `dice.rs`, `7` `sky.rs`, `21` `tactical.rs`, `7` `fx_lights.rs`) with 0 compiler warnings across `--all-targets`. |
 
 Who does what follows the roadmap table: Fable does design, lore and art.
 Opus does rules and behaviour. Sonnet does table wiring, menus and keeping
@@ -625,8 +644,7 @@ Partly built: step 1 (rule dice in `src/dice.rs` and `ShotOdds`) and ninth-sessi
 - **Save and load.** No save or load of game state exists. The only files
   the code writes are the self-test result (`tactical.rs` 2428) and
   screenshots and the world-map picture (`main.rs` 2465, 2502–2503).
-  `serde` and `serde_json` are in `Cargo.toml` (`serde` currently triggers
-  an unused-dependency warning from Cargo until save types derive it). The
+  `serde_json` is in `Cargo.toml` (the unused `serde` entry was removed). The
   `load` functions found load fonts, sounds and shaders, not saves.
 - **Rules and drawing.** Shooting and damage are cut free of the window
   (2026-11-13, see "Shot rules" below): `resolve_shot`, `hit_unit`,
@@ -744,7 +762,7 @@ One roll per round (R5): `p0 = combine_odds(base, height, range, 0)` and
 
 Strays (R2, R3, R4, T1, T2, T5), in `fly_stray`:
 - The miss distance is today's scatter formula, in squares
-  (`stray_miss_squares`). The side comes from a logged "stray angle" roll,
+  (`stray_miss_squares`, kept on `RULE_SQUARE_M = 1.65` m while `TILE = 2.0` m). The side comes from a logged "stray angle" roll,
   0 to 359, on the battle dice. The aim point is `stray_aim`.
 - `stray_squares` walks from the shooter through the aim point to the
   weapon's comfortable range (pistol 8, rifle 16, cannon 14, heavy 14,
@@ -1634,8 +1652,10 @@ What the fourth through tenth sessions settled (`LORE.md`), and the open
 code/rule questions added by the tenth session (`ROADMAP.md` items 62–73):
 
 - **Settled in the tenth session (2026-11-13):** a battlefield square is
-  2 m across and a soldier is 1.8 m tall (`TILE` is still `1.65` in
-  `tactical.rs` 10 and `examples/lightlab.rs` 14 until job `K1`); big
+  2 m across and a soldier is 1.8 m tall (`TILE = 2.0` and `draw_soldier`
+  1.80 m in `tactical.rs` after job `K1`; `RULE_SQUARE_M = 1.65` keeps rule
+  distances unchanged, and `examples/lightlab.rs` 14 still has its own test
+  `TILE = 1.65`); big
   creatures cover several squares (Maul 2×2, Lathe 2×2, Lash 1×2, Gorger
   1×1 head-up or 1×5 surfaced/dead, others 1×1); Lash picture confirmed;
   Bloat look settled; Cinders carry no Registrar marks; Maul control spike
