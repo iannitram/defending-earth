@@ -736,12 +736,19 @@
         "class": 7,
         "psi str": 25,
         "psi skill": 0,
-        "weapon": "ARC TORCH",
-        "melee": 0,
-        "floats": "no"
+        "weapon": "NATURAL WEAPON",
+        "melee": 64,
+        "floats": "no",
+        "spike_hp": 18,
+        "magma_blast": {
+          "range": 7,
+          "power": 44,
+          "dtype": "HEAT",
+          "tu": 28
+        }
       },
       "unit": "creature",
-      "source": "src/tactical.rs alien_def"
+      "source": "src/tactical/actions.rs alien_def"
     },
     {
       "name": "Regent",
@@ -869,20 +876,22 @@
       "group": "creatures, land",
       "value": {
         "#": 10,
-        "hp": 95,
-        "tu": 34,
-        "react": 30,
-        "acc": 85,
-        "armour": "60/48/48/40/15",
-        "class": 8,
+        "hp": "34 + 4 * tier",
+        "tu": 76,
+        "react": 58,
+        "acc": 62,
+        "armour": "22/20/20/18/12 (display 20)",
+        "class": 6,
         "psi str": 80,
         "psi skill": 0,
         "weapon": "NATURAL WEAPON",
-        "melee": 70,
-        "floats": "no"
+        "melee": 46,
+        "floats": "no",
+        "scale": 0.55,
+        "side": "Side::Wild"
       },
       "unit": "creature",
-      "source": "src/tactical.rs alien_def"
+      "source": "src/tactical/actions.rs alien_def"
     },
     {
       "name": "Fathom",
@@ -1071,8 +1080,8 @@
         "step": "Issue",
         "dmg": 22,
         "type": "KIN",
-        "acc auto/snap/aimed": "\u2014/58/74",
-        "tu% auto/snap/aimed": "\u2014/16/28",
+        "acc auto/snap/aimed": "—/58/74",
+        "tu% auto/snap/aimed": "—/16/28",
         "clip": 15,
         "wt": 3,
         "ammunition": "9MM MAGAZINE"
@@ -1103,8 +1112,8 @@
         "step": "Issue",
         "dmg": 62,
         "type": "KIN",
-        "acc auto/snap/aimed": "\u2014/55/115",
-        "tu% auto/snap/aimed": "\u2014/34/78",
+        "acc auto/snap/aimed": "—/55/115",
+        "tu% auto/snap/aimed": "—/34/78",
         "clip": 10,
         "wt": 15,
         "ammunition": ".50 MAGAZINE"
@@ -1135,8 +1144,8 @@
         "step": "Issue",
         "dmg": 90,
         "type": "BLAST",
-        "acc auto/snap/aimed": "\u2014/50/108",
-        "tu% auto/snap/aimed": "\u2014/42/74",
+        "acc auto/snap/aimed": "—/50/108",
+        "tu% auto/snap/aimed": "—/42/74",
         "clip": 1,
         "wt": 10,
         "ammunition": "HE ROCKET"
@@ -1153,7 +1162,7 @@
         "type": "CORE",
         "acc auto/snap/aimed": "30/62/82",
         "tu% auto/snap/aimed": "26/18/46",
-        "clip": "\u2014",
+        "clip": "—",
         "wt": 3,
         "ammunition": "none"
       },
@@ -1169,7 +1178,7 @@
         "type": "CORE",
         "acc auto/snap/aimed": "44/64/98",
         "tu% auto/snap/aimed": "32/24/52",
-        "clip": "\u2014",
+        "clip": "—",
         "wt": 5,
         "ammunition": "none"
       },
@@ -1183,9 +1192,9 @@
         "step": "Adapted",
         "dmg": 78,
         "type": "CORE",
-        "acc auto/snap/aimed": "\u2014/48/88",
-        "tu% auto/snap/aimed": "\u2014/32/72",
-        "clip": "\u2014",
+        "acc auto/snap/aimed": "—/48/88",
+        "tu% auto/snap/aimed": "—/32/72",
+        "clip": "—",
         "wt": 12,
         "ammunition": "none"
       },
@@ -1247,11 +1256,11 @@
         "step": "Issue",
         "dmg": 64,
         "type": "BLAST",
-        "acc auto/snap/aimed": "\u2014/65/85",
-        "tu% auto/snap/aimed": "\u2014/24/50",
-        "clip": "\u2014",
+        "acc auto/snap/aimed": "—/65/85",
+        "tu% auto/snap/aimed": "—/24/50",
+        "clip": "—",
         "wt": 1,
-        "ammunition": "\u2014"
+        "ammunition": "—"
       },
       "unit": "weapon",
       "source": "src/data.rs SURFACE_ITEMS"
@@ -1263,11 +1272,11 @@
         "step": "Issue",
         "dmg": 105,
         "type": "BLAST",
-        "acc auto/snap/aimed": "\u2014/55/75",
-        "tu% auto/snap/aimed": "\u2014/30/55",
-        "clip": "\u2014",
+        "acc auto/snap/aimed": "—/55/75",
+        "tu% auto/snap/aimed": "—/30/55",
+        "clip": "—",
         "wt": 3,
-        "ammunition": "\u2014"
+        "ammunition": "—"
       },
       "unit": "weapon",
       "source": "src/data.rs SURFACE_ITEMS"
@@ -1279,11 +1288,11 @@
         "step": "Issue",
         "dmg": 60,
         "type": "STUN",
-        "acc auto/snap/aimed": "\u2014/100/\u2014",
-        "tu% auto/snap/aimed": "\u2014/28/\u2014",
-        "clip": "\u2014",
+        "acc auto/snap/aimed": "—/100/—",
+        "tu% auto/snap/aimed": "—/28/—",
+        "clip": "—",
         "wt": 2,
-        "ammunition": "\u2014"
+        "ammunition": "—"
       },
       "unit": "weapon",
       "source": "src/data.rs SURFACE_ITEMS"
@@ -1295,11 +1304,11 @@
         "step": "creatures only",
         "dmg": 58,
         "type": "CUT",
-        "acc auto/snap/aimed": "\u2014/90/\u2014",
-        "tu% auto/snap/aimed": "\u2014/22/\u2014",
-        "clip": "\u2014",
+        "acc auto/snap/aimed": "—/90/—",
+        "tu% auto/snap/aimed": "—/22/—",
+        "clip": "—",
         "wt": 0,
-        "ammunition": "\u2014"
+        "ammunition": "—"
       },
       "unit": "weapon",
       "source": "src/data.rs SURFACE_ITEMS"
@@ -1311,8 +1320,8 @@
         "step": "Issue",
         "dmg": 20,
         "type": "KIN",
-        "acc auto/snap/aimed": "\u2014/54/70",
-        "tu% auto/snap/aimed": "\u2014/17/30",
+        "acc auto/snap/aimed": "—/54/70",
+        "tu% auto/snap/aimed": "—/17/30",
         "clip": 5,
         "wt": 3,
         "ammunition": "PISTOL BOLTS"
@@ -1343,8 +1352,8 @@
         "step": "Issue",
         "dmg": 54,
         "type": "KIN",
-        "acc auto/snap/aimed": "\u2014/52/105",
-        "tu% auto/snap/aimed": "\u2014/35/76",
+        "acc auto/snap/aimed": "—/52/105",
+        "tu% auto/snap/aimed": "—/35/76",
         "clip": 8,
         "wt": 14,
         "ammunition": "HEAVY BOLTS"
@@ -1375,8 +1384,8 @@
         "step": "Issue",
         "dmg": 96,
         "type": "BLAST",
-        "acc auto/snap/aimed": "\u2014/48/100",
-        "tu% auto/snap/aimed": "\u2014/44/76",
+        "acc auto/snap/aimed": "—/48/100",
+        "tu% auto/snap/aimed": "—/44/76",
         "clip": 1,
         "wt": 12,
         "ammunition": "MINI TORPEDO"
@@ -1391,11 +1400,11 @@
         "step": "Issue",
         "dmg": 70,
         "type": "BLAST",
-        "acc auto/snap/aimed": "\u2014/60/80",
-        "tu% auto/snap/aimed": "\u2014/26/52",
-        "clip": "\u2014",
+        "acc auto/snap/aimed": "—/60/80",
+        "tu% auto/snap/aimed": "—/26/52",
+        "clip": "—",
         "wt": 2,
-        "ammunition": "\u2014"
+        "ammunition": "—"
       },
       "unit": "weapon",
       "source": "src/data.rs WATER_ITEMS"
@@ -1407,11 +1416,11 @@
         "step": "Issue",
         "dmg": 66,
         "type": "STUN",
-        "acc auto/snap/aimed": "\u2014/100/\u2014",
-        "tu% auto/snap/aimed": "\u2014/30/\u2014",
-        "clip": "\u2014",
+        "acc auto/snap/aimed": "—/100/—",
+        "tu% auto/snap/aimed": "—/30/—",
+        "clip": "—",
         "wt": 2,
-        "ammunition": "\u2014"
+        "ammunition": "—"
       },
       "unit": "weapon",
       "source": "src/data.rs WATER_ITEMS"
@@ -1423,11 +1432,11 @@
         "step": "Issue",
         "dmg": 24,
         "type": "CUT",
-        "acc auto/snap/aimed": "\u2014/110/\u2014",
-        "tu% auto/snap/aimed": "\u2014/14/\u2014",
-        "clip": "\u2014",
+        "acc auto/snap/aimed": "—/110/—",
+        "tu% auto/snap/aimed": "—/14/—",
+        "clip": "—",
         "wt": 1,
-        "ammunition": "\u2014"
+        "ammunition": "—"
       },
       "unit": "weapon",
       "source": "src/data.rs WATER_ITEMS"
@@ -1471,8 +1480,8 @@
         "step": "Adapted",
         "dmg": 82,
         "type": "CAV",
-        "acc auto/snap/aimed": "\u2014/46/90",
-        "tu% auto/snap/aimed": "\u2014/33/74",
+        "acc auto/snap/aimed": "—/46/90",
+        "tu% auto/snap/aimed": "—/33/74",
         "clip": 10,
         "wt": 15,
         "ammunition": "CAV HEAVY MAG"
@@ -1487,8 +1496,8 @@
         "step": "enemy tool",
         "dmg": 50,
         "type": "PRES",
-        "acc auto/snap/aimed": "\u2014/60/84",
-        "tu% auto/snap/aimed": "\u2014/21/50",
+        "acc auto/snap/aimed": "—/60/84",
+        "tu% auto/snap/aimed": "—/21/50",
         "clip": 20,
         "wt": 3,
         "ammunition": "AWL CHARGE"
@@ -1519,8 +1528,8 @@
         "step": "enemy tool",
         "dmg": 112,
         "type": "PRES",
-        "acc auto/snap/aimed": "\u2014/66/104",
-        "tu% auto/snap/aimed": "\u2014/32/64",
+        "acc auto/snap/aimed": "—/66/104",
+        "tu% auto/snap/aimed": "—/32/64",
         "clip": 16,
         "wt": 12,
         "ammunition": "RAM CHARGE"
@@ -1535,8 +1544,8 @@
         "step": "Adapted",
         "dmg": 90,
         "type": "STUN",
-        "acc auto/snap/aimed": "\u2014/55/95",
-        "tu% auto/snap/aimed": "\u2014/40/70",
+        "acc auto/snap/aimed": "—/55/95",
+        "tu% auto/snap/aimed": "—/40/70",
         "clip": 1,
         "wt": 11,
         "ammunition": "SNARE CHARGE"
@@ -1551,11 +1560,11 @@
         "step": "Derived",
         "dmg": 100,
         "type": "BLAST",
-        "acc auto/snap/aimed": "\u2014/62/82",
-        "tu% auto/snap/aimed": "\u2014/26/52",
-        "clip": "\u2014",
+        "acc auto/snap/aimed": "—/62/82",
+        "tu% auto/snap/aimed": "—/26/52",
+        "clip": "—",
         "wt": 2,
-        "ammunition": "\u2014"
+        "ammunition": "—"
       },
       "unit": "weapon",
       "source": "src/data.rs WATER_ITEMS"
@@ -1567,11 +1576,11 @@
         "step": "creatures only",
         "dmg": 62,
         "type": "CUT",
-        "acc auto/snap/aimed": "\u2014/90/\u2014",
-        "tu% auto/snap/aimed": "\u2014/22/\u2014",
-        "clip": "\u2014",
+        "acc auto/snap/aimed": "—/90/—",
+        "tu% auto/snap/aimed": "—/22/—",
+        "clip": "—",
         "wt": 0,
-        "ammunition": "\u2014"
+        "ammunition": "—"
       },
       "unit": "weapon",
       "source": "src/data.rs WATER_ITEMS"
@@ -1705,7 +1714,7 @@
         "range": 24,
         "damage": 75,
         "accuracy": 40,
-        "ammo": "\u221e",
+        "ammo": "∞",
         "cost": 170000
       },
       "unit": "craft weapon",
@@ -2227,7 +2236,7 @@
         "cost": 250000,
         "build days": 21,
         "upkeep / month": 22000,
-        "gives": "One craft; takes 2\u00d72"
+        "gives": "One craft; takes 2×2"
       },
       "unit": "module",
       "source": "src/data.rs FACILITY_CATALOG"
@@ -2237,7 +2246,7 @@
       "group": "research, landfall",
       "value": {
         "points": 140,
-        "needs": "\u2014",
+        "needs": "—",
         "opens": "Cored pistol, rifle, heavy gun topics"
       },
       "unit": "topic",
@@ -2292,7 +2301,7 @@
       "group": "research, landfall",
       "value": {
         "points": 220,
-        "needs": "\u2014",
+        "needs": "—",
         "opens": "Spine Carrier, enemy craft studies"
       },
       "unit": "topic",
@@ -2325,7 +2334,7 @@
       "group": "research, landfall",
       "value": {
         "points": 380,
-        "needs": "\u2014",
+        "needs": "—",
         "opens": "Arc Stylus, Arc Cutter, Arc Torch"
       },
       "unit": "topic",
@@ -2336,7 +2345,7 @@
       "group": "research, landfall",
       "value": {
         "points": 260,
-        "needs": "\u2014",
+        "needs": "—",
         "opens": "Sealed Frame, enemy power plant"
       },
       "unit": "topic",
@@ -2391,7 +2400,7 @@
       "group": "research, landfall",
       "value": {
         "points": 360,
-        "needs": "\u2014",
+        "needs": "—",
         "opens": "Reach Wing module"
       },
       "unit": "topic",
@@ -2457,7 +2466,7 @@
       "group": "research, undertow",
       "value": {
         "points": 230,
-        "needs": "\u2014",
+        "needs": "—",
         "opens": "Nacre Dive Rig, enemy sea guidance"
       },
       "unit": "topic",
@@ -2501,7 +2510,7 @@
       "group": "research, undertow",
       "value": {
         "points": 170,
-        "needs": "\u2014",
+        "needs": "—",
         "opens": "Cav pistol, rifle, heavy gun"
       },
       "unit": "topic",
@@ -2534,7 +2543,7 @@
       "group": "research, undertow",
       "value": {
         "points": 400,
-        "needs": "\u2014",
+        "needs": "—",
         "opens": "Pressure Awl, Bore, Ram"
       },
       "unit": "topic",
@@ -2545,7 +2554,7 @@
       "group": "research, undertow",
       "value": {
         "points": 260,
-        "needs": "\u2014",
+        "needs": "—",
         "opens": "Deep Frame, brine drive"
       },
       "unit": "topic",
@@ -2600,7 +2609,7 @@
       "group": "research, undertow",
       "value": {
         "points": 370,
-        "needs": "\u2014",
+        "needs": "—",
         "opens": "Reach Wing module"
       },
       "unit": "topic",
@@ -3490,6 +3499,89 @@
       },
       "unit": "rules",
       "source": "src/main.rs run_daily_scrub_and_infection"
+    },
+    {
+      "name": "tactical sides & victory",
+      "group": "field",
+      "value": {
+        "sides": [
+          "Player",
+          "Alien",
+          "Wild",
+          "Civilian"
+        ],
+        "victory_condition": "alive_aliens == 0 (living Wild and Civilian do not block victory, to settle)",
+        "roster_safety": "only orig_side == Player (is_hearth_soldier) touches Game.soldiers"
+      },
+      "unit": "rules",
+      "source": "src/tactical.rs Side, Unit::is_hearth_soldier, Battle::alive_aliens"
+    },
+    {
+      "name": "handheld radar / sonar scan",
+      "group": "field",
+      "value": {
+        "tu_cost": 15,
+        "radius_squares": 9,
+        "key": "C",
+        "dice_drawn": 0
+      },
+      "unit": "rules",
+      "source": "src/tactical/actions.rs Battle::resolve_radar_scan"
+    },
+    {
+      "name": "Bloat choking cloud",
+      "group": "creatures, land",
+      "value": {
+        "burst_radius": 2.5,
+        "smoke_added": "10..=15",
+        "choke_added": "10..=15",
+        "lof_block_sum": 18,
+        "choke_stun_per_turn": "6 + choke / 5"
+      },
+      "unit": "rules",
+      "source": "src/tactical.rs Battle::resolve_bloat_burst, resolve_turn_start"
+    },
+    {
+      "name": "Kite mark & Lash spotted shot",
+      "group": "creatures, land",
+      "value": {
+        "kite_daze_hp_damage": 0,
+        "kite_daze_turns": 1,
+        "lash_spotted_penalty": -15,
+        "lash_spotted_max_range": 20
+      },
+      "unit": "rules",
+      "source": "src/tactical.rs Battle::is_spotted_by_kite, shot_detail"
+    },
+    {
+      "name": "Gorger ambush & proximity unbury",
+      "group": "creatures, land",
+      "value": {
+        "starts_buried": true,
+        "footstep_sense_radius": 2,
+        "blast_unbury_chebyshev": 1,
+        "melee_power": 85
+      },
+      "unit": "rules",
+      "source": "src/tactical.rs initial_creature_status, src/tactical/actions.rs resolve_move"
+    },
+    {
+      "name": "Maul control spike & Cinder birth",
+      "group": "creatures, land",
+      "value": {
+        "spike_hp": 18,
+        "min_rear_hit_spike_damage": 6,
+        "feed_radius": 3,
+        "feed_tu": 8,
+        "cinders_on_death_fullness_1_2": 1,
+        "cinders_on_death_fullness_3_plus": 2,
+        "cinder_birth_tu": 38,
+        "cinder_growth_hp": 8,
+        "cinder_growth_melee": 6,
+        "cinder_trail_fire": 3
+      },
+      "unit": "rules",
+      "source": "src/tactical.rs spawn_cinders_from_maul, src/tactical/actions.rs damage_maul_spike"
     }
   ]
 }
