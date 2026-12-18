@@ -1841,6 +1841,8 @@ mod tests {
             final_mission: false,
             month: crate::data::Month::Jun,
             minute_of_day: 720,
+            kind: crate::data::MissionKind::Normal,
+            gravity: crate::data::EARTH_GRAVITY,
         };
         Battle {
             dice: crate::dice::Dice::from_seed(7),
@@ -1911,6 +1913,8 @@ mod tests {
             lamp_bright: 0,
             active_flash_mask: 0,
             incidents: Vec::new(),
+            withdrawn: false,
+            withdraw_armed: false,
         }
     }
 
