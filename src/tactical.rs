@@ -21,12 +21,20 @@ pub enum Side { Player, Alien }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CreatureStatus {
     pub dazed: u8,
+    pub dazed_turn: bool,
     pub marked_by_kite: bool,
     pub melt: u8,
     pub buried: bool,
     pub fullness: u8,
     pub work_turns: u8,
     pub spike_intact: bool,
+}
+
+impl CreatureStatus {
+    /// True while daze stacks remain (`dazed > 0`) or throughout a turn that started while dazed (`dazed_turn`).
+    pub fn blocks_overwatch(&self) -> bool {
+        self.dazed > 0 || self.dazed_turn
+    }
 }
 
 pub fn initial_creature_status(underwater: bool, alien_kind: usize) -> CreatureStatus {
@@ -1920,8 +1928,12 @@ impl Battle {
         }
         let dazed = self.units[unit_idx].status.dazed;
         if dazed > 0 {
-            self.units[unit_idx].tu *= 0.5;
+            self.units[unit_idx].tu = (self.units[unit_idx].tu * 0.5).floor();
+            self.units[unit_idx].overwatch = false;
             self.units[unit_idx].status.dazed = dazed.saturating_sub(1);
+            self.units[unit_idx].status.dazed_turn = true;
+        } else {
+            self.units[unit_idx].status.dazed_turn = false;
         }
         if self.units[unit_idx].is_alien_roster() {
             match (self.underwater, self.units[unit_idx].alien_kind) {
@@ -3831,17 +3843,152 @@ mod odds_tests {
 
         // Player turn 2 start:
         // - `melt = 1` wears 1 point off `armor_cur[0..4]` -> `[7, 5, 0, 2, 12]` and decays to `0`.
-        // - `dazed = 1` halves refilled `60.0` TU -> `30.0` and decays to `0`.
+        // - `dazed = 1` halves refilled `60.0` TU -> `30.0`, decays to `0`, and keeps `dazed_turn = true`
+        //   so overwatch remains blocked across the second dazed turn.
         b.resolve_turn_start(Side::Player);
         assert_eq!(b.units[0].armor_cur, [7, 5, 0, 2, 12]);
         assert_eq!(b.units[0].status.melt, 0);
         assert!((b.units[0].tu - 30.0).abs() < 1e-5);
         assert_eq!(b.units[0].status.dazed, 0);
-        assert!(b.can_overwatch(&data, 0), "overwatch must re-enable once dazed reaches 0");
+        assert!(b.units[0].status.dazed_turn);
+        assert!(!b.can_overwatch(&data, 0), "overwatch must stay suppressed during a turn that began dazed");
 
-        // Player turn 3 start: `melt == 0` and `dazed == 0` leave armour at `[7, 5, 0, 2, 12]` and TU at full `60.0`.
+        // Player turn 3 start: `melt == 0` and `dazed == 0` clear `dazed_turn`, leave armour at `[7, 5, 0, 2, 12]`,
+        // restore full `60.0` TU, and re-enable overwatch.
         b.resolve_turn_start(Side::Player);
         assert_eq!(b.units[0].armor_cur, [7, 5, 0, 2, 12]);
+        assert!(!b.units[0].status.dazed_turn);
         assert!((b.units[0].tu - 60.0).abs() < 1e-5);
+        assert!(b.can_overwatch(&data, 0), "overwatch must re-enable on the clean turn after daze expires");
+    }
+
+    #[test]
+    pub(super) fn dazed_one_turn_floors_odd_tu_and_suppresses_reaction_fire_through_dazed_turn() {
+        let data = GameData::load();
+        let w = rifle(&data);
+
+        let mut guard = unit(Side::Player, 5, 12, w);
+        guard.max_tu = 55.0;
+        guard.tu = 55.0;
+        guard.reactions = 99;
+        guard.acc = 200;
+        guard.overwatch = true;
+        guard.status.dazed = 1;
+
+        let mut runner = unit(Side::Alien, 9, 12, w);
+        runner.hp = 40;
+        runner.max_hp = 40;
+        runner.reactions = 5;
+
+        let mut b = open_battle(1409, vec![guard, runner]);
+        assert!(!b.can_overwatch(&data, 0));
+        assert_eq!(actions::reaction_score(&b.units[0]), 0);
+
+        // Dazed turn start: odd 55.0 TU halves and floors to 27.0, dazed decrements 1 -> 0,
+        // and dazed_turn stays true so OVERWATCH and reaction fire remain suppressed through the ensuing alien turn.
+        b.resolve_turn_start(Side::Player);
+        assert!((b.units[0].tu - 27.0).abs() < 1e-6);
+        assert_eq!(b.units[0].status.dazed, 0);
+        assert!(b.units[0].status.dazed_turn);
+        assert!(!b.units[0].overwatch);
+        assert!(!b.can_overwatch(&data, 0));
+        b.toggle_overwatch(&data, 0);
+        assert!(!b.units[0].overwatch);
+        assert_eq!(actions::reaction_score(&b.units[0]), 0);
+
+        // Even if overwatch flag were set, blocks_overwatch() gives 0 reaction_score during the ensuing Alien turn.
+        b.units[0].overwatch = true;
+        b.resolve_turn_start(Side::Alien);
+        let ev_dazed = b.resolve_move(&data, 1, &[(8, 12), (7, 12)]);
+        assert!(
+            !ev_dazed.iter().any(|e| matches!(e, MoveEvent::ReactionShot { .. })),
+            "1-turn dazed soldier must not fire reaction shots during the opponent turn immediately following the dazed turn"
+        );
+
+        // Next Player turn start with dazed == 0 clears dazed_turn, restores 55.0 TU, and re-enables overwatch + reaction fire.
+        b.resolve_turn_start(Side::Player);
+        assert!(!b.units[0].status.dazed_turn);
+        assert!((b.units[0].tu - 55.0).abs() < 1e-6);
+        assert!(b.can_overwatch(&data, 0));
+        b.toggle_overwatch(&data, 0);
+        assert!(b.units[0].overwatch);
+        assert!(actions::reaction_score(&b.units[0]) > 0);
+
+        b.resolve_turn_start(Side::Alien);
+        let ev_clean = b.resolve_move(&data, 1, &[(6, 12)]);
+        assert!(
+            ev_clean.iter().any(|e| matches!(e, MoveEvent::ReactionShot { reactor: 0, mover: 1, .. })),
+            "soldier must fire reaction shots again once the dazed turn has passed"
+        );
+    }
+
+    #[test]
+    pub(super) fn non_withdrawn_defeat_marks_conscious_stranded_soldiers_left_behind() {
+        let data = GameData::load();
+        let w = rifle(&data);
+        let mut dice = Dice::from_seed(7701);
+        let mut next_id = 1;
+        let mut soldiers: Vec<Soldier> = (0..4)
+            .map(|_| crate::make_soldier_with_dice(&mut dice, &mut next_id, &data))
+            .collect();
+        let ids: Vec<usize> = soldiers.iter().map(|s| s.id).collect();
+
+        // s0: KIA
+        let mut u0 = unit(Side::Player, 4, 12, w);
+        u0.soldier_idx = 0;
+        u0.hp = 0;
+        u0.alive = false;
+
+        // s1: Stun-unconscious -> Abducted
+        let mut u1 = unit(Side::Player, 5, 12, w);
+        u1.soldier_idx = 1;
+        u1.hp = 20;
+        u1.max_hp = 35;
+        u1.stun = 40;
+        u1.alive = false;
+
+        // s2: Reach mind-controlled -> Taken
+        let mut u2 = unit(Side::Player, 6, 12, w);
+        u2.soldier_idx = 2;
+        u2.hp = 28;
+        u2.side = Side::Alien;
+        u2.orig_side = Side::Player;
+        u2.mind_controlled = true;
+
+        // s3: Conscious & non-taken on a lost field (non-withdrawn Phase::Defeat) -> LeftBehind
+        let mut u3 = unit(Side::Player, 3, 12, w);
+        u3.soldier_idx = 3;
+        u3.hp = 31;
+        u3.alive = true;
+
+        let foe = unit(Side::Alien, 18, 18, w);
+        let mut b = open_battle(1410, vec![u0, u1, u2, u3, foe]);
+        b.phase = Phase::Defeat;
+        b.withdrawn = false;
+
+        let outcome = b.resolve_post_battle_outcome(&mut soldiers);
+        assert!(!outcome.victory);
+        assert!(!outcome.withdrawn);
+        assert_eq!(outcome.kia, 1);
+        assert_eq!(outcome.lost, 4);
+        assert!(outcome.deployed_survivors.is_empty(), "non-withdrawn defeat must not return stranded soldiers as deployed_survivors");
+        assert_eq!(
+            outcome.lost_alive,
+            vec![
+                (1, LostKind::Abducted),
+                (2, LostKind::Taken),
+                (3, LostKind::LeftBehind),
+            ]
+        );
+
+        let mut lost_soldiers = Vec::new();
+        crate::apply_post_battle_outcome_to_roster(&mut soldiers, &mut lost_soldiers, &outcome, "TERROR SITE // ASH");
+        assert_eq!(soldiers.len(), 1);
+        assert_eq!(soldiers[0].id, ids[0]);
+        assert!(soldiers[0].dead);
+        assert_eq!(lost_soldiers.len(), 3);
+        assert_eq!((lost_soldiers[0].id, lost_soldiers[0].kind, lost_soldiers[0].missions), (ids[1], LostKind::Abducted, 1));
+        assert_eq!((lost_soldiers[1].id, lost_soldiers[1].kind, lost_soldiers[1].missions), (ids[2], LostKind::Taken, 1));
+        assert_eq!((lost_soldiers[2].id, lost_soldiers[2].kind, lost_soldiers[2].missions), (ids[3], LostKind::LeftBehind, 1));
     }
 }
