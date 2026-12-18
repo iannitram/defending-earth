@@ -1011,8 +1011,8 @@ impl Battle {
         for e in events {
             match e {
                 ExplosionEvent::Detonated { at: (tx, ty), dtype, radius, .. } => {
-                    let center_h = tile_at(self, tx, ty).h;
-                    let p = world_pos(tx as f32, ty as f32, center_h) + vec3(0.0, 0.25, 0.0);
+                    let center_h = tile_at(self, *tx, *ty).h;
+                    let p = world_pos(*tx as f32, *ty as f32, center_h) + vec3(0.0, 0.25, 0.0);
                     if *dtype == 5 {
                         g.audio.play_reload();
                     } else if self.underwater {
