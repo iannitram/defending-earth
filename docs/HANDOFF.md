@@ -1,6 +1,6 @@
 # Handoff: Swarm Wave 2 and the Design Fan-Out Queue
 
-Updated 2026-12-17 after Wave 1 (Hydrogen Builder). Supersedes the 2026-11-13
+Updated 2026-12-17 after Wave 1 (Neon + Hydrogen Builders, Carbon Review & Fix). Supersedes the 2026-11-13
 first-round handoff while keeping every standing rule and first-round lesson.
 Read `AGENTS.md` first; its rules stand above this file.
 
@@ -10,12 +10,13 @@ Read `AGENTS.md` first; its rules stand above this file.
    `docs/ROADMAP.md` (Working draft 4) against `src/`, `docs/LORE.md` (through
    the tenth session), `source_assets/scale/scale_sheet.json`,
    `source_assets/blender/creatures/VERDICTS.md`, and `docs/briefs/*.md`.
-2. **`docs/ROADMAP.md` upgraded to Working draft 5 (2026-12-17):**
+2. **`D1` companion-doc & rules-reference sync completed in Wave 1 (`Neon` + `Carbon`):** synced `docs/CODE_MAP.md` (verified `src/` line counts and open questions through item 73), `docs/ART_BIBLE.md`, `docs/NAMES.md`, `docs/STATUS.md`, the `docs/LORE.md` open-questions tail, `MECHANICS.md`, and `mechanics.json`.
+3. **`docs/ROADMAP.md` upgraded to Working draft 5 (2026-12-17):**
    - Applied all tenth-session (`D1_docs_decisions`) updates in `ROADMAP.md`:
      `2 m` square anchor (`1.8 m` soldier height), 11 ribbons × 5 levels = 55
-     designs (`RIFLE` .. `CHARMED`, cloth bar + dull-metal studs + level-5
-     frame), `RIBBON BOARD` / `CITATION` / `BOOK OF CITATIONS`, dark
-     grey-green service dress uniform (file, pool service record, memorial
+     designs (`RIFLE` .. `CHARMED`, cloth bar + dull-metal studs + three studs
+     inside a level-5 frame), `RIBBON BOARD` / `CITATION` / `BOOK OF CITATIONS`,
+     dark grey-green service dress uniform (file, pool service record, memorial
      wall), 24 face sliders in 6 groups of 4 + age + weight on MPFB2 CC0
      shapes, 6 portrait stages (`New` .. `The stare`), multinational
      grey-green starting kit, creature marks and multi-square footprints,
@@ -112,7 +113,7 @@ four isolated folder jobs run alongside them.
    - Touch no rules and no dice.
 2. **`K1_two_metre_squares` (`Neon` / Opus — brief: `docs/briefs/K1_two_metre_squares.md`):**
    - Set `pub const TILE: f32 = 2.0;` in `src/tactical.rs` (check main shadow
-     radius `34.0` -> `38.0 m` so the `52 m × 52 m` board corners stay
+     radius `34.0` -> `42.0 m` (`21.0 * TILE`) so the `52 m × 52 m` board corners and low-sun shadows stay
      covered).
    - Preserve exact rule behaviour via `RULE_SQUARE_M: f32 = 1.65` wherever
      `TILE` enters a rule (`stray_miss_squares`, `src/tactical.rs` lines
@@ -199,15 +200,11 @@ Start immediately in Wave 2 (no unbuilt dependencies):
    - Write and run `source_assets/scale/check_sizes.py` ->
      `source_assets/scale/size_report.md` across all 10 creatures and the
      soldier.
-4. **Remaining `D1` Companion Doc Sync + `tactical.rs` Simulation/Draw Split:**
-   - Bring `docs/ART_BIBLE.md` (sections 4 & 5), `docs/NAMES.md` (11 ribbon
-     names + `RIBBON BOARD`, `CITATION`, `BOOK OF CITATIONS`),
-     `docs/STATUS.md`, and the tail "Still to decide" section of
-     `docs/LORE.md` in step with the tenth session (matching `ROADMAP.md`
-     Draft 5).
+4. **`tactical.rs` Simulation/Draw Split & Package 0 Slices 2–3 (`Neon`):**
    - Split `src/tactical.rs` into simulation (`src/tactical.rs`) and rendering
-     (`src/tactical_draw.rs`) and start Package 0 Slices 2 & 3 so `Neon` and
-     `Hydrogen` never contend on one file again.
+     (`src/tactical_draw.rs`) and build Package 0 Slices 2 & 3 (unifying unit
+     facing convention and symmetric `OVERWATCH`) so `Neon` and `Hydrogen`
+     never contend on one file again. (`D1` companion doc sync finished in Wave 1.)
 
 ## Things That Bit Round 1 (Keep In Sight)
 
