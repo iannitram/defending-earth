@@ -45,6 +45,12 @@ See `ROADMAP.md`.
 - **Campaign bug fixes (`src/main.rs`, `src/base.rs`):** `monthly_tick` (`run_monthly_review`) records `lost = -n.funding` before zeroing `n.funding` (reporting `0` thereafter); `daily_tick` (`Base::consume_studied_captive`) removes studied captives from `captured_aliens` when `STUDY_*` completes so holding cells free up, and `src/base.rs` filters `!a.studied` defensively.
 - **Package 1a & 1b (`src/data.rs`, `src/main.rs`, `MECHANICS.md`, `mechanics.json`, `docs/*`):** added `SoldierHistory`, `recovery_days_for_soldier`, post-battle `missions` increment and `wounded_days` rest recovery (bumping HP on unhurt `+1 stats.health` promotees so they never enter sickbay), and removed land kind `8` (`Trestle`) from `roll_alien` tier `6+` land spawns (`[3, 4, 4, 9]`) while preserving sea `Hulk` (`8`) and reserving fixed-order slots `58`, `69`, and land `8`. **66 unit tests** passing with **0 compiler warnings**.
 
+**2026-12-18 (Wave 5 — Package 0 Step 6 headless bench & roll-log UI, Package 1a-2 ways to lose a soldier alive & Package 1c creature hooks):**
+- **Package 0 Step 6 (`src/bench.rs`, `src/debrief_ui.rs`, `src/main.rs`, `src/tactical.rs`, `src/tactical/actions.rs`):** added true no-window `--bench [N]` headless tactical test bench (`bench::try_run_cli_from_env` running before `macroquad::Window::from_config`, `Battle::new_headless`, `Battle::resolve_reload`, deterministic surface/sea squad & alien AI drivers, plain-English and `--bench-out <path.json>` JSON aggregates), editable decimal/hex `CAMPAIGN SEED` bar on `Screen::CampaignSelect`, and scrollable `ROLL LOG` + `INCIDENTS` modal viewer on `Screen::Debrief`.
+
+- **Package 1a-2 (`src/data.rs`, `src/main.rs`, `src/tactical.rs`, `src/tactical/actions.rs`, `src/tactical/hud.rs`):** added `MissionKind` (`Normal`, `Signpost`, `Moon`) and `gravity` (`1.0` Earth/sea, `0.166` lunar far side) on `MissionSpec` wired into `Battle::max_throw_range` (`12.0` at `1.0 g`, scaling up to `22.0` in low gravity) and `update_effects` debris fall; added `LostKind` (`LeftBehind`, `Taken`, `Abducted`), `LostSoldier`, `Game.lost_soldiers`, and idempotent `Game.story_flags` (`has_story_flag`, `set_story_flag`); implemented two-press `WITHDRAW [X]` (`Battle::is_in_evac_zone` for Heron/Gannet bay & ramp `x: 2..=8, y: 11..=14`, pure window-free `Battle::resolve_withdraw` -> `WithdrawSummary`, HUD button & key `X` with `Escape`/action disarm) and `PostBattleOutcome` (`resolve_post_battle_outcome` + descending-index removal in `apply_post_battle_outcome_to_roster` so returning survivors update without index-shift corruption while non-boarded/taken/stun-abducted soldiers move to `lost_soldiers` instead of KIA).
+- **Package 1c (`src/tactical.rs`, `src/tactical/actions.rs`):** added `CreatureStatus` (`dazed`, `marked_by_kite`, `melt`, `buried`, `fullness`, `work_turns`, `spike_intact` initialized `true` on land Maul `kind 3`) on `Unit`, pure window-free `Battle::apply_creature_turn_hook` in `resolve_turn_start` (clearing `marked_by_kite` on `Side::Alien` turn start, wearing `1` point per `melt` stack off `armor_cur[0..4]`, halving TU and suppressing overwatch while `dazed > 0`, and dispatching zero-dice species stubs), and `Battle::apply_creature_ai_hook` in `update_ai`. **81 unit tests** passing with **0 compiler warnings**.
+
 ## Third lore session (2026-11-13)
 
 - **Held and written down.** The decisions are in `LORE.md` under "Third
@@ -177,7 +183,7 @@ See `ROADMAP.md`.
   `NAMES.md`, `CODE_MAP.md` and `LORE.md` ("Still to decide") have been
   brought in step with the settled decisions through the tenth session
   (battlefield square 2 m, creature looks and footprints, 24 face sliders +
-  age/weight, six portrait stages, 11 ribbons names including `CHARMED`,
+  age/weight, six portrait stages, 11 ribbon names including `CHARMED`,
   weapon flashlight, two flares, and yellow-green Glow).
 
 ## Second lore session (2026-11-13)

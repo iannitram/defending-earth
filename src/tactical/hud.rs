@@ -171,7 +171,7 @@ pub fn draw(g: &mut Game) {
             "RIGHT CLICK an alien to fire. 1 / 2 / 3 choose auto, snap, aimed.",
             "K kneel (+15% aim). O overwatch. R reload. H trauma kit. G grenade.",
             "TAB next soldier. OVERWATCH uses the snap-shot TU you leave unspent.",
-            "SPACE ends your turn. Q / E rotate. W A S D pans.",
+            "SPACE ends your turn. X withdraws to the craft (press twice). Q / E rotate. W A S D pans.",
             "Mouse wheel zooms. The selected soldier is the camera anchor.",
             "Every shot is rolled: accuracy first, then damage against armour.",
             "AP costs, ammo and time units are shown on the control bar.",
@@ -243,7 +243,7 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
             draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, if b.mode == m { CYAN } else { Color { a: 0.35, ..CYAN_DIM } });
             g.ui.center(r.x + r.w * 0.5, r.y + 12.0, 8.5, if enabled { if b.mode == m { CYAN } else { TEXT } } else { DIM }, m.label());
             g.ui.center(r.x + r.w * 0.5, r.y + 23.0, 7.5, if enabled { AMBER } else { DIM }, &if chance.is_empty() { format!("{}TU", cost) } else { format!("{} {}TU", chance, cost) });
-            if hover && is_mouse_button_released(MouseButton::Left) && wa > 0 { b.mode = m; }
+            if hover && is_mouse_button_released(MouseButton::Left) && wa > 0 { b.withdraw_armed = false; b.mode = m; }
             bx += 75.0;
         }
         if button(&g.ui, Rect::new(bx + 2.0, y0 + 60.0, 50.0, 26.0), "FIRE", Btn::Danger, true) { b.fire_clicked = true; }
@@ -262,7 +262,7 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
             let sq_x = (bx + 388.0).max(740.0);
             let sq_label_y = y0 + 10.0;
             g.ui.label(sq_x, sq_label_y, 8.0, DIM, "SQUAD");
-            let right_edge = w - 226.0;
+            let right_edge = w - 318.0;
             let step = ((right_edge - sq_x) / players.len() as f32).clamp(34.0, 60.0);
             for (k, pi) in players.iter().enumerate() {
                 let u = &b.units[*pi];
@@ -282,7 +282,7 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
                 bar(Rect::new(r.x + 5.0, r.y + 20.0, r.w - 10.0, 4.0), u.hp as f32, u.max_hp as f32, hp_col, Color { a: 0.3, ..BLACK });
                 bar(Rect::new(r.x + 5.0, r.y + 28.0, r.w - 10.0, 4.0), u.tu, u.max_tu, CYAN, Color { a: 0.3, ..BLACK });
                 g.ui.text(r.x + 5.0, r.y + 40.0, 6.5, DIM, &format!("{}/{}", u.hp.max(0), u.max_hp));
-                if hover && is_mouse_button_released(MouseButton::Left) { b.selected = *pi; b.refresh_move_tiles(); }
+                if hover && is_mouse_button_released(MouseButton::Left) { b.withdraw_armed = false; b.selected = *pi; b.refresh_move_tiles(); }
             }
             // equipment + OVERWATCH state under the strip
             let can_ow = b.can_overwatch(&g.data, b.selected);
@@ -300,36 +300,49 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
             g.ui.text(ex + 184.0, sy, 7.5, ow_col, ow_txt);
         }
 
-        // operation / overwatch / end turn (right)
-        let rx = w - 210.0;
+        // operation / overwatch / withdraw / end turn (right)
+        let rx = w - 304.0;
         let mname = b.mission.name.clone();
         g.ui.label(rx, y0 + 17.0, 8.0, DIM, "OPERATION");
-        g.ui.bold(rx, y0 + 31.0, 9.0, TEXT, &g.ui.fit(9.0, &mname, 198.0, true));
+        g.ui.bold(rx, y0 + 31.0, 9.0, TEXT, &g.ui.fit(9.0, &mname, 292.0, true));
         let env = if b.underwater {
             "UNDERWATER // DIVE GEAR".to_string()
         } else {
             format!("ENV // {}", b.weather_desc)
         };
-        g.ui.text(rx, y0 + 44.0, 7.5, if b.underwater { CYAN } else { DIM }, &g.ui.fit(7.5, &env, 198.0, false));
+        g.ui.text(rx, y0 + 44.0, 7.5, if b.underwater { CYAN } else { DIM }, &g.ui.fit(7.5, &env, 292.0, false));
         g.ui.text(rx, y0 + 56.0, 8.0, DIM, &format!("TURN {}  HOSTILES {}  REACTIONS {}", b.turn, b.alive_aliens(), b.reaction_shots));
-        let can_ow_btn = b.phase == Phase::Player
-            && !b.inventory_open
-            && !b.psi_open
+        let can_cmd = b.phase == Phase::Player && !b.inventory_open && !b.psi_open;
+        let can_ow_btn = can_cmd
             && b.units.get(b.selected).map(|su| su.alive && (su.overwatch || b.can_overwatch(&g.data, b.selected))).unwrap_or(false);
         let ow_active = b.units.get(b.selected).map(|su| su.alive && su.overwatch).unwrap_or(false);
         let ow_label = if ow_active { "OVERWATCH ON" } else { "OVERWATCH [O]" };
-        if button(&g.ui, Rect::new(rx, y0 + 63.0, 98.0, 24.0), ow_label, if ow_active { Btn::Amber } else { Btn::Normal }, can_ow_btn) {
+        if button(&g.ui, Rect::new(rx, y0 + 63.0, 96.0, 24.0), ow_label, if ow_active { Btn::Amber } else { Btn::Normal }, can_ow_btn) {
+            b.withdraw_armed = false;
             g.audio.play_click();
             b.toggle_overwatch(&g.data, b.selected);
         }
-        if button(&g.ui, Rect::new(rx + 102.0, y0 + 63.0, 96.0, 24.0), "END TURN", Btn::Amber, b.phase == Phase::Player) { b.end_turn_clicked = true; }
+        let wd_label = if b.withdraw_armed { "CONFIRM [X]" } else { "WITHDRAW [X]" };
+        if button(&g.ui, Rect::new(rx + 100.0, y0 + 63.0, 96.0, 24.0), wd_label, if b.withdraw_armed { Btn::Danger } else { Btn::Normal }, can_cmd) {
+            g.audio.play_click();
+            b.press_withdraw(g);
+        }
+        if button(&g.ui, Rect::new(rx + 200.0, y0 + 63.0, 92.0, 24.0), "END TURN", Btn::Amber, b.phase == Phase::Player) { b.end_turn_clicked = true; }
     }
     // turn banner
     let bw = 190.0;
     draw_rectangle(w * 0.5 - bw * 0.5, 0.0, bw, 28.0, Color { r: 0.008, g: 0.025, b: 0.038, a: 0.94 });
-    g.ui.center(w * 0.5, 19.0, 11.0, if b.phase == Phase::Player { CYAN } else { ui::RED }, if b.phase == Phase::Player { "YOUR TURN" } else if b.phase == Phase::Alien { "ALIEN TURN" } else if b.phase == Phase::Victory { "VICTORY" } else { "DEFEAT" });
-    let obj = if b.underwater { "ELIMINATE ALL HOSTILES // DIVE GEAR ON" } else { "ELIMINATE ALL HOSTILES" };
-    g.ui.center(w * 0.5, 40.0, 8.0, DIM, obj);
+    let banner_col = if b.phase == Phase::Player { CYAN } else if b.withdrawn { AMBER } else { ui::RED };
+    let banner_txt = if b.phase == Phase::Player { "YOUR TURN" } else if b.phase == Phase::Alien { "ALIEN TURN" } else if b.phase == Phase::Victory { "VICTORY" } else if b.withdrawn { "WITHDRAWN" } else { "DEFEAT" };
+    g.ui.center(w * 0.5, 19.0, 11.0, banner_col, banner_txt);
+    let (obj_col, obj) = if b.withdraw_armed && b.phase == Phase::Player {
+        (AMBER, "PRESS WITHDRAW [X] AGAIN TO EVACUATE CRAFT (ESC TO CANCEL)")
+    } else if b.underwater {
+        (DIM, "ELIMINATE ALL HOSTILES // DIVE GEAR ON")
+    } else {
+        (DIM, "ELIMINATE ALL HOSTILES")
+    };
+    g.ui.center(w * 0.5, 40.0, 8.0, obj_col, obj);
 
     // Multi-level floor view controls on top right
     draw_rectangle(w - 180.0, 8.0, 170.0, 28.0, Color { r: 0.01, g: 0.02, b: 0.03, a: 0.85 });
@@ -340,7 +353,7 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
 
     // small control hint, tucked under the top banner on its own dark strip
     draw_rectangle(0.0, 46.0, w, 15.0, Color { r: 0.01, g: 0.02, b: 0.03, a: 0.55 });
-    g.ui.text(10.0, 57.0, 7.5, Color { a: 0.85, ..TEXT }, "LMB MOVE  RMB FIRE  1-3 MODE  K KNEEL  O OVERWATCH  R RELOAD  H KIT  G GRENADE  I GEAR  P REACH  [/] LEVEL  TAB NEXT  SPACE END TURN  Q/E ROTATE  WASD PAN");
+    g.ui.text(10.0, 57.0, 7.5, Color { a: 0.85, ..TEXT }, "LMB MOVE  RMB FIRE  1-3 MODE  K KNEEL  O OVERWATCH  R RELOAD  H KIT  G GRENADE  I GEAR  P REACH  X WITHDRAW  [/] LEVEL  TAB NEXT  SPACE END TURN  Q/E ROTATE  WASD PAN");
 }
 
 pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
