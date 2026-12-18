@@ -33,50 +33,100 @@ impl Battle {
         if tu < cost as f32 { return refuse(Refusal::NotEnoughTime); }
         if !wd.infinite && ammo <= 0 { return refuse(Refusal::Empty); }
         self.units[shooter].tu -= cost as f32;
-        let rounds = if mode == ShotMode::Auto { 3 } else { 1 };
         let from = self.square_of(shooter);
         let at = self.square_of(target);
         if at != from {
             self.units[shooter].facing = facing_angle((at.0 - from.0) as f32, (at.1 - from.1) as f32);
         }
-        ev.push(ShotEvent::Fired { shooter, target, mode, weapon, from, at, tu_spent: cost, rounds });
-        let name = self.units[shooter].name.clone();
-        for n in 0..rounds {
-            if !self.units[target].alive { break; }
-            if !wd.infinite && self.units[shooter].ammo <= 0 { break; }
-            let (odds, cover) = self.shot_detail(data, shooter, target, mode);
-            let percent = odds.percent;
-            let p0 = combine_odds(odds.base, odds.height, odds.range, 0);
-            if !wd.infinite { self.units[shooter].ammo -= 1; }
+        if is_shotgun(&wd) {
+            let rounds = SHOTGUN_PELLETS;
+            if !wd.infinite {
+                self.units[shooter].ammo -= 1;
+            }
             self.shots_fired += 1;
-            let (_, roll) = self.dice.check_roll(&name, "shot", percent);
-            let points: Vec<i32> = cover.iter().map(|c| cover_points(c.kind)).collect();
-            let mut sub = Vec::new();
-            let (outcome, end, struck) = match round_outcome(roll, percent, p0, &points) {
-                RoundCause::Hit => {
-                    self.hits += 1;
-                    self.hit_unit(data, target, shooter, &wd, HitVia::Aimed, &mut sub);
-                    (RoundOutcome::Hit, at, Struck::Unit(target))
-                }
-                RoundCause::Cover(i) => {
-                    let c = cover[i];
-                    match c.kind {
-                        // Smoke stops nothing: an ordinary stray (R5).
-                        CoverKind::Smoke => self.fly_stray(data, shooter, target, &wd, roll, percent, true, &mut sub),
-                        CoverKind::Friend(u) => {
-                            self.hit_unit(data, u, shooter, &wd, HitVia::Cover, &mut sub);
-                            (RoundOutcome::CoverHit { cover: c }, (c.x, c.y), Struck::Unit(u))
+            ev.push(ShotEvent::Fired { shooter, target, mode, weapon, from, at, tu_spent: cost, rounds });
+            let name = self.units[shooter].name.clone();
+            let mut any_pellet_hit = false;
+            for n in 0..rounds {
+                let (odds, cover) = self.shot_detail(data, shooter, target, mode);
+                let percent = odds.percent;
+                let p0 = combine_odds(odds.base, odds.height, odds.range, 0);
+                let (_, roll) = self.dice.check_roll(&name, "shot", percent);
+                let points: Vec<i32> = cover.iter().map(|c| cover_points(c.kind)).collect();
+                let mut sub = Vec::new();
+                let (outcome, end, struck) = match round_outcome(roll, percent, p0, &points) {
+                    RoundCause::Hit if self.units[target].alive => {
+                        if !any_pellet_hit {
+                            self.hits += 1;
+                            any_pellet_hit = true;
                         }
-                        CoverKind::Rock | CoverKind::Block | CoverKind::Crystal => {
-                            let s = self.strike_scenery(data, shooter, c.x, c.y, &wd, &mut sub);
-                            (RoundOutcome::CoverHit { cover: c }, (c.x, c.y), s)
+                        self.hit_unit(data, target, shooter, &wd, HitVia::Aimed, &mut sub);
+                        (RoundOutcome::Hit, at, Struck::Unit(target))
+                    }
+                    RoundCause::Hit => {
+                        // Remaining pellets of the same simultaneous blast continue past a downed target up to 5 squares.
+                        self.fly_stray(data, shooter, target, &wd, roll, percent, false, &mut sub)
+                    }
+                    RoundCause::Cover(i) => {
+                        let c = cover[i];
+                        match c.kind {
+                            CoverKind::Smoke => self.fly_stray(data, shooter, target, &wd, roll, percent, true, &mut sub),
+                            CoverKind::Friend(u) => {
+                                self.hit_unit(data, u, shooter, &wd, HitVia::Cover, &mut sub);
+                                (RoundOutcome::CoverHit { cover: c }, (c.x, c.y), Struck::Unit(u))
+                            }
+                            CoverKind::Rock | CoverKind::Block | CoverKind::Crystal => {
+                                let s = self.strike_scenery(data, shooter, c.x, c.y, &wd, &mut sub);
+                                (RoundOutcome::CoverHit { cover: c }, (c.x, c.y), s)
+                            }
                         }
                     }
-                }
-                RoundCause::Stray => self.fly_stray(data, shooter, target, &wd, roll, percent, false, &mut sub),
-            };
-            ev.push(ShotEvent::Round { shooter, target, weapon, n, odds: percent, p0, roll, outcome, end, struck });
-            ev.extend(sub);
+                    RoundCause::Stray => self.fly_stray(data, shooter, target, &wd, roll, percent, false, &mut sub),
+                };
+                ev.push(ShotEvent::Round { shooter, target, weapon, n, odds: percent, p0, roll, outcome, end, struck });
+                ev.extend(sub);
+            }
+        } else {
+            let rounds = if mode == ShotMode::Auto { 3 } else { 1 };
+            ev.push(ShotEvent::Fired { shooter, target, mode, weapon, from, at, tu_spent: cost, rounds });
+            let name = self.units[shooter].name.clone();
+            for n in 0..rounds {
+                if !self.units[target].alive { break; }
+                if !wd.infinite && self.units[shooter].ammo <= 0 { break; }
+                let (odds, cover) = self.shot_detail(data, shooter, target, mode);
+                let percent = odds.percent;
+                let p0 = combine_odds(odds.base, odds.height, odds.range, 0);
+                if !wd.infinite { self.units[shooter].ammo -= 1; }
+                self.shots_fired += 1;
+                let (_, roll) = self.dice.check_roll(&name, "shot", percent);
+                let points: Vec<i32> = cover.iter().map(|c| cover_points(c.kind)).collect();
+                let mut sub = Vec::new();
+                let (outcome, end, struck) = match round_outcome(roll, percent, p0, &points) {
+                    RoundCause::Hit => {
+                        self.hits += 1;
+                        self.hit_unit(data, target, shooter, &wd, HitVia::Aimed, &mut sub);
+                        (RoundOutcome::Hit, at, Struck::Unit(target))
+                    }
+                    RoundCause::Cover(i) => {
+                        let c = cover[i];
+                        match c.kind {
+                            // Smoke stops nothing: an ordinary stray (R5).
+                            CoverKind::Smoke => self.fly_stray(data, shooter, target, &wd, roll, percent, true, &mut sub),
+                            CoverKind::Friend(u) => {
+                                self.hit_unit(data, u, shooter, &wd, HitVia::Cover, &mut sub);
+                                (RoundOutcome::CoverHit { cover: c }, (c.x, c.y), Struck::Unit(u))
+                            }
+                            CoverKind::Rock | CoverKind::Block | CoverKind::Crystal => {
+                                let s = self.strike_scenery(data, shooter, c.x, c.y, &wd, &mut sub);
+                                (RoundOutcome::CoverHit { cover: c }, (c.x, c.y), s)
+                            }
+                        }
+                    }
+                    RoundCause::Stray => self.fly_stray(data, shooter, target, &wd, roll, percent, false, &mut sub),
+                };
+                ev.push(ShotEvent::Round { shooter, target, weapon, n, odds: percent, p0, roll, outcome, end, struck });
+                ev.extend(sub);
+            }
         }
         if !self.can_overwatch(data, shooter) {
             self.units[shooter].overwatch = false;
@@ -94,7 +144,7 @@ impl Battle {
         let from = self.square_of(shooter);
         let at = self.square_of(target);
         // T5 (confirmed 2026-11-13): no comfortable range, no stray.
-        let Some(reach) = comfortable_range(wd.cat) else { return (RoundOutcome::NoStray, at, Struck::Nothing) };
+        let Some(reach) = comfortable_range_for_weapon(wd) else { return (RoundOutcome::NoStray, at, Struck::Nothing) };
         let name = self.units[shooter].name.clone();
         let dist = ((((at.0 - from.0).pow(2) + (at.1 - from.1).pow(2)) as f32).sqrt()).max(1.0);
         let miss = stray_miss_squares(roll, percent, dist);
@@ -225,6 +275,10 @@ impl Battle {
             if data.weapons[eq].cat == Cat::Melee {
                 let w = data.weapons[eq].clone();
                 (eq, w.clone(), data.weapon_damage(&w), data.weapon_damage_type(&w))
+            } else if self.units[attacker].has_knife {
+                let bidx = self.sidearm_blade_weapon_index(data);
+                let w = data.weapons[bidx].clone();
+                (bidx, w.clone(), data.weapon_damage(&w), data.weapon_damage_type(&w))
             } else {
                 return refuse(Refusal::NoMode { weapon: eq, mode: ShotMode::Snap });
             }
@@ -526,10 +580,66 @@ impl Battle {
 
     /// TU cost of a snap shot with `unit_idx`'s equipped ranged firearm, or `None` if their weapon
     /// cannot take ranged snap reaction shots.
+    pub fn sidearm_blade_weapon_index(&self, data: &GameData) -> usize {
+        let target_name = if self.underwater { "DIVE KNIFE" } else { "KNIFE" };
+        data.weapons.iter().position(|w| w.name == target_name).unwrap_or(0)
+    }
+
+    /// True when `unit_idx` is alive and can strike in close quarters (equipped melee weapon, issued sidearm knife, or creature natural melee).
+    pub fn can_melee_sidearm(&self, data: &GameData, unit_idx: usize) -> bool {
+        let Some(u) = self.units.get(unit_idx) else { return false };
+        if !u.alive {
+            return false;
+        }
+        if u.is_alien_roster() {
+            let ak = alien_def(data, self.underwater, u.alien_kind as u8, self.mission.tier);
+            ak.melee > 0 || data.weapons.get(u.weapon).map(|w| w.cat == Cat::Melee).unwrap_or(false)
+        } else {
+            data.weapons.get(u.weapon).map(|w| w.cat == Cat::Melee).unwrap_or(false) || u.has_knife
+        }
+    }
+
+    /// TU cost of a close-quarters melee strike for `unit_idx`, or `None` if they have no melee capability.
+    pub fn melee_tu_cost(&self, data: &GameData, unit_idx: usize) -> Option<i32> {
+        if !self.can_melee_sidearm(data, unit_idx) {
+            return None;
+        }
+        let u = &self.units[unit_idx];
+        let widx = if u.is_alien_roster() {
+            let ak = alien_def(data, self.underwater, u.alien_kind as u8, self.mission.tier);
+            if ak.melee > 0 {
+                let wname = if self.underwater { "NATURAL WEAPON (DEEP)" } else { "NATURAL WEAPON" };
+                data.weapons.iter().position(|w| w.name == wname).unwrap_or(u.weapon)
+            } else {
+                u.weapon
+            }
+        } else if data.weapons[u.weapon].cat == Cat::Melee {
+            u.weapon
+        } else {
+            self.sidearm_blade_weapon_index(data)
+        };
+        let wd = data.weapons.get(widx)?;
+        let pct = data.item(wd.game, wd.item).tu[ShotMode::Snap.idx()];
+        Some(tu_cost(u.max_tu as i32, pct))
+    }
+
+    pub(super) fn melee(&mut self, g: &mut Game, attacker_idx: usize, target_idx: usize) -> bool {
+        self.flush_move_visuals(g);
+        let events = self.resolve_melee(&g.data, attacker_idx, target_idx);
+        self.play_shot(g, &events);
+        if !events.iter().any(|e| matches!(e, ShotEvent::Fired { .. })) {
+            return false;
+        }
+        self.refresh_move_tiles();
+        self.compute_visibility();
+        self.check_end();
+        events.iter().any(|e| matches!(e, ShotEvent::Round { outcome: RoundOutcome::Hit, .. }))
+    }
+
     pub fn snap_shot_cost(&self, data: &GameData, unit_idx: usize) -> Option<i32> {
         let u = self.units.get(unit_idx)?;
         let wd = data.weapons.get(u.weapon)?;
-        comfortable_range(wd.cat)?;
+        comfortable_range_for_weapon(wd)?;
         let it = data.item(wd.game, wd.item);
         let acc = it.acc[ShotMode::Snap.idx()] as i32;
         if acc <= 0 {
@@ -1257,7 +1367,7 @@ impl Battle {
         let (sh, th) = (tile_at(self, sx, sy).h, tile_at(self, tx, ty).h);
         let height = if sh > th { 10 } else if sh < th { -10 } else { 0 };
         let squares = (((tx - sx).pow(2) + (ty - sy).pow(2)) as f32).sqrt().round() as i32;
-        let range = range_penalty(data.weapons[s.weapon].cat, squares);
+        let range = range_penalty_for_weapon(&data.weapons[s.weapon], squares);
         let cover = cover_penalty(line.light, line.heavy);
         (ShotOdds { percent: combine_odds(base, height, range, cover), blocked, base, height, range, cover }, line.cover)
     }
@@ -1905,6 +2015,15 @@ impl Battle {
         if is_key_pressed(KeyCode::Space) { self.withdraw_armed = false; self.end_player_turn(g); }
         if is_key_pressed(KeyCode::R) { self.withdraw_armed = false; self.reload_selected(g); }
         if is_key_pressed(KeyCode::H) { self.withdraw_armed = false; self.use_trauma_kit(&g.data, self.selected); }
+        if self.phase == Phase::Player && is_key_pressed(KeyCode::F) {
+            self.withdraw_armed = false;
+            if let Some(ti) = self.unit_at(self.hover.0, self.hover.1) {
+                if self.units[ti].side == Side::Alien {
+                    let sel = self.selected;
+                    self.melee(g, sel, ti);
+                }
+            }
+        }
         if is_key_pressed(KeyCode::G) { self.withdraw_armed = false; let h = self.hover; self.throw_grenade(g, self.selected, h.0, h.1); }
         if is_key_pressed(KeyCode::V) || (is_key_down(KeyCode::LeftShift) && is_key_pressed(KeyCode::G)) { self.withdraw_armed = false; let h = self.hover; self.throw_smoke(g, self.selected, h.0, h.1); }
         if is_key_pressed(KeyCode::Q) { self.cam_yaw -= 0.22; }
@@ -1933,7 +2052,15 @@ impl Battle {
             if self.time - self.rmb_press < 0.4 {
                 self.withdraw_armed = false;
                 if let Some(ti) = self.unit_at(self.hover.0, self.hover.1) {
-                    if self.units[ti].side == Side::Alien { let sel = self.selected; let m = self.mode; self.fire(g, sel, ti, m); }
+                    if self.units[ti].side == Side::Alien && self.phase == Phase::Player {
+                        let sel = self.selected;
+                        if sel < self.units.len() && g.data.weapons[self.units[sel].weapon].cat == Cat::Melee {
+                            self.melee(g, sel, ti);
+                        } else {
+                            let m = self.mode;
+                            self.fire(g, sel, ti, m);
+                        }
+                    }
                 } else if self.phase == Phase::Player {
                     let sel = self.selected;
                     if sel < self.units.len() {
@@ -1956,7 +2083,30 @@ impl Battle {
             self.withdraw_armed = false;
             self.fire_clicked = false;
             g.audio.play_click();
-            if let Some(ti) = self.unit_at(self.hover.0, self.hover.1) { let sel = self.selected; let m = self.mode; self.fire(g, sel, ti, m); }
+            if let Some(ti) = self.unit_at(self.hover.0, self.hover.1) {
+                if self.units[ti].side == Side::Alien && self.phase == Phase::Player {
+                    let sel = self.selected;
+                    if sel < self.units.len() && g.data.weapons[self.units[sel].weapon].cat == Cat::Melee {
+                        self.melee(g, sel, ti);
+                    } else {
+                        let m = self.mode;
+                        self.fire(g, sel, ti, m);
+                    }
+                }
+            }
+        }
+        if self.melee_clicked {
+            self.withdraw_armed = false;
+            self.melee_clicked = false;
+            g.audio.play_click();
+            if self.phase == Phase::Player {
+                if let Some(ti) = self.unit_at(self.hover.0, self.hover.1) {
+                    if self.units[ti].side == Side::Alien {
+                        let sel = self.selected;
+                        self.melee(g, sel, ti);
+                    }
+                }
+            }
         }
         if self.end_turn_clicked { self.withdraw_armed = false; self.end_turn_clicked = false; g.audio.play_click(); self.end_player_turn(g); }
         if self.reload_clicked { self.withdraw_armed = false; self.reload_clicked = false; g.audio.play_click(); self.reload_selected(g); }
@@ -2267,6 +2417,7 @@ impl Battle {
             .filter(|u| u.is_alien_roster() && !u.alive && !u.is_stun_knockout())
             .count() as u32;
         let mut live_captured = Vec::new();
+        let mut loot = BattleLoot::default();
         if victory {
             for u in self.units.iter().filter(|u| {
                 u.is_alien_roster() && ((!u.alive && u.is_stun_knockout()) || (u.alive && u.mind_controlled))
@@ -2277,6 +2428,43 @@ impl Battle {
                     underwater: self.underwater,
                     studied: false,
                 });
+            }
+            let pool_tiles = if self.underwater {
+                0
+            } else {
+                self.tiles.iter().filter(|t| t.pool > 0).count() as u32
+            };
+            loot.pool_tiles_collected = pool_tiles;
+            loot.spine_or_nacre = if self.mission.raid { BASE_RAID_SPINE } else { BASE_WRECK_SPINE };
+            loot.glow_or_brine = (if self.mission.raid { BASE_RAID_GLOW } else { BASE_CORE_GLOW })
+                + if self.underwater { 0 } else { pool_tiles as i32 * GLOW_PER_POOL_TILE };
+
+            for u in self.units.iter().filter(|u| u.is_alien_roster() && !u.alive && !u.is_stun_knockout()) {
+                let kind = u.alien_kind.min(11);
+                loot.corpses_by_kind[kind] = loot.corpses_by_kind[kind].saturating_add(1);
+                loot.spine_or_nacre += if is_machine_wreck_kind(self.underwater, u.alien_kind) {
+                    SPINE_PER_MACHINE_WRECK
+                } else {
+                    SPINE_PER_ORGANIC_CORPSE
+                };
+                if !self.underwater {
+                    match u.alien_kind {
+                        3 => {
+                            let yield_slag = (SLAG_MAUL_EMPTY + u.status.fullness as i32 * SLAG_MAUL_PER_FULLNESS)
+                                .min(SLAG_MAUL_MAX);
+                            loot.slag += yield_slag;
+                        }
+                        10 if u.status.fullness > 0 => {
+                            let yield_slag = (u.status.fullness as i32 * SLAG_CINDER_PER_FULLNESS)
+                                .min(SLAG_CINDER_MAX);
+                            loot.slag += yield_slag;
+                        }
+                        7 => {
+                            loot.gorger_meat += GORGER_MEAT_PER_CORPSE;
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
         let mut kia = 0u32;
@@ -2303,6 +2491,7 @@ impl Battle {
                     s.grenades = u.grenades;
                     s.smoke_grenades = u.smoke_grenades;
                     s.medkits = u.medkits;
+                    s.has_knife = u.has_knife;
                     s.wounds = u.wounds;
                     deployed_survivors.push(u.soldier_idx);
                 } else if self.withdrawn {
@@ -2316,6 +2505,7 @@ impl Battle {
                         s.grenades = u.grenades;
                         s.smoke_grenades = u.smoke_grenades;
                         s.medkits = u.medkits;
+                        s.has_knife = u.has_knife;
                         s.wounds = u.wounds;
                         deployed_survivors.push(u.soldier_idx);
                     } else {
@@ -2348,6 +2538,7 @@ impl Battle {
                     s.grenades = u.grenades;
                     s.smoke_grenades = u.smoke_grenades;
                     s.medkits = u.medkits;
+                    s.has_knife = u.has_knife;
                     s.wounds = u.wounds;
                     deployed_survivors.push(u.soldier_idx);
                 }
@@ -2363,6 +2554,7 @@ impl Battle {
             live_captured,
             deployed_survivors,
             lost_alive,
+            loot,
         }
     }
 
