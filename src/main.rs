@@ -2201,8 +2201,7 @@ impl Game {
             ("NET MONTHLY BALANCE", format!("{}${ }", if rep.net_balance >= 0 { "+" } else { "-" }, fmt_money(rep.net_balance.abs())), if rep.net_balance >= 0 { ui::GREEN } else { ui::RED }),
         ];
 
-        for (item, val, col)) in statement.into_iter().map(|(a, b, c)| (a, (b, c))) {
-            let (val, col) = val;
+        for (item, val, col) in statement {
             self.ui.text(fx + 6.0, fy + 12.0, 10.0, TEXT, item);
             self.ui.bold(fx + col_w - self.ui.bwidth(11.0, &val) - 6.0, fy + 12.0, 11.0, col, &val);
             fy += 24.0;
