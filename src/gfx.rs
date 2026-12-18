@@ -1948,9 +1948,10 @@ void main() {
 
 use crate::sky::{self, SkyState};
 
-/// Sun and sky colours for the six clear states, measured from Blender's
-/// atmosphere renders (`source_assets/blender/sky/`). Night and the two cloud
-/// states are still set by hand below.
+/// Sun and sky colours for all nine battle sky states: the six clear states are
+/// measured from Blender's atmosphere renders (`source_assets/blender/sky/`),
+/// and overcast, storm and full-moon night are measured from CC0 Poly Haven
+/// sky photographs (`source_assets/polyhaven/skies/`).
 fn baked_look(name: &str) -> Option<[Vec3; 4]> {
     static TABLE: std::sync::OnceLock<Vec<(String, [Vec3; 4])>> = std::sync::OnceLock::new();
     let t = TABLE.get_or_init(|| {
@@ -1973,7 +1974,6 @@ fn baked_look(name: &str) -> Option<[Vec3; 4]> {
 }
 
 pub fn state_look(s: SkyState, moon_lit: f32) -> SkyLook {
-    let v = |r: f32, g: f32, b: f32, k: f32| vec3(r, g, b) * k;
     let key = match s {
         SkyState::Dawn => "dawn",
         SkyState::Morning => "morning",
@@ -1981,13 +1981,22 @@ pub fn state_look(s: SkyState, moon_lit: f32) -> SkyLook {
         SkyState::Afternoon => "afternoon",
         SkyState::GoldenHour => "golden",
         SkyState::Dusk => "dusk",
-        _ => "",
+        SkyState::Overcast => "overcast",
+        SkyState::Storm => "storm",
+        SkyState::Night => "night",
     };
     let hand = state_look_hand(s, moon_lit);
-    if let Some([sun, zenith, horizon, glow]) = baked_look(key) {
+    if let Some([mut sun, mut zenith, mut horizon, mut glow]) = baked_look(key) {
+        if matches!(s, SkyState::Night) {
+            // The baked "night" row is calibrated at full moon (moon_lit = 1.0);
+            // keep the exact existing moon-phase dimming curve down to new moon.
+            sun *= (0.006 + 0.05 * moon_lit) / 0.056;
+            zenith *= (0.004 + 0.004 * moon_lit) / 0.008;
+            horizon *= (0.005 + 0.004 * moon_lit) / 0.009;
+            glow *= moon_lit.clamp(0.0, 1.0);
+        }
         return SkyLook { sun, zenith, horizon, glow, ..hand };
     }
-    let _ = v;
     hand
 }
 
@@ -2044,4 +2053,114 @@ pub fn light_at(m: sky::Moment, lat: f32, lon: f32, cover: f32, storm: f32, grou
         vec3(0.3, 0.9, 0.2).normalize()
     };
     Light::new(dir, look, ground)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ref_level(look: SkyLook) -> f32 {
+        let dir = vec3(0.5, 0.7071, 0.5).normalize();
+        Light::new(dir, look, Vec3::splat(0.15)).level()
+    }
+
+    #[test]
+    fn all_nine_sky_states_resolve_from_baked_table_and_clear_rows_unchanged() {
+        let keys = [
+            (SkyState::Dawn, "dawn"),
+            (SkyState::Morning, "morning"),
+            (SkyState::Noon, "noon"),
+            (SkyState::Afternoon, "afternoon"),
+            (SkyState::GoldenHour, "golden"),
+            (SkyState::Dusk, "dusk"),
+            (SkyState::Overcast, "overcast"),
+            (SkyState::Storm, "storm"),
+            (SkyState::Night, "night"),
+        ];
+        for (state, key) in keys {
+            let vals = baked_look(key).unwrap_or_else(|| panic!("missing baked_look({key})"));
+            for (idx, v) in vals.iter().enumerate() {
+                assert!(v.is_finite(), "{key}[{idx}] must be finite");
+                if idx < 3 {
+                    assert!(v.x > 0.0 && v.y > 0.0 && v.z > 0.0, "{key}[{idx}] must be positive: {v:?}");
+                } else {
+                    assert!(v.x >= 0.0 && v.y >= 0.0 && v.z >= 0.0, "{key} glow must be non-negative: {v:?}");
+                }
+            }
+            let look = state_look(state, 1.0);
+            assert!(look.sun.is_finite() && look.zenith.is_finite() && look.horizon.is_finite() && look.glow.is_finite());
+        }
+
+        // Verify the six clear states remain exact to 4 decimal places.
+        let noon = state_look(SkyState::Noon, 0.0);
+        assert!((noon.sun - vec3(11.0, 11.0, 11.0)).length() < 1e-4);
+        assert!((noon.zenith - vec3(0.4678, 0.9213, 2.1306)).length() < 1e-4);
+        assert!((noon.horizon - vec3(1.5600, 2.7576, 4.7314)).length() < 1e-4);
+        assert!((noon.glow - vec3(0.3167, 0.4871, 0.7167)).length() < 1e-4);
+
+        let dawn = state_look(SkyState::Dawn, 0.0);
+        assert!((dawn.sun - vec3(2.6792, 1.7257, 0.6215)).length() < 1e-4);
+        let dusk = state_look(SkyState::Dusk, 0.0);
+        assert!((dusk.sun - vec3(0.0458, 0.0395, 0.0310)).length() < 1e-4);
+    }
+
+    #[test]
+    fn overcast_and_storm_match_brightness_targets_and_cold_shift() {
+        let ov = state_look(SkyState::Overcast, 0.0);
+        let ov_hand = state_look_hand(SkyState::Overcast, 0.0);
+        let lv_ov = ref_level(ov);
+        let lv_ov_hand = ref_level(ov_hand);
+        let rel_err = (lv_ov - lv_ov_hand).abs() / lv_ov_hand;
+        assert!(
+            rel_err <= 0.02,
+            "Overcast brightness {lv_ov} must match hand-set {lv_ov_hand} within +-2% (err={rel_err})"
+        );
+
+        let st = state_look(SkyState::Storm, 0.0);
+        let lv_st = ref_level(st);
+        let ratio = lv_st / lv_ov;
+        assert!(
+            (0.285..=0.315).contains(&ratio),
+            "Storm brightness {lv_st} should be ~30% of overcast {lv_ov} (ratio={ratio})"
+        );
+
+        // Storm must be colder (higher B/R) than overcast across zenith, horizon, and direct light.
+        assert!(st.zenith.z / st.zenith.x > ov.zenith.z / ov.zenith.x);
+        assert!(st.horizon.z / st.horizon.x > ov.horizon.z / ov.horizon.x);
+        assert!(st.sun.z / st.sun.x > ov.sun.z / ov.sun.x);
+    }
+
+    #[test]
+    fn night_matches_full_moon_hand_brightness_and_preserves_moon_phase_dimming() {
+        let ni_full = state_look(SkyState::Night, 1.0);
+        let ni_hand_full = state_look_hand(SkyState::Night, 1.0);
+        let lv_full = ref_level(ni_full);
+        let lv_hand_full = ref_level(ni_hand_full);
+        let rel_err = (lv_full - lv_hand_full).abs() / lv_hand_full;
+        assert!(
+            rel_err <= 0.02,
+            "Full-moon night brightness {lv_full} must match hand-set {lv_hand_full} within +-2% (err={rel_err})"
+        );
+
+        let ni_half = state_look(SkyState::Night, 0.5);
+        let ni_new = state_look(SkyState::Night, 0.0);
+        let lv_half = ref_level(ni_half);
+        let lv_new = ref_level(ni_new);
+        assert!(lv_new < lv_half && lv_half < lv_full, "Night must dim monotonically from full moon to new moon");
+
+        // Verify exact moon-phase dimming ratios match state_look_hand.
+        let ni_hand_new = state_look_hand(SkyState::Night, 0.0);
+        let sun_ratio = ni_new.sun.y / ni_full.sun.y;
+        let hand_sun_ratio = ni_hand_new.sun.y / ni_hand_full.sun.y;
+        assert!((sun_ratio - hand_sun_ratio).abs() < 1e-5);
+
+        let zen_ratio = ni_new.zenith.y / ni_full.zenith.y;
+        let hand_zen_ratio = ni_hand_new.zenith.y / ni_hand_full.zenith.y;
+        assert!((zen_ratio - hand_zen_ratio).abs() < 1e-5);
+
+        let hor_ratio = ni_new.horizon.y / ni_full.horizon.y;
+        let hand_hor_ratio = ni_hand_new.horizon.y / ni_hand_full.horizon.y;
+        assert!((hor_ratio - hand_hor_ratio).abs() < 1e-5);
+        assert_eq!(ni_new.glow, Vec3::ZERO);
+    }
 }
