@@ -276,9 +276,9 @@ full list of names are in `NAMES.md`.
 | Bloat | Drifting spore bag that bursts into a cloud | | | |
 | Cinder | The Maul's young: small, glowing, cube-shaped rocks that roll around, eat and set fires. Wild | | | |
 
-The Trestle was dropped as a unit on 2026-11-13 and folded into the Brooder.
-It is still in the code until the roadmap removes it (package 1 of the game
-systems track). The Husk row is from the first draft. It is not in the game
+The Trestle was dropped as a unit on 2026-11-13 and folded into the Brooder;
+Package 1b removed it from land spawn pools while keeping land kind `8` and
+`SURFACE_ITEMS` slots `58`/`69` reserved in place. The Husk row is from the first draft. It is not in the game
 and not in the land roster in `LORE.md`, which mentions Husks only as an
 open multiplayer idea. Later in the campaign `LORE.md` adds one more kind,
 the human worker (decided, not built).
