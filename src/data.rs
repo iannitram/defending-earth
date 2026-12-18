@@ -453,7 +453,457 @@ impl Stats {
     }
 }
 
-/// Persistent campaign service record for one soldier (Package 1a).
+/// Isolated SplitMix64 -> LCG `Rng` seeded from `(campaign_seed, soldier_id, domain)`.
+/// Never draws from `Game.dice` or `Battle.dice`, keeping `--bench` and `--self-test` roll logs unchanged.
+pub fn isolated_soldier_rng(campaign_seed: u64, soldier_id: u64, domain: u64) -> Rng {
+    fn mix64(mut z: u64) -> u64 {
+        z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    let h = mix64(campaign_seed)
+        ^ mix64(soldier_id.wrapping_mul(0xD1B5_4A32_D192_ED03))
+        ^ mix64(domain.wrapping_mul(0x94D0_49BB_1331_11EB));
+    let s32 = ((h ^ (h >> 32)) as u32).max(1);
+    let mut rng = Rng::new(s32 as u64);
+    let _ = rng.next_u32();
+    rng
+}
+
+// ---------------------------------------------------------------- PACKAGE 3a: STRENGTHS & FEARS
+/// Starter strengths (`8` total; each has a built-in catch — exact tactical modifiers to settle).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Strength {
+    #[default]
+    Brave,
+    Cold,
+    Empath,
+    Protective,
+    Reckless,
+    Steady,
+    Superstitious,
+    Loner,
+}
+
+impl Strength {
+    pub const ALL: [Strength; 8] = [
+        Strength::Brave,
+        Strength::Cold,
+        Strength::Empath,
+        Strength::Protective,
+        Strength::Reckless,
+        Strength::Steady,
+        Strength::Superstitious,
+        Strength::Loner,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Strength::Brave => "BRAVE",
+            Strength::Cold => "COLD",
+            Strength::Empath => "EMPATH",
+            Strength::Protective => "PROTECTIVE",
+            Strength::Reckless => "RECKLESS",
+            Strength::Steady => "STEADY",
+            Strength::Superstitious => "SUPERSTITIOUS",
+            Strength::Loner => "LONER",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Strength::Brave => "brave",
+            Strength::Cold => "cold",
+            Strength::Empath => "empath",
+            Strength::Protective => "protective",
+            Strength::Reckless => "reckless",
+            Strength::Steady => "steady",
+            Strength::Superstitious => "superstitious",
+            Strength::Loner => "loner",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Option<Self> {
+        let low = s.trim().to_ascii_lowercase();
+        Self::ALL.into_iter().find(|k| k.id() == low || k.name().eq_ignore_ascii_case(s.trim()))
+    }
+
+    pub fn trigger_desc(self) -> &'static str {
+        match self {
+            Strength::Brave => "Morale drops toward panic under enemy fire",
+            Strength::Cold => "A squadmate falls or an enemy pushes with Reach",
+            Strength::Empath => "A civilian dies or a human copy is spotted",
+            Strength::Protective => "A squadmate takes enemy fire",
+            Strength::Reckless => "Enemies enter sight or suppressive fire lands",
+            Strength::Steady => "Firing while carrying an open wound",
+            Strength::Superstitious => "Carrying a trusted weapon or losing a nearby friend",
+            Strength::Loner => "Fighting apart from the squad or crowded together",
+        }
+    }
+
+    pub fn effect_desc(self) -> &'static str {
+        match self {
+            Strength::Brave => "Slow to panic under fire.",
+            Strength::Cold => "Unmoved by deaths and hard to Reach, but unsettles squadmates.",
+            Strength::Empath => "Tells a copy from a real person, but hurt by civilian deaths and easier to Reach.",
+            Strength::Protective => "Fires back hard when a squadmate is hit; may break orders to reach the wounded.",
+            Strength::Reckless => "Moves further when enemies are in sight; shoots worse under fire.",
+            Strength::Steady => "No accuracy loss when wounded.",
+            Strength::Superstitious => "Better with a weapon carried for many missions; shaken when a friend dies nearby.",
+            Strength::Loner => "Better alone, worse in a group.",
+        }
+    }
+}
+
+/// Starter flaws / phobias (`6` total; `Water` and `Sharks` are sea-only and excluded on land).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Fear {
+    #[default]
+    Dark,
+    Fire,
+    TightSpaces,
+    Glow,
+    Water,
+    Sharks,
+}
+
+impl Fear {
+    pub const LAND: [Fear; 4] = [Fear::Dark, Fear::Fire, Fear::TightSpaces, Fear::Glow];
+    pub const ALL: [Fear; 6] = [
+        Fear::Dark,
+        Fear::Fire,
+        Fear::TightSpaces,
+        Fear::Glow,
+        Fear::Water,
+        Fear::Sharks,
+    ];
+
+    pub fn is_sea_only(self) -> bool {
+        matches!(self, Fear::Water | Fear::Sharks)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Fear::Dark => "THE DARK",
+            Fear::Fire => "FIRE",
+            Fear::TightSpaces => "TIGHT SPACES",
+            Fear::Glow => "THE GLOW",
+            Fear::Water => "WATER",
+            Fear::Sharks => "SHARKS",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Fear::Dark => "dark",
+            Fear::Fire => "fire",
+            Fear::TightSpaces => "tight_spaces",
+            Fear::Glow => "glow",
+            Fear::Water => "water",
+            Fear::Sharks => "sharks",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Option<Self> {
+        let low = s.trim().to_ascii_lowercase();
+        Self::ALL.into_iter().find(|k| k.id() == low || k.name().eq_ignore_ascii_case(s.trim()))
+    }
+
+    pub fn trigger_desc(self) -> &'static str {
+        match self {
+            Fear::Dark => "Night battle outside steadying light",
+            Fear::Fire => "A burning square within a few squares",
+            Fear::TightSpaces => "Closed in by walls and high ground",
+            Fear::Glow => "A live Glow pool or fluid-struck unit in sight",
+            Fear::Water => "Submerged deployment (asleep on land)",
+            Fear::Sharks => "Sea predator in sight (asleep on land)",
+        }
+    }
+
+    pub fn effect_desc(self) -> &'static str {
+        match self {
+            Fear::Dark => "Loses morale each turn in darkness unless standing in steadying light.",
+            Fear::Fire => "Loses morale each turn near open flame; firelight does not steady the dark.",
+            Fear::TightSpaces => "Loses morale each turn when boxed in by walls and high ground.",
+            Fear::Glow => "Loses morale each turn while live Glow is in sight.",
+            Fear::Water => "Loses morale each turn under water; asleep on land.",
+            Fear::Sharks => "Loses morale each turn when sea predators close in; asleep on land.",
+        }
+    }
+}
+
+/// Deals one `Strength` and one `Fear` from an isolated generator seeded by `(campaign_seed, soldier_id)`.
+/// On land (`!underwater`), deals only from the 4 land fears; under water (`underwater`), deals from all 6.
+pub fn deal_soldier_traits(campaign_seed: u64, soldier_id: usize, underwater: bool) -> (Strength, Fear) {
+    let mut rng = isolated_soldier_rng(campaign_seed, soldier_id as u64, 0x3A_72A1_75);
+    let strength = *rng.pick(&Strength::ALL);
+    let fear = if underwater {
+        *rng.pick(&Fear::ALL)
+    } else {
+        *rng.pick(&Fear::LAND)
+    };
+    (strength, fear)
+}
+
+// ---------------------------------------------------------------- PACKAGE 3d: EARNED TRAITS
+/// Career traits earned from service milestones (`ROADMAP.md` 3d; exact thresholds to settle).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EarnedTrait {
+    IronNerve,
+    LoneSurvivor,
+    FieldSurgeon,
+    BreachVeteran,
+    Deadeye,
+    ShellShocked,
+    ApexHunter,
+}
+
+impl EarnedTrait {
+    pub const ALL: [EarnedTrait; 7] = [
+        EarnedTrait::IronNerve,
+        EarnedTrait::LoneSurvivor,
+        EarnedTrait::FieldSurgeon,
+        EarnedTrait::BreachVeteran,
+        EarnedTrait::Deadeye,
+        EarnedTrait::ShellShocked,
+        EarnedTrait::ApexHunter,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            EarnedTrait::IronNerve => "IRON NERVE",
+            EarnedTrait::LoneSurvivor => "LONE SURVIVOR",
+            EarnedTrait::FieldSurgeon => "FIELD SURGEON",
+            EarnedTrait::BreachVeteran => "BREACH VETERAN",
+            EarnedTrait::Deadeye => "DEADEYE",
+            EarnedTrait::ShellShocked => "SHELL-SHOCKED",
+            EarnedTrait::ApexHunter => "APEX HUNTER",
+        }
+    }
+
+    pub fn desc(self) -> &'static str {
+        match self {
+            EarnedTrait::IronNerve => "Five missions completed without once panicking.",
+            EarnedTrait::LoneSurvivor => "Returned from a mission as the sole survivor after squad losses.",
+            EarnedTrait::FieldSurgeon => "Proven field medic under live fire.",
+            EarnedTrait::BreachVeteran => "Seasoned in close-quarters shotgun and demolition entry.",
+            EarnedTrait::Deadeye => "Eight confirmed enemy kills across active service.",
+            EarnedTrait::ShellShocked => "Shaken by repeated panic episodes in the field.",
+            EarnedTrait::ApexHunter => "Veteran of bringing down heavy enemy beasts and machines.",
+        }
+    }
+}
+
+// ---------------------------------------------------------------- PACKAGE 3f: RIBBONS & CITATIONS
+/// Eleven settled dress-uniform ribbons (`ROADMAP.md` 3f, tenth session 2026-11-13).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RibbonKind {
+    Rifle,
+    Shotgun,
+    Knife,
+    Explosives,
+    Medic,
+    Scout,
+    Overwatch,
+    Reach,
+    Survivor,
+    Creatures,
+    Charmed,
+}
+
+impl RibbonKind {
+    pub const ALL: [RibbonKind; 11] = [
+        RibbonKind::Rifle,
+        RibbonKind::Shotgun,
+        RibbonKind::Knife,
+        RibbonKind::Explosives,
+        RibbonKind::Medic,
+        RibbonKind::Scout,
+        RibbonKind::Overwatch,
+        RibbonKind::Reach,
+        RibbonKind::Survivor,
+        RibbonKind::Creatures,
+        RibbonKind::Charmed,
+    ];
+
+    pub const fn index(self) -> usize {
+        match self {
+            RibbonKind::Rifle => 0,
+            RibbonKind::Shotgun => 1,
+            RibbonKind::Knife => 2,
+            RibbonKind::Explosives => 3,
+            RibbonKind::Medic => 4,
+            RibbonKind::Scout => 5,
+            RibbonKind::Overwatch => 6,
+            RibbonKind::Reach => 7,
+            RibbonKind::Survivor => 8,
+            RibbonKind::Creatures => 9,
+            RibbonKind::Charmed => 10,
+        }
+    }
+
+    pub fn from_index(i: usize) -> Option<Self> {
+        Self::ALL.get(i).copied()
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            RibbonKind::Rifle => "rifle",
+            RibbonKind::Shotgun => "shotgun",
+            RibbonKind::Knife => "knife",
+            RibbonKind::Explosives => "explosives",
+            RibbonKind::Medic => "medic",
+            RibbonKind::Scout => "scout",
+            RibbonKind::Overwatch => "overwatch",
+            RibbonKind::Reach => "reach",
+            RibbonKind::Survivor => "survivor",
+            RibbonKind::Creatures => "creatures",
+            RibbonKind::Charmed => "charmed",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Option<Self> {
+        let low = s.trim().to_ascii_lowercase();
+        Self::ALL.into_iter().find(|k| k.id() == low || k.name().eq_ignore_ascii_case(s.trim()))
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RibbonKind::Rifle => "RIFLE",
+            RibbonKind::Shotgun => "SHOTGUN",
+            RibbonKind::Knife => "KNIFE",
+            RibbonKind::Explosives => "EXPLOSIVES",
+            RibbonKind::Medic => "MEDIC",
+            RibbonKind::Scout => "SCOUT",
+            RibbonKind::Overwatch => "OVERWATCH",
+            RibbonKind::Reach => "REACH",
+            RibbonKind::Survivor => "SURVIVOR",
+            RibbonKind::Creatures => "CREATURES",
+            RibbonKind::Charmed => "CHARMED",
+        }
+    }
+
+    pub fn desc(self) -> &'static str {
+        match self {
+            RibbonKind::Rifle => "Earned by fighting with rifles and long arms.",
+            RibbonKind::Shotgun => "Earned by close-range shotgun combat.",
+            RibbonKind::Knife => "Earned by close-quarters blade strikes.",
+            RibbonKind::Explosives => "Earned with grenades, charges, and launchers that hit home.",
+            RibbonKind::Medic => "Earned by treating real wounds in the field.",
+            RibbonKind::Scout => "Earned by vanguard reconnaissance and contact spotting.",
+            RibbonKind::Overwatch => "Earned through reaction fire on overwatch.",
+            RibbonKind::Reach => "Earned by projecting Reach in battle.",
+            RibbonKind::Survivor => "Earned by enduring wounds and squad losses in the field.",
+            RibbonKind::Creatures => "Earned by killing beasts/machines and capturing Tender, Lash, or Regent alive.",
+            RibbonKind::Charmed => "Earned from stray kills, low-odds hits, and surviving near-certain fire.",
+        }
+    }
+}
+
+/// Cumulative ribbon points required for levels `1..=5` (working targets to settle via `--bench`).
+pub const RIBBON_LEVEL_THRESHOLDS: [u16; 5] = [2, 5, 9, 14, 20];
+
+pub fn ribbon_level_for_points(pts: u16) -> u8 {
+    let mut lvl = 0u8;
+    for (i, &req) in RIBBON_LEVEL_THRESHOLDS.iter().enumerate() {
+        if pts >= req {
+            lvl = (i + 1) as u8;
+        }
+    }
+    lvl
+}
+
+/// Diminishing-returns point gain for repeating the same ribbon deed within a single battle (`to settle`).
+pub fn ribbon_points_for_deed_count(count: u32) -> u16 {
+    match count {
+        0 => 0,
+        1 => 2,
+        2 => 3,
+        _ => 4,
+    }
+}
+
+/// Historical record of where, when, and how a soldier earned a specific ribbon level (`ROADMAP.md` 3f).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RibbonAward {
+    pub ribbon: RibbonKind,
+    pub level: u8,
+    pub mission_name: String,
+    pub date_label: String,
+    pub deed: String,
+}
+
+/// Hidden abilities unlocked by combining two ribbons at Level 2+ (`ROADMAP.md` 3f; exact effects to settle).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CitationKind {
+    Ranger,
+    Breacher,
+    Guardian,
+    Ghost,
+}
+
+impl CitationKind {
+    pub const ALL: [CitationKind; 4] = [
+        CitationKind::Ranger,
+        CitationKind::Breacher,
+        CitationKind::Guardian,
+        CitationKind::Ghost,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            CitationKind::Ranger => "RANGER",
+            CitationKind::Breacher => "BREACHER",
+            CitationKind::Guardian => "GUARDIAN",
+            CitationKind::Ghost => "GHOST",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            CitationKind::Ranger => "ranger",
+            CitationKind::Breacher => "breacher",
+            CitationKind::Guardian => "guardian",
+            CitationKind::Ghost => "ghost",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Option<Self> {
+        let low = s.trim().to_ascii_lowercase();
+        Self::ALL.into_iter().find(|c| c.id() == low || c.name().eq_ignore_ascii_case(s.trim()))
+    }
+
+    pub fn required_ribbons(self) -> (RibbonKind, RibbonKind) {
+        match self {
+            CitationKind::Ranger => (RibbonKind::Rifle, RibbonKind::Scout),
+            CitationKind::Breacher => (RibbonKind::Shotgun, RibbonKind::Explosives),
+            CitationKind::Guardian => (RibbonKind::Medic, RibbonKind::Overwatch),
+            CitationKind::Ghost => (RibbonKind::Knife, RibbonKind::Scout),
+        }
+    }
+
+    pub fn recipe_label(self) -> &'static str {
+        match self {
+            CitationKind::Ranger => "RIFLE L2 + SCOUT L2",
+            CitationKind::Breacher => "SHOTGUN L2 + EXPLOSIVES L2",
+            CitationKind::Guardian => "MEDIC L2 + OVERWATCH L2",
+            CitationKind::Ghost => "KNIFE L2 + SCOUT L2",
+        }
+    }
+
+    pub fn effect_desc(self) -> &'static str {
+        match self {
+            CitationKind::Ranger => "Sees further and gains one zero-TU overwatch shot per turn (to settle).",
+            CitationKind::Breacher => "First shot after breaching a door or blown wall costs no TU (to settle).",
+            CitationKind::Guardian => "Free reaction shot at anything attacking an ally healed this battle (to settle).",
+            CitationKind::Ghost => "Unspotted enemies cannot take reaction shots; leaves no footprints (to settle).",
+        }
+    }
+}
+
+/// Persistent campaign service record for one soldier (Packages 1a, 10a & 3a/3d/3f).
+/// Stored inside `SoldierHistory` so `Soldier` top-level literal constructions stay 100% compatible.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SoldierHistory {
     pub missions: u32,
@@ -461,6 +911,113 @@ pub struct SoldierHistory {
     pub times_panicked: u32,
     pub friends_lost: u32,
     pub kills_by_kind: [u32; 12],
+    // Package 10a: pool linkage, deployments & dossier text
+    pub pool_id: Option<u64>,
+    pub deployments: u32,
+    pub nickname: String,
+    pub bio: String,
+    pub favoured_ribbon: Option<RibbonKind>,
+    pub kia_mission: String,
+    // Package 3a: hidden-until-seen strength & fear
+    pub strength: Strength,
+    pub fear: Fear,
+    pub strength_seen: bool,
+    pub fear_seen: bool,
+    // Package 3d: earned career traits
+    pub earned_traits: Vec<EarnedTrait>,
+    // Package 3f: 11 ribbons (levels 0..=5), cumulative points, history & citations
+    pub ribbons: [u8; 11],
+    pub ribbon_points: [u16; 11],
+    pub ribbon_history: Vec<RibbonAward>,
+    pub citations: Vec<CitationKind>,
+    // Post-battle delta tracking watermarks (window-free, zero-dice accounting)
+    pub accounted_kills: u32,
+    pub accounted_kills_by_kind: [u32; 12],
+    pub pre_battle_medkits: u8,
+    pub pre_battle_grenades: u8,
+    pub pre_battle_smoke: u8,
+}
+
+impl SoldierHistory {
+    pub fn display_strength(&self) -> &'static str {
+        if self.strength_seen { self.strength.name() } else { "UNKNOWN" }
+    }
+
+    pub fn display_fear(&self) -> &'static str {
+        if self.fear_seen { self.fear.name() } else { "UNKNOWN" }
+    }
+
+    pub fn latest_ribbon_award(&self, kind: RibbonKind) -> Option<&RibbonAward> {
+        self.ribbon_history.iter().rev().find(|a| a.ribbon == kind)
+    }
+
+    pub fn earned_ribbon_count(&self) -> usize {
+        self.ribbons.iter().filter(|&&lvl| lvl > 0).count()
+    }
+
+    /// Total heavy beast/machine kills (Maul, Brooder, Lathe, Gorger, Bloat, Cinder / sea equivalents).
+    pub fn heavy_creature_kills(&self) -> u32 {
+        [3usize, 5, 6, 7, 8, 9, 10]
+            .into_iter()
+            .map(|k| self.kills_by_kind[k])
+            .sum()
+    }
+}
+
+// ---------------------------------------------------------------- PACKAGE 3e: DERIVED PORTRAIT WEAR
+/// Six-stage portrait state derived purely from a soldier's record (`ROADMAP.md` 3e; never stored).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct PortraitWear {
+    pub stage: u8,
+    pub scars: u8,
+    pub shell_shocked: bool,
+    pub veteran_mark: bool,
+    pub memorial_desaturated: bool,
+}
+
+/// Maps completed mission count to portrait stage `0..=5` (`1. New .. 6. The stare`; thresholds to settle).
+pub fn portrait_stage_for_missions(missions: u32) -> u8 {
+    match missions {
+        0 => 0,
+        1..=2 => 1,
+        3..=5 => 2,
+        6..=9 => 3,
+        10..=14 => 4,
+        _ => 5,
+    }
+}
+
+impl PortraitWear {
+    pub fn from_soldier(s: &Soldier) -> Self {
+        Self {
+            stage: portrait_stage_for_missions(s.missions),
+            scars: s.history.times_wounded.min(4) as u8,
+            shell_shocked: s.history.earned_traits.contains(&EarnedTrait::ShellShocked),
+            veteran_mark: s.history.deployments > 1,
+            memorial_desaturated: s.dead,
+        }
+    }
+
+    pub fn from_lost_soldier(ls: &LostSoldier) -> Self {
+        Self {
+            stage: portrait_stage_for_missions(ls.missions),
+            scars: ls.history.times_wounded.min(4) as u8,
+            shell_shocked: ls.history.earned_traits.contains(&EarnedTrait::ShellShocked),
+            veteran_mark: ls.history.deployments > 1,
+            memorial_desaturated: true,
+        }
+    }
+
+    pub fn stage_label(self) -> &'static str {
+        match self.stage {
+            0 => "NEW",
+            1 => "BLOODED",
+            2 => "SEASONED",
+            3 => "WORN",
+            4 => "HARD",
+            _ => "THE STARE",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -532,11 +1089,225 @@ impl MissionKind {
     }
 }
 
+impl Soldier {
+    pub fn display_strength(&self) -> &'static str {
+        self.history.display_strength()
+    }
+
+    pub fn display_fear(&self) -> &'static str {
+        self.history.display_fear()
+    }
+
+    pub fn ribbon_level(&self, kind: RibbonKind) -> u8 {
+        self.history.ribbons[kind.index()]
+    }
+
+    pub fn portrait_wear(&self) -> PortraitWear {
+        PortraitWear::from_soldier(self)
+    }
+}
+
+/// Evaluates post-battle career trait milestones (`ROADMAP.md` 3d; thresholds to settle, zero `Dice` draws).
+pub fn evaluate_earned_traits(s: &mut Soldier, alone_survivor: bool) -> Vec<EarnedTrait> {
+    let shell_shocked_cond = s.history.times_panicked >= 3;
+    let already_shell_shocked = s.history.earned_traits.contains(&EarnedTrait::ShellShocked) || shell_shocked_cond;
+    let iron_nerve_cond = s.missions >= 5 && s.history.times_panicked == 0 && !already_shell_shocked;
+    let deadeye_cond = s.kills >= 8;
+    let surgeon_cond = s.history.ribbons[RibbonKind::Medic.index()] >= 2;
+    let breach_cond = s.history.ribbons[RibbonKind::Shotgun.index()] >= 2
+        || s.history.ribbons[RibbonKind::Explosives.index()] >= 2;
+    let apex_cond = s.history.heavy_creature_kills() >= 3
+        || s.history.ribbons[RibbonKind::Creatures.index()] >= 3;
+
+    let checks = [
+        (EarnedTrait::LoneSurvivor, alone_survivor),
+        (EarnedTrait::ShellShocked, shell_shocked_cond),
+        (EarnedTrait::IronNerve, iron_nerve_cond),
+        (EarnedTrait::Deadeye, deadeye_cond),
+        (EarnedTrait::FieldSurgeon, surgeon_cond),
+        (EarnedTrait::BreachVeteran, breach_cond),
+        (EarnedTrait::ApexHunter, apex_cond),
+    ];
+
+    let mut newly_earned = Vec::new();
+    for (t, cond) in checks {
+        if cond && !s.history.earned_traits.contains(&t) {
+            s.history.earned_traits.push(t);
+            newly_earned.push(t);
+        }
+    }
+    newly_earned
+}
+
+/// Window-free summary of one soldier's meaningful actions in a single battle (`ROADMAP.md` 3f).
+#[derive(Clone, Debug, Default)]
+pub struct SoldierBattleDeeds {
+    pub rifle_deeds: u32,
+    pub shotgun_deeds: u32,
+    pub knife_deeds: u32,
+    pub explosives_deeds: u32,
+    pub medic_deeds: u32,
+    pub scout_deeds: u32,
+    pub overwatch_deeds: u32,
+    pub reach_deeds: u32,
+    pub survivor_deeds: u32,
+    pub creatures_deeds: u32,
+    pub charmed_deeds: u32,
+    pub weapon_name: String,
+    pub creatures_note: Option<String>,
+    pub charmed_note: Option<String>,
+    pub survivor_note: Option<String>,
+}
+
+/// True when `kind` is an enemy person (`Tender`, `Lash`, `Regent` on land; `Fathom`, `Wader`, `Deacon` under water)
+/// whose live capture — rather than kill — advances the `CREATURES` ribbon (`ROADMAP.md` 3f).
+pub fn is_capturable_person_species(underwater: bool, kind: usize) -> bool {
+    if underwater {
+        matches!(kind, 0 | 1 | 3)
+    } else {
+        matches!(kind, 0 | 2 | 4)
+    }
+}
+
+/// Pure window-free ribbon & citation progression for one soldier after a mission (zero `Dice` draws).
+pub fn award_soldier_ribbons(
+    s: &mut Soldier,
+    deeds: &SoldierBattleDeeds,
+    mission_name: &str,
+    date_label: &str,
+    known_citations: &mut Vec<CitationKind>,
+) -> (Vec<RibbonAward>, Vec<CitationKind>) {
+    let wname = if deeds.weapon_name.is_empty() {
+        "PRIMARY WEAPON"
+    } else {
+        deeds.weapon_name.as_str()
+    };
+    let entries: [(RibbonKind, u32, String); 11] = [
+        (
+            RibbonKind::Rifle,
+            deeds.rifle_deeds,
+            format!("Combat marksmanship with {} ({})", wname, deeds.rifle_deeds),
+        ),
+        (
+            RibbonKind::Shotgun,
+            deeds.shotgun_deeds,
+            format!("Close-range engagements with {} ({})", wname, deeds.shotgun_deeds),
+        ),
+        (
+            RibbonKind::Knife,
+            deeds.knife_deeds,
+            format!("Close-quarters blade work ({})", deeds.knife_deeds),
+        ),
+        (
+            RibbonKind::Explosives,
+            deeds.explosives_deeds,
+            format!("Ordnance and blast engagements ({})", deeds.explosives_deeds),
+        ),
+        (
+            RibbonKind::Medic,
+            deeds.medic_deeds,
+            format!("Field wound treatment under fire ({})", deeds.medic_deeds),
+        ),
+        (
+            RibbonKind::Scout,
+            deeds.scout_deeds,
+            "Forward reconnaissance and contact spotting".to_string(),
+        ),
+        (
+            RibbonKind::Overwatch,
+            deeds.overwatch_deeds,
+            format!("Reaction fire on overwatch ({})", deeds.overwatch_deeds),
+        ),
+        (
+            RibbonKind::Reach,
+            deeds.reach_deeds,
+            format!("Projected Reach in combat ({})", deeds.reach_deeds),
+        ),
+        (
+            RibbonKind::Survivor,
+            deeds.survivor_deeds,
+            deeds
+                .survivor_note
+                .clone()
+                .unwrap_or_else(|| "Endured combat casualties and returned alive".to_string()),
+        ),
+        (
+            RibbonKind::Creatures,
+            deeds.creatures_deeds,
+            deeds
+                .creatures_note
+                .clone()
+                .unwrap_or_else(|| "Neutralised enemy beasts/machines or took live captives".to_string()),
+        ),
+        (
+            RibbonKind::Charmed,
+            deeds.charmed_deeds,
+            deeds
+                .charmed_note
+                .clone()
+                .unwrap_or_else(|| "Defied the odds in live fire".to_string()),
+        ),
+    ];
+
+    let mut new_ribbons = Vec::new();
+    for (rk, count, deed_desc) in entries {
+        let gain = ribbon_points_for_deed_count(count);
+        if gain == 0 {
+            continue;
+        }
+        let idx = rk.index();
+        let old_lvl = s.history.ribbons[idx];
+        s.history.ribbon_points[idx] = s.history.ribbon_points[idx].saturating_add(gain);
+        let new_lvl = ribbon_level_for_points(s.history.ribbon_points[idx]).max(old_lvl);
+        if new_lvl > old_lvl {
+            s.history.ribbons[idx] = new_lvl;
+            for lvl in (old_lvl + 1)..=new_lvl {
+                let award = RibbonAward {
+                    ribbon: rk,
+                    level: lvl,
+                    mission_name: mission_name.to_string(),
+                    date_label: date_label.to_string(),
+                    deed: deed_desc.clone(),
+                };
+                s.history.ribbon_history.push(award.clone());
+                new_ribbons.push(award);
+            }
+        }
+    }
+
+    let mut new_citations = Vec::new();
+    for ck in CitationKind::ALL {
+        let (r1, r2) = ck.required_ribbons();
+        if s.history.ribbons[r1.index()] >= 2
+            && s.history.ribbons[r2.index()] >= 2
+            && !s.history.citations.contains(&ck)
+        {
+            s.history.citations.push(ck);
+            new_citations.push(ck);
+            if !known_citations.contains(&ck) {
+                known_citations.push(ck);
+            }
+        }
+    }
+
+    (new_ribbons, new_citations)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LostKind {
     LeftBehind,
     Taken,
     Abducted,
+}
+
+impl LostKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            LostKind::LeftBehind => "LEFT BEHIND",
+            LostKind::Taken => "TAKEN",
+            LostKind::Abducted => "ABDUCTED",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -15,6 +15,7 @@ mod gfx;
 mod fx_lights;
 mod bench;
 mod debrief_ui;
+mod pool;
 pub mod model;
 pub use fx_lights::{FX_FIRE, FX_GLOW};
 
@@ -37,7 +38,7 @@ use ui::{Ui, BG, PANEL, PANEL_2, CYAN, CYAN_DIM, AMBER, TEXT, DIM, Btn, button, 
 use dogfight::DogfightState;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Screen { Title, CampaignSelect, SituationMap, Base, Editor, Tactical, Debrief, Event, End, AssemblyReport, Dogfight }
+pub enum Screen { Title, Pool, CampaignSelect, SituationMap, Base, Editor, Tactical, Debrief, Event, End, AssemblyReport, Dogfight }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SiteKind { Crash, Landed, Raid, Underwater, AlienBase, Final, BaseDefense }
@@ -585,6 +586,19 @@ pub struct Game {
     pub dbg_give_slag: i32,
     /// UI state for the campaign seed bar and debrief `ROLL LOG` viewer.
     pub debrief_ui: debrief_ui::DebriefUiState,
+    /// Persistent player Soldier Pool and cross-campaign Book of Citations (`Package 10a`).
+    pub pool: pool::PoolFile,
+    pub pool_loaded: bool,
+    pub pool_warning: Option<String>,
+    pub pool_ui: pool::PoolUiState,
+    /// True only when the current campaign was launched interactively from Title -> Campaign Select.
+    pub interactive_pool_active: bool,
+    /// Base Soldiers tab Memorial Wall toggle & selection (`Package 5a / 3e / 3f`).
+    pub memorial_mode: bool,
+    pub memorial_selected: usize,
+    pub memorial_scroll: usize,
+    /// Active focused text field (`0 = name, 1 = nickname`) on `Screen::Editor`.
+    pub editor_active_field: Option<usize>,
 }
 
 /// A seed from the system clock (nanoseconds since 1970).
@@ -633,6 +647,15 @@ impl Game {
             last_kills: 0, last_lost: 0, last_shots: 0, last_hits: 0, last_mission: String::new(), last_reward: 0,
             gfx: None, dbg_clock: None, dbg_weather: None, dbg_frametime: false, dbg_biome: None, dbg_site: None, dbg_seed: None, dbg_view: 0, dbg_t: 0.0, dbg_lights: 0, dbg_fx: 0, dbg_give_slag: 0,
             debrief_ui: debrief_ui::DebriefUiState::default(),
+            pool: pool::PoolFile::default(),
+            pool_loaded: false,
+            pool_warning: None,
+            pool_ui: pool::PoolUiState::default(),
+            interactive_pool_active: false,
+            memorial_mode: false,
+            memorial_selected: 0,
+            memorial_scroll: 0,
+            editor_active_field: None,
         };
         // Title and demo paths run without a new campaign, so seed from the clock here too.
         g.campaign_seed = clock_seed();
@@ -703,6 +726,11 @@ impl Game {
         self.selected_tech_topic = None;
         self.selected_craft_idx = None;
         self.craft_weapon_modal = None;
+        self.interactive_pool_active = false;
+        self.memorial_mode = false;
+        self.memorial_selected = 0;
+        self.memorial_scroll = 0;
+        self.editor_active_field = None;
 
         // Initialize Funding Nations
         self.nations.clear();
@@ -841,9 +869,55 @@ impl Game {
     }
     pub fn make_soldier(&mut self) -> Soldier {
         let mut next_id = self.next_id;
-        let s = make_soldier_with_dice(&mut self.dice, &mut next_id, &self.data);
+        let mut s = make_soldier_with_dice(&mut self.dice, &mut next_id, &self.data);
         self.next_id = next_id;
+        let (strength, fear) = deal_soldier_traits(self.campaign_seed, s.id, self.campaign_type == 1);
+        s.history.strength = strength;
+        s.history.fear = fear;
         s
+    }
+
+    /// Enlists a new recruit and, in interactive campaigns only, checks `maybe_apply_pool_on_hire`.
+    pub fn hire_recruit(&mut self) -> Soldier {
+        let mut s = self.make_soldier();
+        if self.interactive_pool_active
+            && pool::maybe_apply_pool_on_hire(
+                &mut s,
+                &self.soldiers,
+                &self.lost_soldiers,
+                &mut self.pool,
+                self.campaign_seed,
+            )
+        {
+            let _ = pool::save_default_pool(&self.pool);
+        }
+        s
+    }
+
+    pub fn ensure_pool_loaded(&mut self) {
+        if !self.pool_loaded {
+            let (loaded, warn) = pool::load_default_pool();
+            self.pool = loaded;
+            self.pool_warning = warn;
+            self.pool_loaded = true;
+        }
+    }
+
+    /// Starts an interactive campaign from `Screen::CampaignSelect`, applying ticked `PoolSoldier`s
+    /// when not running under CLI debug/test flags.
+    pub fn start_interactive_campaign(&mut self, campaign_type: u8) {
+        self.new_campaign(campaign_type);
+        if !self.demo && self.screenshot.is_none() && self.self_test.is_none() {
+            let (loaded, warn) = pool::load_default_pool();
+            self.pool = loaded;
+            self.pool_warning = warn;
+            self.pool_loaded = true;
+            self.interactive_pool_active = true;
+            let applied = pool::apply_pool_to_starting_roster(&mut self.soldiers, &mut self.pool);
+            if applied > 0 {
+                let _ = pool::save_default_pool(&self.pool);
+            }
+        }
     }
 
     pub fn campaign_progress(&self) -> f32 { (self.missions_won as f32 / 12.0).min(1.0) }
@@ -935,6 +1009,11 @@ impl Game {
             kind,
             gravity,
         };
+        for s in &mut self.soldiers {
+            s.history.pre_battle_medkits = s.medkits;
+            s.history.pre_battle_grenades = s.grenades;
+            s.history.pre_battle_smoke = s.smoke_grenades;
+        }
         tactical::start(self, spec);
     }
 
@@ -1150,13 +1229,50 @@ impl Game {
                     self.log("LIVE CAPTIVE LOST: NO ROOM IN HOLDING.", ui::RED);
                 }
             }
+            let date_label = self.date.pretty();
+            let survivor_list: Vec<usize> = if explicit_deployed {
+                outcome.deployed_survivors.clone()
+            } else {
+                let list = deployed_survivor_indices(&self.soldiers);
+                for &idx in &list {
+                    if let Some(s) = self.soldiers.get_mut(idx) {
+                        if !s.dead {
+                            s.missions = s.missions.saturating_add(1);
+                            s.history.missions = s.missions;
+                        }
+                    }
+                }
+                list
+            };
+            let prev_known = self.pool.known_citations.len();
+            let (rib_logs, cit_logs) = award_post_battle_ribbons(
+                &mut self.soldiers,
+                &survivor_list,
+                &self.data,
+                final_underwater,
+                &outcome,
+                &self.last_roll_log,
+                &self.last_incidents,
+                mission_name,
+                &date_label,
+                &mut self.pool.known_citations,
+            );
+            if self.interactive_pool_active && self.pool.known_citations.len() > prev_known {
+                let _ = pool::save_default_pool(&self.pool);
+            }
             // Package 1a & 1a-2: update survivors first, then transfer any lost-alive soldiers in descending index order.
             let lost_logs = if explicit_deployed {
                 apply_post_battle_outcome_to_roster(&mut self.soldiers, &mut self.lost_soldiers, &outcome, mission_name)
             } else {
-                update_deployed_survivors_after_battle(&mut self.soldiers, true, lost);
+                update_specific_survivors_after_battle(&mut self.soldiers, &survivor_list, true, lost, false);
                 Vec::new()
             };
+            for (sname, aw) in rib_logs {
+                self.log(format!("RIBBON: {} -> {} L{}", sname, aw.ribbon.name(), aw.level), CYAN);
+            }
+            for (sname, ck) in cit_logs {
+                self.log(format!("CITATION UNLOCKED: {} -> {}", sname, ck.name()), AMBER);
+            }
             if self.selected_soldier >= self.soldiers.len() {
                 self.selected_soldier = self.soldiers.len().saturating_sub(1);
             }
@@ -1207,12 +1323,49 @@ impl Game {
             }
         } else {
             let boarded_count = outcome.deployed_survivors.len();
+            let date_label = self.date.pretty();
+            let survivor_list: Vec<usize> = if explicit_deployed {
+                outcome.deployed_survivors.clone()
+            } else {
+                let list = deployed_survivor_indices(&self.soldiers);
+                for &idx in &list {
+                    if let Some(s) = self.soldiers.get_mut(idx) {
+                        if !s.dead {
+                            s.missions = s.missions.saturating_add(1);
+                            s.history.missions = s.missions;
+                        }
+                    }
+                }
+                list
+            };
+            let prev_known = self.pool.known_citations.len();
+            let (rib_logs, cit_logs) = award_post_battle_ribbons(
+                &mut self.soldiers,
+                &survivor_list,
+                &self.data,
+                final_underwater,
+                &outcome,
+                &self.last_roll_log,
+                &self.last_incidents,
+                mission_name,
+                &date_label,
+                &mut self.pool.known_citations,
+            );
+            if self.interactive_pool_active && self.pool.known_citations.len() > prev_known {
+                let _ = pool::save_default_pool(&self.pool);
+            }
             let lost_logs = if explicit_deployed {
                 apply_post_battle_outcome_to_roster(&mut self.soldiers, &mut self.lost_soldiers, &outcome, mission_name)
             } else {
-                update_deployed_survivors_after_battle(&mut self.soldiers, false, lost);
+                update_specific_survivors_after_battle(&mut self.soldiers, &survivor_list, false, lost, false);
                 Vec::new()
             };
+            for (sname, aw) in rib_logs {
+                self.log(format!("RIBBON: {} -> {} L{}", sname, aw.ribbon.name(), aw.level), CYAN);
+            }
+            for (sname, ck) in cit_logs {
+                self.log(format!("CITATION UNLOCKED: {} -> {}", sname, ck.name()), AMBER);
+            }
             if self.selected_soldier >= self.soldiers.len() {
                 self.selected_soldier = self.soldiers.len().saturating_sub(1);
             }
@@ -1513,6 +1666,11 @@ impl Game {
             tactical::update(self, dt);
             return;
         }
+        if self.screen == Screen::Pool {
+            self.globe.time += dt;
+            pool::update_pool(self);
+            return;
+        }
         if matches!(self.screen, Screen::Title | Screen::Event | Screen::Debrief | Screen::End | Screen::AssemblyReport) {
             // still animate the globe
             self.globe.time += dt;
@@ -1725,6 +1883,7 @@ impl Game {
         self.globe.sun = Vec3::from(sky::globe_sun_dir(now));
         match self.screen {
             Screen::Title => self.draw_title(),
+            Screen::Pool => pool::draw_pool(self),
             Screen::CampaignSelect => self.draw_campaign_select(),
             Screen::SituationMap => self.draw_situation_map(),
             Screen::Base => base::draw(self),
@@ -1776,12 +1935,18 @@ impl Game {
             self.campaign_seed = self.debrief_ui.prepare_campaign_select(self.dbg_seed, salt);
             self.screen = Screen::CampaignSelect;
         }
-        let r2 = Rect::new(x, y + 212.0, 230.0, 32.0);
+        let r_pool = Rect::new(x, y + 212.0, 230.0, 34.0);
+        if button(&self.ui, r_pool, "SOLDIER POOL", Btn::Normal, true) {
+            self.ensure_pool_loaded();
+            self.pool_ui.active_field = None;
+            self.screen = Screen::Pool;
+        }
+        let r2 = Rect::new(x, y + 254.0, 230.0, 32.0);
         if button(&self.ui, r2, "QUIT", Btn::Normal, true) { std::process::exit(0); }
-        let r3 = Rect::new(x, y + 252.0, 230.0, 28.0);
+        let r3 = Rect::new(x, y + 294.0, 230.0, 28.0);
         if button(&self.ui, r3, "CONTROLS & HELP", Btn::Ghost, true) { self.show_help = !self.show_help; }
         if self.show_help {
-            let hr = Rect::new(w * 0.05, h * 0.62, w * 0.40, h * 0.30);
+            let hr = Rect::new(w * 0.05, (y + 330.0).max(h * 0.64), w * 0.40, (h - (y + 362.0).max(h * 0.64)).max(168.0));
             panel(hr, PANEL, CYAN_DIM);
             self.ui.bold(hr.x + 14.0, hr.y + 24.0, 13.0, CYAN, "SITUATION MAP");
             self.ui.text(hr.x + 14.0, hr.y + 44.0, 11.0, TEXT, "Drag globe to rotate. Wheel to zoom.");
@@ -1857,7 +2022,7 @@ impl Game {
 
         let btn_rect1 = Rect::new(r1.x + 22.0, r1.y + r1.h - 52.0, r1.w - 44.0, 38.0);
         if button(&self.ui, btn_rect1, "BEGIN LANDFALL [2027]", Btn::Normal, true) {
-            self.new_campaign(0);
+            self.start_interactive_campaign(0);
             return;
         }
 
@@ -1897,7 +2062,7 @@ impl Game {
 
         let btn_rect2 = Rect::new(r2.x + 22.0, r2.y + r2.h - 52.0, r2.w - 44.0, 38.0);
         if button(&self.ui, btn_rect2, "BEGIN UNDERTOW [2027]", Btn::Primary, true) {
-            self.new_campaign(1);
+            self.start_interactive_campaign(1);
             return;
         }
 
@@ -2716,9 +2881,13 @@ pub(crate) fn make_soldier_with_dice(dice: &mut Dice, next_id: &mut usize, data:
     let id = *next_id;
     *next_id += 1;
     let weapon = data.weapons.iter().position(|w| w.name == "SERVICE RIFLE").unwrap_or(0);
+    let (strength, fear) = deal_soldier_traits(0xDE_2027_5EED, id, false);
+    let mut history = SoldierHistory::default();
+    history.strength = strength;
+    history.fear = fear;
     Soldier {
         id, name, look, stats, rank: 0, missions: 0, kills: 0,
-        history: SoldierHistory::default(),
+        history,
         weapon, ammo: 20, spare: 2, armor: 0,
         hp, stun: 0, wounds: 0, dead: false, wounded_days: 0, assigned: true,
         grenades: 2, smoke_grenades: 1, medkits: 1, tu: 0,
@@ -2739,6 +2908,16 @@ pub(crate) fn roll_alien_with_dice(dice: &mut Dice, underwater: bool, tier: u32)
 
 /// Updates mission count, service history, post-battle sickbay rest, and victory stat gains for
 /// the deployed survivors (`assigned && !dead && wounded_days == 0`, capped at `DEPLOYED_SQUAD_CAP`).
+pub(crate) fn deployed_survivor_indices(soldiers: &[Soldier]) -> Vec<usize> {
+    soldiers
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.assigned && !s.dead && s.wounded_days == 0)
+        .take(DEPLOYED_SQUAD_CAP)
+        .map(|(i, _)| i)
+        .collect()
+}
+
 pub(crate) fn update_specific_survivors_after_battle(
     soldiers: &mut [Soldier],
     survivor_indices: &[usize],
@@ -2746,6 +2925,11 @@ pub(crate) fn update_specific_survivors_after_battle(
     lost: u32,
     increment_missions: bool,
 ) {
+    let active_survivors = survivor_indices
+        .iter()
+        .filter(|&&idx| soldiers.get(idx).map(|s| !s.dead).unwrap_or(false))
+        .count();
+    let alone_survivor = active_survivors == 1 && lost > 0;
     for &idx in survivor_indices {
         let Some(s) = soldiers.get_mut(idx) else { continue };
         if s.dead {
@@ -2777,7 +2961,178 @@ pub(crate) fn update_specific_survivors_after_battle(
             s.wounded_days = rest;
             s.history.times_wounded = s.history.times_wounded.saturating_add(1);
         }
+        evaluate_earned_traits(s, alone_survivor);
     }
+}
+
+/// Pure window-free post-battle ribbon & citation progression across returning survivors (zero `Dice` draws).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn award_post_battle_ribbons(
+    soldiers: &mut [Soldier],
+    survivor_indices: &[usize],
+    data: &GameData,
+    underwater: bool,
+    outcome: &tactical::PostBattleOutcome,
+    roll_log: &[Roll],
+    incidents: &[tactical::Incident],
+    mission_name: &str,
+    date_label: &str,
+    known_citations: &mut Vec<CitationKind>,
+) -> (Vec<(String, RibbonAward)>, Vec<(String, CitationKind)>) {
+    for s in soldiers.iter_mut() {
+        if s.dead && s.history.kia_mission.is_empty() && !mission_name.trim().is_empty() {
+            s.history.kia_mission = mission_name.to_string();
+        }
+    }
+
+    let person_captures: Vec<&CapturedAlienSpec> = outcome
+        .live_captured
+        .iter()
+        .filter(|c| is_capturable_person_species(c.underwater, c.kind))
+        .collect();
+    let alone_survivor = survivor_indices
+        .iter()
+        .filter(|&&idx| soldiers.get(idx).map(|s| !s.dead).unwrap_or(false))
+        .count()
+        == 1
+        && outcome.lost > 0;
+
+    let mut all_ribbons = Vec::new();
+    let mut all_citations = Vec::new();
+
+    for (pos, &idx) in survivor_indices.iter().enumerate() {
+        let Some(s) = soldiers.get_mut(idx) else { continue };
+        if s.dead {
+            continue;
+        }
+        let delta_kills = s.kills.saturating_sub(s.history.accounted_kills);
+        let mut delta_by_kind = [0u32; 12];
+        for (k, slot) in delta_by_kind.iter_mut().enumerate() {
+            *slot = s.history.kills_by_kind[k].saturating_sub(s.history.accounted_kills_by_kind[k]);
+        }
+        s.history.accounted_kills = s.kills;
+        s.history.accounted_kills_by_kind = s.history.kills_by_kind;
+
+        let wdef = &data.weapons[s.weapon.min(data.weapons.len().saturating_sub(1))];
+        let shot_hits = roll_log
+            .iter()
+            .filter(|r| r.who == s.name && r.what == "shot" && r.passed == Some(true))
+            .count() as u32;
+        let low_odds_hits = roll_log
+            .iter()
+            .filter(|r| {
+                r.who == s.name
+                    && (r.what == "shot" || r.what == "stray hits unit")
+                    && r.odds.map(|o| o <= 25).unwrap_or(false)
+                    && r.passed == Some(true)
+            })
+            .count() as u32;
+        let melee_hits = roll_log
+            .iter()
+            .filter(|r| r.who == s.name && r.what == "melee" && r.passed == Some(true))
+            .count() as u32;
+        let throw_or_ground = roll_log
+            .iter()
+            .filter(|r| r.who == s.name && (r.what == "throw" || r.what == "ground shot") && r.passed != Some(false))
+            .count() as u32;
+        let reach_rolls = roll_log
+            .iter()
+            .filter(|r| r.who == s.name && r.what == "reach attack")
+            .count() as u32;
+
+        let stray_kills = incidents
+            .iter()
+            .filter(|inc| inc.kind == tactical::IncidentKind::StrayKill && inc.shooter_soldier == Some(idx))
+            .count() as u32;
+        let survived_ff = incidents
+            .iter()
+            .filter(|inc| inc.kind == tactical::IncidentKind::FriendlyFire && inc.victim_soldier == Some(idx))
+            .count() as u32;
+
+        let mut deeds = SoldierBattleDeeds {
+            weapon_name: wdef.name.to_string(),
+            ..Default::default()
+        };
+
+        if is_shotgun(wdef) {
+            deeds.shotgun_deeds = delta_kills.max(shot_hits);
+        } else if matches!(wdef.cat, Cat::Rifle | Cat::Heavy | Cat::Cannon | Cat::Pistol) {
+            deeds.rifle_deeds = delta_kills.max(shot_hits);
+        } else if matches!(wdef.cat, Cat::Melee) {
+            deeds.knife_deeds = melee_hits.max(delta_kills);
+        } else if matches!(wdef.cat, Cat::Launcher | Cat::Grenade) {
+            deeds.explosives_deeds = delta_kills.max(throw_or_ground);
+        }
+
+        deeds.knife_deeds = deeds.knife_deeds.max(melee_hits);
+        let grenades_spent = s.history.pre_battle_grenades.saturating_sub(s.grenades) as u32;
+        if throw_or_ground > 0 || (grenades_spent > 0 && outcome.kills > 0) {
+            deeds.explosives_deeds = deeds.explosives_deeds.max(throw_or_ground.max(grenades_spent.min(2)));
+        }
+        let medkits_spent = s.history.pre_battle_medkits.saturating_sub(s.medkits) as u32;
+        deeds.medic_deeds = medkits_spent;
+
+        let smoke_spent = s.history.pre_battle_smoke.saturating_sub(s.smoke_grenades) as u32;
+        if outcome.victory && (smoke_spent > 0 || (pos == 0 && outcome.kills > 0)) {
+            deeds.scout_deeds = 1 + smoke_spent.min(1);
+        }
+        if shot_hits >= 2 && s.stats.reactions >= 55 {
+            deeds.overwatch_deeds = 1;
+        }
+        deeds.reach_deeds = reach_rolls;
+
+        s.history.pre_battle_medkits = 0;
+        s.history.pre_battle_grenades = 0;
+        s.history.pre_battle_smoke = 0;
+
+        let hurt_now = s.wounds > 0 || s.hp < s.stats.health || s.wounded_days > 0;
+        deeds.survivor_deeds = u32::from(hurt_now) + u32::from(outcome.lost > 0);
+        deeds.survivor_note = if alone_survivor {
+            Some("Returned alone after squad casualties".to_string())
+        } else if hurt_now {
+            Some("Survived combat carrying field wounds".to_string())
+        } else if outcome.lost > 0 {
+            Some(format!("Held the field after {} squad loss(es)", outcome.lost))
+        } else {
+            None
+        };
+
+        let beast_kills: u32 = (0..12)
+            .filter(|&k| !is_capturable_person_species(underwater, k))
+            .map(|k| delta_by_kind[k])
+            .sum();
+        let cap_credit = if outcome.victory { person_captures.len() as u32 } else { 0 };
+        deeds.creatures_deeds = beast_kills + cap_credit;
+        deeds.creatures_note = if let Some(cap) = person_captures.first() {
+            Some(format!("Captured live {} specimen", cap.name.to_uppercase()))
+        } else if beast_kills > 0 {
+            Some(format!("Neutralised {} enemy beast/machine target(s)", beast_kills))
+        } else {
+            None
+        };
+
+        deeds.charmed_deeds = stray_kills + low_odds_hits + survived_ff;
+        deeds.charmed_note = if stray_kills > 0 {
+            Some("Felled an enemy with a stray round".to_string())
+        } else if low_odds_hits > 0 {
+            Some("Connected a low-odds shot (<=25%)".to_string())
+        } else if survived_ff > 0 {
+            Some("Walked away from friendly fire in the line of fire".to_string())
+        } else {
+            None
+        };
+
+        let (r_awards, c_awards) = award_soldier_ribbons(s, &deeds, mission_name, date_label, known_citations);
+        evaluate_earned_traits(s, alone_survivor);
+        for aw in r_awards {
+            all_ribbons.push((s.name.clone(), aw));
+        }
+        for ck in c_awards {
+            all_citations.push((s.name.clone(), ck));
+        }
+    }
+
+    (all_ribbons, all_citations)
 }
 
 pub(crate) fn story_flag_contains(flags: &[String], flag: &str) -> bool {
@@ -2793,14 +3148,20 @@ pub(crate) fn story_flag_insert(flags: &mut Vec<String>, flag: &str) -> bool {
     }
 }
 
-/// Updates returning survivors first (so `deployed_survivors` indices remain exact), then snapshots
-/// and removes `lost_alive` soldiers from `soldiers` into `lost_soldiers` in descending index order.
+/// Updates returning survivors first (so `deployed_survivors` indices remain exact), stamps
+/// `kia_mission` on newly KIA operatives, then snapshots and removes `lost_alive` soldiers
+/// from `soldiers` into `lost_soldiers` in descending index order.
 pub(crate) fn apply_post_battle_outcome_to_roster(
     soldiers: &mut Vec<Soldier>,
     lost_soldiers: &mut Vec<LostSoldier>,
     outcome: &tactical::PostBattleOutcome,
     mission_name: &str,
 ) -> Vec<(String, LostKind)> {
+    for s in soldiers.iter_mut() {
+        if s.dead && s.history.kia_mission.is_empty() && !mission_name.trim().is_empty() {
+            s.history.kia_mission = mission_name.to_string();
+        }
+    }
     update_specific_survivors_after_battle(
         soldiers,
         &outcome.deployed_survivors,
@@ -2826,13 +3187,7 @@ pub(crate) fn apply_post_battle_outcome_to_roster(
 }
 
 pub(crate) fn update_deployed_survivors_after_battle(soldiers: &mut [Soldier], victory: bool, lost: u32) {
-    let indices: Vec<usize> = soldiers
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.assigned && !s.dead && s.wounded_days == 0)
-        .take(DEPLOYED_SQUAD_CAP)
-        .map(|(i, _)| i)
-        .collect();
+    let indices = deployed_survivor_indices(soldiers);
     update_specific_survivors_after_battle(soldiers, &indices, victory, lost, true);
 }
 
@@ -3761,6 +4116,249 @@ mod campaign_tests {
         slag_only.power = 0;
         slag_only.slag = 3;
         assert!(is_derived_blueprint(Some(&slag_only)));
+    }
+
+    #[test]
+    fn package_3a_isolated_trait_dealing_land_excludes_sea_fears_hidden_until_seen_and_zero_dice_drift() {
+        let data = GameData::load();
+        let mut dice = Dice::from_seed(2027);
+        let mut next_id = 1usize;
+        let mut s = make_soldier_with_dice(&mut dice, &mut next_id, &data);
+        assert_eq!(dice.log().len(), 1, "make_soldier_with_dice must draw only the 1 recruit generator roll");
+        assert!(!s.history.strength_seen);
+        assert!(!s.history.fear_seen);
+        assert_eq!(s.display_strength(), "UNKNOWN");
+        assert_eq!(s.display_fear(), "UNKNOWN");
+        assert!(!s.history.fear.is_sea_only());
+
+        s.history.strength_seen = true;
+        s.history.fear_seen = true;
+        assert_eq!(s.display_strength(), s.history.strength.name());
+        assert_eq!(s.display_fear(), s.history.fear.name());
+        assert!(!s.history.strength.trigger_desc().is_empty());
+        assert!(!s.history.strength.effect_desc().is_empty());
+        assert!(!s.history.fear.trigger_desc().is_empty());
+        assert!(!s.history.fear.effect_desc().is_empty());
+
+        let mut seen_strengths = [false; 8];
+        let mut seen_land_fears = [false; 6];
+        for sid in 1..=500 {
+            let (st, fr) = deal_soldier_traits(2027, sid, false);
+            assert!(!fr.is_sea_only(), "land trait dealing must exclude Water and Sharks");
+            let si = Strength::ALL.iter().position(|&x| x == st).unwrap();
+            let fi = Fear::ALL.iter().position(|&x| x == fr).unwrap();
+            seen_strengths[si] = true;
+            seen_land_fears[fi] = true;
+            assert_eq!(deal_soldier_traits(2027, sid, false), (st, fr), "deterministic per (campaign_seed, soldier_id)");
+        }
+        assert!(seen_strengths.iter().all(|&b| b), "all 8 strengths must be dealable");
+        assert_eq!(seen_land_fears, [true, true, true, true, false, false]);
+
+        let mut seen_sea_fears = [false; 6];
+        for sid in 1..=500 {
+            let (_, fr) = deal_soldier_traits(2027, sid, true);
+            let fi = Fear::ALL.iter().position(|&x| x == fr).unwrap();
+            seen_sea_fears[fi] = true;
+        }
+        assert_eq!(seen_sea_fears, [true, true, true, true, true, true], "sea campaigns include Water and Sharks");
+    }
+
+    #[test]
+    fn package_3d_and_3e_earned_traits_and_six_stage_portrait_wear_derivation() {
+        let data = GameData::load();
+        let mut dice = Dice::from_seed(91);
+        let mut next_id = 1usize;
+        let mut soldiers: Vec<Soldier> = (0..2)
+            .map(|_| make_soldier_with_dice(&mut dice, &mut next_id, &data))
+            .collect();
+
+        // Check all 6 portrait stages (`0..=5`)
+        for &(m, expected_stage) in &[(0, 0), (1, 1), (2, 1), (3, 2), (5, 2), (6, 3), (9, 3), (10, 4), (14, 4), (15, 5), (32, 5)] {
+            soldiers[0].missions = m;
+            assert_eq!(PortraitWear::from_soldier(&soldiers[0]).stage, expected_stage);
+        }
+
+        soldiers[0].missions = 0;
+        soldiers[0].hp -= 6;
+        soldiers[0].wounds = 1;
+        soldiers[1].dead = true;
+        // Soldier 0 is the sole returning survivor while 1 comrade was lost -> LoneSurvivor!
+        update_specific_survivors_after_battle(&mut soldiers, &[0], true, 1, true);
+        assert!(soldiers[0].history.earned_traits.contains(&EarnedTrait::LoneSurvivor));
+        assert_eq!(soldiers[0].history.times_wounded, 1);
+
+        // Milestone checks without duplicates
+        soldiers[0].missions = 5;
+        soldiers[0].kills = 8;
+        soldiers[0].history.kills_by_kind[3] = 3; // 3 Maul kills -> ApexHunter
+        soldiers[0].history.ribbons[RibbonKind::Medic.index()] = 2; // FieldSurgeon
+        soldiers[0].history.ribbons[RibbonKind::Shotgun.index()] = 2; // BreachVeteran
+        let newly = evaluate_earned_traits(&mut soldiers[0], false);
+        assert!(newly.contains(&EarnedTrait::IronNerve));
+        assert!(newly.contains(&EarnedTrait::Deadeye));
+        assert!(newly.contains(&EarnedTrait::FieldSurgeon));
+        assert!(newly.contains(&EarnedTrait::BreachVeteran));
+        assert!(newly.contains(&EarnedTrait::ApexHunter));
+        assert!(evaluate_earned_traits(&mut soldiers[0], true).is_empty(), "never grant duplicate earned traits");
+
+        // ShellShocked at times_panicked >= 3 + PortraitWear event marks
+        soldiers[0].history.times_panicked = 3;
+        soldiers[0].history.times_wounded = 7;
+        soldiers[0].history.deployments = 2;
+        soldiers[0].missions = 16;
+        let newly2 = evaluate_earned_traits(&mut soldiers[0], false);
+        assert_eq!(newly2, vec![EarnedTrait::ShellShocked]);
+        let wear = PortraitWear::from_soldier(&soldiers[0]);
+        assert_eq!(wear.stage, 5);
+        assert_eq!(wear.scars, 4, "scars clamp at 4");
+        assert!(wear.shell_shocked);
+        assert!(wear.veteran_mark);
+        assert!(!wear.memorial_desaturated);
+
+        // KIA and LostSoldier both derive memorial_desaturated = true
+        assert!(PortraitWear::from_soldier(&soldiers[1]).memorial_desaturated);
+        let mia = LostSoldier::from_soldier(&soldiers[0], LostKind::Taken, "CITY RAID");
+        let mia_wear = PortraitWear::from_lost_soldier(&mia);
+        assert!(mia_wear.memorial_desaturated);
+        assert_eq!(mia_wear.stage, 5);
+        assert_eq!(mia_wear.scars, 4);
+    }
+
+    #[test]
+    fn package_3f_eleven_ribbons_five_levels_deed_history_and_four_citations_with_zero_dice() {
+        let data = GameData::load();
+        let mut dice = Dice::from_seed(404);
+        let mut next_id = 1usize;
+        let mut s = make_soldier_with_dice(&mut dice, &mut next_id, &data);
+        let mut known_citations = Vec::new();
+
+        // Advance all 11 ribbons to Level 2 (`5` pts across 2 missions: `+3` then `+2`) and verify all 4 Citations unlock!
+        let full_deeds = SoldierBattleDeeds {
+            rifle_deeds: 2,
+            shotgun_deeds: 2,
+            knife_deeds: 2,
+            explosives_deeds: 2,
+            medic_deeds: 2,
+            scout_deeds: 2,
+            overwatch_deeds: 2,
+            reach_deeds: 2,
+            survivor_deeds: 2,
+            creatures_deeds: 2,
+            charmed_deeds: 2,
+            weapon_name: "SERVICE RIFLE".to_string(),
+            creatures_note: Some("Captured live TENDER specimen".to_string()),
+            charmed_note: Some("Stray round felled LASH".to_string()),
+            survivor_note: Some("Survived combat carrying field wounds".to_string()),
+        };
+
+        let (aw1, cit1) = award_soldier_ribbons(&mut s, &full_deeds, "CRASH SITE // SPORE", "JANUARY 03 2027", &mut known_citations);
+        assert_eq!(aw1.len(), 11, "all 11 ribbons reach L1 at 3 pts");
+        assert!(cit1.is_empty(), "citations require L2+");
+        assert!(RibbonKind::ALL.iter().all(|&rk| s.ribbon_level(rk) == 1));
+
+        let (aw2, cit2) = award_soldier_ribbons(&mut s, &full_deeds, "CITY RAID // THORN", "JANUARY 09 2027", &mut known_citations);
+        assert_eq!(aw2.len(), 11, "all 11 ribbons reach L2 at 6 pts");
+        assert_eq!(cit2.len(), 4, "all 4 starting citations unlock at L2 pairs");
+        for ck in CitationKind::ALL {
+            assert!(s.history.citations.contains(&ck));
+            assert!(known_citations.contains(&ck));
+        }
+
+        // Advance RIFLE all the way to Level 5 (cap at 5, recording every level 1..=5 in ribbon_history)
+        let rifle_heavy = SoldierBattleDeeds {
+            rifle_deeds: 3, // +4 pts per battle
+            weapon_name: "SERVICE RIFLE".to_string(),
+            ..Default::default()
+        };
+        for m in 3..=7 {
+            award_soldier_ribbons(
+                &mut s,
+                &rifle_heavy,
+                &format!("OP #{}", m),
+                "FEBRUARY 2027",
+                &mut known_citations,
+            );
+        }
+        assert_eq!(s.ribbon_level(RibbonKind::Rifle), 5);
+        let rifle_levels: Vec<u8> = s
+            .history
+            .ribbon_history
+            .iter()
+            .filter(|a| a.ribbon == RibbonKind::Rifle)
+            .map(|a| a.level)
+            .collect();
+        assert_eq!(rifle_levels, vec![1, 2, 3, 4, 5]);
+
+        // Also test `award_post_battle_ribbons` reading real `PostBattleOutcome`, `Roll` log, `Incident`s, and KIA mission stamping:
+        let mut s_live = make_soldier_with_dice(&mut dice, &mut next_id, &data);
+        let mut s_kia = make_soldier_with_dice(&mut dice, &mut next_id, &data);
+        s_kia.dead = true;
+        s_live.weapon = data.weapons.iter().position(|w| w.name == "SHOTGUN").expect("SHOTGUN");
+        s_live.kills = 2;
+        // Killing a Tender (`kind 0`, person) does NOT count as beast kill, while live Tender capture DOES count toward CREATURES!
+        s_live.history.kills_by_kind[0] = 2;
+        s_live.history.pre_battle_medkits = 2;
+        s_live.medkits = 1;
+        s_live.history.pre_battle_grenades = 2;
+        s_live.grenades = 1;
+        let shooter_name = s_live.name.clone();
+        let mut squad = vec![s_live, s_kia];
+
+        let outcome = tactical::PostBattleOutcome {
+            victory: true,
+            withdrawn: false,
+            kills: 2,
+            kia: 1,
+            lost: 1,
+            live_captured: vec![CapturedAlienSpec {
+                kind: 0,
+                name: "Tender".to_string(),
+                underwater: false,
+                studied: false,
+            }],
+            deployed_survivors: vec![0],
+            lost_alive: Vec::new(),
+            loot: tactical::BattleLoot::default(),
+        };
+        let rolls = vec![Roll {
+            who: shooter_name.clone(),
+            what: "shot",
+            odds: Some(18),
+            roll: 11,
+            passed: Some(true),
+        }];
+        let incidents = vec![tactical::Incident {
+            kind: tactical::IncidentKind::StrayKill,
+            turn: 2,
+            shooter: 0,
+            victim: 9,
+            shooter_name,
+            victim_name: "Lash".to_string(),
+            shooter_soldier: Some(0),
+            victim_soldier: None,
+            harm: tactical::Harm::Killed,
+        }];
+        let mut book = Vec::new();
+        let (awarded, _) = award_post_battle_ribbons(
+            &mut squad,
+            &[0],
+            &data,
+            false,
+            &outcome,
+            &rolls,
+            &incidents,
+            "LANDING SITE // BURR",
+            "JANUARY 14 2027",
+            &mut book,
+        );
+        assert!(!awarded.is_empty());
+        assert_eq!(squad[0].ribbon_level(RibbonKind::Shotgun), 1);
+        assert_eq!(squad[0].ribbon_level(RibbonKind::Medic), 1);
+        assert_eq!(squad[0].ribbon_level(RibbonKind::Explosives), 1);
+        assert_eq!(squad[0].ribbon_level(RibbonKind::Survivor), 1);
+        assert_eq!(squad[0].ribbon_level(RibbonKind::Creatures), 1, "live Tender capture awards CREATURES L1");
+        assert_eq!(squad[0].ribbon_level(RibbonKind::Charmed), 1, "stray kill + 18% hit awards CHARMED L1");
+        assert_eq!(squad[1].history.kia_mission, "LANDING SITE // BURR");
     }
 
 }

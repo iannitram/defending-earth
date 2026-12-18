@@ -9,8 +9,9 @@ use crate::data::{Cat, GameData, Month, Soldier, tu_cost};
 use crate::debrief_ui::parse_seed_input;
 use crate::dice::{Dice, Roll};
 use crate::tactical::{
-    Battle, CoverKind, GroundShotEvent, HitVia, IncidentKind, MoveEvent, Phase, ReachAction,
-    ReachEvent, RoundOutcome, ShotEvent, ShotMode, Side, Struck, TH, TW, ThrowEvent, alien_def,
+    Battle, CoverKind, GroundShotEvent, HitVia, IncidentKind, MoveEvent, Phase, RADAR_SCAN_RADIUS,
+    RADAR_SCAN_TU, ReachAction, ReachEvent, RoundOutcome, ShotEvent, ShotMode, Side, Struck, TH,
+    TW, ThrowEvent, TurnEvent, alien_def,
 };
 use crate::{MissionSpec, make_soldier_with_dice, roll_alien_with_dice};
 
@@ -81,9 +82,17 @@ pub struct SingleBattleSummary {
     pub hearth_unconscious: u32,
     pub hearth_wounded: u32,
     pub aliens_deployed: u32,
+    pub cinders_spawned: u32,
     pub aliens_killed: u32,
     pub aliens_stunned_captured: u32,
+    pub wild_remaining: u32,
     pub aliens_remaining: u32,
+    pub wild_turns: u32,
+    pub bloat_bursts: u32,
+    pub choke_stuns: u32,
+    pub maul_spikes_broken: u32,
+    pub corpses_eaten: u32,
+    pub radar_reveals: u32,
     pub panics: u32,
     pub spine_or_nacre_recovered: i32,
     pub glow_or_brine_recovered: i32,
@@ -119,8 +128,16 @@ pub struct BenchReport {
     pub hearth_lost_alive: u32,
     pub hearth_unconscious: u32,
     pub hearth_wounded: u32,
+    pub cinders_spawned: u32,
     pub aliens_killed: u32,
     pub aliens_stunned_captured: u32,
+    pub wild_remaining: u32,
+    pub wild_turns: u32,
+    pub bloat_bursts: u32,
+    pub choke_stuns: u32,
+    pub maul_spikes_broken: u32,
+    pub corpses_eaten: u32,
+    pub radar_reveals: u32,
     pub panics: u32,
     pub spine_or_nacre_recovered: i32,
     pub glow_or_brine_recovered: i32,
@@ -269,6 +286,12 @@ struct RoundEventCounter {
     stray_rounds: u32,
     stray_unit_hits: u32,
     stray_unit_hit_events: u32,
+    bloat_bursts: u32,
+    choke_stuns: u32,
+    maul_spikes_broken: u32,
+    corpses_eaten: u32,
+    radar_reveals: u32,
+    wild_turns: u32,
 }
 
 impl RoundEventCounter {
@@ -294,6 +317,12 @@ impl RoundEventCounter {
                 ShotEvent::UnitHit { via: HitVia::Stray, .. } => {
                     self.stray_unit_hit_events += 1;
                 }
+                ShotEvent::BloatBurst { .. } => {
+                    self.bloat_bursts += 1;
+                }
+                ShotEvent::SpikeBroken { .. } => {
+                    self.maul_spikes_broken += 1;
+                }
                 _ => {}
             }
         }
@@ -303,6 +332,24 @@ impl RoundEventCounter {
         for e in events {
             if let MoveEvent::ReactionShot { events: sev, .. } = e {
                 self.observe_shots(sev);
+            }
+        }
+    }
+
+    fn observe_turn_events(&mut self, events: &[TurnEvent]) {
+        for e in events {
+            if matches!(e, TurnEvent::Choked { .. }) {
+                self.choke_stuns += 1;
+            }
+        }
+    }
+
+    fn observe_explosions(&mut self, events: &[crate::tactical::ExplosionEvent]) {
+        for e in events {
+            match *e {
+                crate::tactical::ExplosionEvent::BloatBurst { .. } => self.bloat_bursts += 1,
+                crate::tactical::ExplosionEvent::SpikeBroken { .. } => self.maul_spikes_broken += 1,
+                _ => {}
             }
         }
     }
@@ -539,7 +586,16 @@ fn visible_enemies_for(b: &Battle, unit_idx: usize) -> Vec<(usize, f32)> {
     let (ux, uy) = (u.x.round() as i32, u.y.round() as i32);
     let mut list = Vec::new();
     for (j, other) in b.units.iter().enumerate() {
-        if !other.alive || other.side == u.side {
+        if !other.alive || other.status.buried {
+            continue;
+        }
+        let is_enemy = match u.side {
+            Side::Player => other.is_player_hostile(),
+            Side::Alien => matches!(other.side, Side::Player | Side::Wild),
+            Side::Wild => other.side != Side::Wild,
+            Side::Civilian => false,
+        };
+        if !is_enemy {
             continue;
         }
         let (ox, oy) = (other.x.round() as i32, other.y.round() as i32);
@@ -568,6 +624,7 @@ fn step_hearth_turn_headless(b: &mut Battle, data: &GameData, counter: &mut Roun
         let mut tried_reach = false;
         let mut tried_throw = false;
         let mut tried_sidestep = false;
+        let mut tried_scan = false;
 
         for _action_step in 0..8 {
             if b.phase != Phase::Player || !b.units[i].alive || b.units[i].side != Side::Player {
@@ -595,6 +652,27 @@ fn step_hearth_turn_headless(b: &mut Battle, data: &GameData, counter: &mut Roun
             if !wd.infinite && b.units[i].ammo <= 0 {
                 if b.resolve_reload(data, i) {
                     continue;
+                }
+            }
+
+            // 2b. Use HANDHELD RADAR / SONAR when a buried contact lurks within scan radius.
+            if !tried_scan && b.units[i].has_scanner && b.units[i].tu >= (RADAR_SCAN_TU + 16) as f32 {
+                let (ux, uy) = (b.units[i].x.round() as i32, b.units[i].y.round() as i32);
+                let r2 = RADAR_SCAN_RADIUS * RADAR_SCAN_RADIUS;
+                let buried_nearby = b.units.iter().any(|u| {
+                    u.alive
+                        && u.status.buried
+                        && u.is_player_hostile()
+                        && ((u.x.round() as i32 - ux).pow(2) + (u.y.round() as i32 - uy).pow(2) <= r2)
+                });
+                if buried_nearby {
+                    tried_scan = true;
+                    if let Ok(revealed) = b.resolve_radar_scan(i) {
+                        if !b.can_overwatch(data, i) {
+                            b.units[i].overwatch = false;
+                        }
+                        counter.radar_reveals += revealed.len() as u32;
+                    }
                 }
             }
 
@@ -639,6 +717,11 @@ fn step_hearth_turn_headless(b: &mut Battle, data: &GameData, counter: &mut Roun
                             .unwrap_or(false);
                         let gmode = if aimed_ok { ShotMode::Aimed } else { ShotMode::Snap };
                         let gev = b.resolve_ground_shot(data, i, tx, ty, gmode);
+                        for ge in &gev {
+                            if let GroundShotEvent::Fired { explosion, .. } = ge {
+                                counter.observe_explosions(explosion);
+                            }
+                        }
                         if gev.iter().any(|e| matches!(e, GroundShotEvent::Fired { .. })) {
                             b.check_end();
                             continue;
@@ -652,7 +735,8 @@ fn step_hearth_turn_headless(b: &mut Battle, data: &GameData, counter: &mut Roun
                     .iter()
                     .filter(|u| {
                         u.alive
-                            && u.side == Side::Alien
+                            && u.is_player_hostile()
+                            && !u.status.buried
                             && ((u.x - tx as f32).powi(2) + (u.y - ty as f32).powi(2)) <= 9.0
                     })
                     .count()
@@ -667,6 +751,11 @@ fn step_hearth_turn_headless(b: &mut Battle, data: &GameData, counter: &mut Roun
                 {
                     tried_throw = true;
                     let tev = b.resolve_throw(data, i, tx, ty, false);
+                    for te in &tev {
+                        if let ThrowEvent::Thrown { explosion, .. } = te {
+                            counter.observe_explosions(explosion);
+                        }
+                    }
                     if tev.iter().any(|e| matches!(e, ThrowEvent::Thrown { .. })) {
                         b.check_end();
                         continue;
@@ -810,18 +899,30 @@ fn step_hearth_turn_headless(b: &mut Battle, data: &GameData, counter: &mut Roun
                 }
                 break;
             } else {
-                // 4. No enemy in sight: advance toward the nearest living alien, reserving snap TU
+                // 4. No enemy in sight: advance toward the nearest unburied hostile (or patrol toward
+                // the enemy craft search zone when only buried contacts remain), reserving snap TU
                 // when practical so soldiers finish their advance ready on OVERWATCH.
                 let nearest_alien = b
                     .units
                     .iter()
-                    .filter(|u| u.alive && u.side == Side::Alien)
+                    .filter(|u| u.alive && u.side == Side::Alien && !u.status.buried)
                     .min_by(|a, c| {
                         let da = (a.x - b.units[i].x).powi(2) + (a.y - b.units[i].y).powi(2);
                         let dc = (c.x - b.units[i].x).powi(2) + (c.y - b.units[i].y).powi(2);
                         da.partial_cmp(&dc).unwrap_or(std::cmp::Ordering::Equal)
                     })
-                    .map(|u| (u.x.round() as i32, u.y.round() as i32));
+                    .map(|u| (u.x.round() as i32, u.y.round() as i32))
+                    .or_else(|| {
+                        b.units
+                            .iter()
+                            .filter(|u| u.alive && u.is_player_hostile())
+                            .min_by(|a, c| {
+                                let da = (a.x - b.units[i].x).powi(2) + (a.y - b.units[i].y).powi(2);
+                                let dc = (c.x - b.units[i].x).powi(2) + (c.y - b.units[i].y).powi(2);
+                                da.partial_cmp(&dc).unwrap_or(std::cmp::Ordering::Equal)
+                            })
+                            .map(|u| (u.x.round() as i32, u.y.round() as i32))
+                    });
 
                 let Some(goal) = nearest_alien else {
                     break;
@@ -876,6 +977,29 @@ pub fn step_alien_ai_headless(b: &mut Battle, data: &GameData) {
     step_alien_ai_with_counter(b, data, &mut dummy);
 }
 
+fn step_wild_ai_with_counter(b: &mut Battle, data: &GameData, counter: &mut RoundEventCounter) {
+    if b.phase != Phase::Alien {
+        return;
+    }
+    counter.wild_turns += 1;
+    let mut wi = 0usize;
+    while wi < b.units.len() {
+        if b.phase != Phase::Alien {
+            break;
+        }
+        if b.units[wi].alive && b.units[wi].side == Side::Wild && b.units[wi].tu > 0.0 {
+            let out = b.resolve_wild_unit_step(data, wi);
+            counter.observe_moves(&out.moves);
+            counter.observe_shots(&out.shots);
+            counter.corpses_eaten += out.corpses_eaten.len() as u32;
+            counter.observe_explosions(&out.explosions);
+            b.compute_visibility();
+            b.check_end();
+        }
+        wi += 1;
+    }
+}
+
 fn step_alien_ai_with_counter(b: &mut Battle, data: &GameData, counter: &mut RoundEventCounter) {
     if b.phase != Phase::Alien {
         return;
@@ -888,10 +1012,15 @@ fn step_alien_ai_with_counter(b: &mut Battle, data: &GameData, counter: &mut Rou
         if !b.units[i].alive || b.units[i].side != Side::Alien || b.units[i].tu <= 0.0 {
             continue;
         }
-        if b.apply_creature_ai_hook(data, i) {
+        let creature_out = b.resolve_creature_ai_step(data, i);
+        if creature_out.handled {
+            counter.observe_moves(&creature_out.moves);
+            counter.observe_shots(&creature_out.shots);
+            counter.corpses_eaten += creature_out.corpses_eaten.len() as u32;
+            counter.observe_explosions(&creature_out.explosions);
             b.compute_visibility();
             b.check_end();
-            if i < b.units.len() && b.units[i].alive && b.can_overwatch(data, i) {
+            if i < b.units.len() && b.units[i].alive && b.units[i].side == Side::Alien && b.can_overwatch(data, i) {
                 b.units[i].overwatch = true;
             }
             continue;
@@ -899,7 +1028,7 @@ fn step_alien_ai_with_counter(b: &mut Battle, data: &GameData, counter: &mut Rou
 
         let mut best: Option<(usize, f32)> = None;
         for j in 0..b.units.len() {
-            if b.units[j].side != Side::Player || !b.units[j].alive {
+            if !matches!(b.units[j].side, Side::Player | Side::Wild) || !b.units[j].alive || b.units[j].status.buried {
                 continue;
             }
             let d = ((b.units[j].x - b.units[i].x).powi(2) + (b.units[j].y - b.units[i].y).powi(2)).sqrt();
@@ -1015,6 +1144,9 @@ fn step_alien_ai_with_counter(b: &mut Battle, data: &GameData, counter: &mut Rou
                     let steps: Vec<(i32, i32)> = path.into_iter().take(4).collect();
                     let mev = b.resolve_move(data, i, &steps);
                     counter.observe_moves(&mev);
+                    if !b.underwater && i < b.units.len() && b.units[i].alive && b.units[i].alien_kind == 1 {
+                        b.kite_mark_visible_target(i);
+                    }
                     b.check_end();
                 }
             }
@@ -1049,8 +1181,8 @@ pub fn run_single_battle_headless(
     let mut b = Battle::new_headless(data, campaign_seed, battle_number, &soldiers, spec, fx_seed);
     debug_assert_eq!(b.tiles.len(), (TW * TH) as usize);
 
-    let hearth_deployed = b.units.iter().filter(|u| !u.is_alien_roster()).count() as u32;
-    let aliens_deployed = b.units.iter().filter(|u| u.is_alien_roster()).count() as u32;
+    let hearth_deployed = b.units.iter().filter(|u| u.is_hearth_soldier()).count() as u32;
+    let aliens_deployed = b.units.iter().filter(|u| u.is_alien_species()).count() as u32;
     let mut counter = RoundEventCounter::default();
 
     b.check_end();
@@ -1062,8 +1194,9 @@ pub fn run_single_battle_headless(
             break;
         }
 
-        // Alien turn start (bleed, fire burn, morale recovery, fear/bond hooks, panic)
-        let _ = b.resolve_turn_start(Side::Alien);
+        // Alien turn start (bleed, fire burn, choke stun, morale recovery, fear/bond hooks, panic)
+        let aev = b.resolve_turn_start(Side::Alien);
+        counter.observe_turn_events(&aev);
         b.check_end();
         if matches!(b.phase, Phase::Victory | Phase::Defeat) {
             break;
@@ -1076,12 +1209,30 @@ pub fn run_single_battle_headless(
             break;
         }
 
+        // Wild sub-turn (broken-spike Mauls and Cinders hunt nearest non-Wild living unit)
+        if b.has_wild_turn_units() {
+            let wev = b.resolve_turn_start(Side::Wild);
+            counter.observe_turn_events(&wev);
+            b.check_end();
+            if matches!(b.phase, Phase::Victory | Phase::Defeat) {
+                break;
+            }
+            if b.alive_wild() > 0 {
+                step_wild_ai_with_counter(&mut b, data, &mut counter);
+                b.check_end();
+                if matches!(b.phase, Phase::Victory | Phase::Defeat) {
+                    break;
+                }
+            }
+        }
+
         if b.turn >= max_turns {
             break;
         }
 
         // Advance to next Player turn
-        let _ = b.resolve_turn_start(Side::Player);
+        let pev = b.resolve_turn_start(Side::Player);
+        counter.observe_turn_events(&pev);
         b.check_end();
     }
 
@@ -1106,29 +1257,41 @@ pub fn run_single_battle_headless(
     let hearth_unconscious = b
         .units
         .iter()
-        .filter(|u| !u.is_alien_roster() && !u.alive && u.is_stun_knockout())
+        .filter(|u| u.is_hearth_soldier() && !u.alive && u.is_stun_knockout())
         .count() as u32;
     let hearth_wounded = b
         .units
         .iter()
         .filter(|u| {
-            !u.is_alien_roster()
+            u.is_hearth_soldier()
                 && (u.alive || u.is_stun_knockout())
                 && (u.hp < u.max_hp || u.wounds > 0)
         })
         .count() as u32;
 
+    let total_species = b.units.iter().filter(|u| u.is_alien_species()).count() as u32;
+    let cinders_spawned = total_species.saturating_sub(aliens_deployed);
     let aliens_stunned_captured = if victory {
         live_captured.len() as u32
     } else {
         b.units
             .iter()
-            .filter(|u| u.is_alien_roster() && !u.alive && u.is_stun_knockout())
+            .filter(|u| u.is_alien_species() && !b.is_non_capturable_species(u) && !u.alive && u.is_stun_knockout())
             .count() as u32
     };
-    let aliens_remaining = aliens_deployed
+    let wild_remaining = b
+        .units
+        .iter()
+        .filter(|u| {
+            u.is_alien_species()
+                && u.alive
+                && (u.side == Side::Wild || (victory && u.mind_controlled && b.is_non_capturable_species(u)))
+        })
+        .count() as u32;
+    let aliens_remaining = (aliens_deployed + cinders_spawned)
         .saturating_sub(kills)
-        .saturating_sub(aliens_stunned_captured);
+        .saturating_sub(aliens_stunned_captured)
+        .saturating_sub(wild_remaining);
 
     let friendly_fire_incidents = b
         .incidents
@@ -1164,9 +1327,17 @@ pub fn run_single_battle_headless(
         hearth_unconscious,
         hearth_wounded,
         aliens_deployed,
+        cinders_spawned,
         aliens_killed: kills,
         aliens_stunned_captured,
+        wild_remaining,
         aliens_remaining,
+        wild_turns: counter.wild_turns,
+        bloat_bursts: counter.bloat_bursts,
+        choke_stuns: counter.choke_stuns,
+        maul_spikes_broken: counter.maul_spikes_broken,
+        corpses_eaten: counter.corpses_eaten,
+        radar_reveals: counter.radar_reveals,
         panics,
         spine_or_nacre_recovered: loot.spine_or_nacre,
         glow_or_brine_recovered: loot.glow_or_brine,
@@ -1206,8 +1377,16 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
     let mut hearth_lost_alive = 0u32;
     let mut hearth_unconscious = 0u32;
     let mut hearth_wounded = 0u32;
+    let mut cinders_spawned = 0u32;
     let mut aliens_killed = 0u32;
     let mut aliens_stunned_captured = 0u32;
+    let mut wild_remaining = 0u32;
+    let mut wild_turns = 0u32;
+    let mut bloat_bursts = 0u32;
+    let mut choke_stuns = 0u32;
+    let mut maul_spikes_broken = 0u32;
+    let mut corpses_eaten = 0u32;
+    let mut radar_reveals = 0u32;
     let mut panics = 0u32;
     let mut spine_or_nacre_recovered = 0i32;
     let mut glow_or_brine_recovered = 0i32;
@@ -1258,8 +1437,16 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
         hearth_lost_alive += summary.hearth_lost_alive;
         hearth_unconscious += summary.hearth_unconscious;
         hearth_wounded += summary.hearth_wounded;
+        cinders_spawned += summary.cinders_spawned;
         aliens_killed += summary.aliens_killed;
         aliens_stunned_captured += summary.aliens_stunned_captured;
+        wild_remaining += summary.wild_remaining;
+        wild_turns += summary.wild_turns;
+        bloat_bursts += summary.bloat_bursts;
+        choke_stuns += summary.choke_stuns;
+        maul_spikes_broken += summary.maul_spikes_broken;
+        corpses_eaten += summary.corpses_eaten;
+        radar_reveals += summary.radar_reveals;
         panics += summary.panics;
         spine_or_nacre_recovered += summary.spine_or_nacre_recovered;
         glow_or_brine_recovered += summary.glow_or_brine_recovered;
@@ -1306,8 +1493,16 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
         hearth_lost_alive,
         hearth_unconscious,
         hearth_wounded,
+        cinders_spawned,
         aliens_killed,
         aliens_stunned_captured,
+        wild_remaining,
+        wild_turns,
+        bloat_bursts,
+        choke_stuns,
+        maul_spikes_broken,
+        corpses_eaten,
+        radar_reveals,
         panics,
         spine_or_nacre_recovered,
         glow_or_brine_recovered,
@@ -1347,7 +1542,8 @@ Stray rounds:             {} ({} stray unit hits, {} stray kills)
 Friendly-fire incidents:  {}
 Overwatch reaction shots: {}
 Hearth casualties:        {} KIA, {} lost alive, {} unconscious, {} wounded survivors
-Enemy casualties:         {} killed, {} stunned or captured
+Enemy casualties:         {} killed, {} stunned or captured (+{} Cinders calved, {} wild left)
+Creature activity:        {} wild turns, {} Bloat bursts ({} choke stuns), {} spikes broken, {} corpses eaten, {} radar reveals
 Panics:                   {}
 Salvage recovered:        {} structure, {} power, {} Slag, {} Gorger meat ({} Glow pools)
 Total logged dice rolls:  {}
@@ -1380,6 +1576,14 @@ Total logged dice rolls:  {}
         r.hearth_wounded,
         r.aliens_killed,
         r.aliens_stunned_captured,
+        r.cinders_spawned,
+        r.wild_remaining,
+        r.wild_turns,
+        r.bloat_bursts,
+        r.choke_stuns,
+        r.maul_spikes_broken,
+        r.corpses_eaten,
+        r.radar_reveals,
         r.panics,
         r.spine_or_nacre_recovered,
         r.glow_or_brine_recovered,
@@ -1396,82 +1600,100 @@ pub fn bench_report_to_json(r: &BenchReport) -> String {
         .battles
         .iter()
         .map(|b| {
-            serde_json::json!({
-                "battle_number": b.battle_number,
-                "tier": b.tier,
-                "underwater": b.underwater,
-                "outcome": b.outcome.as_str(),
-                "turns": b.turns,
-                "shots_fired": b.shots_fired,
-                "aimed_hits": b.aimed_hits,
-                "cover_hits_friend": b.cover_hits_friend,
-                "cover_hits_scenery": b.cover_hits_scenery,
-                "stray_rounds": b.stray_rounds,
-                "stray_unit_hits": b.stray_unit_hits,
-                "friendly_fire_incidents": b.friendly_fire_incidents,
-                "stray_kill_incidents": b.stray_kill_incidents,
-                "overwatch_reaction_shots": b.overwatch_reaction_shots,
-                "hearth_deployed": b.hearth_deployed,
-                "hearth_kia": b.hearth_kia,
-                "hearth_lost_alive": b.hearth_lost_alive,
-                "hearth_unconscious": b.hearth_unconscious,
-                "hearth_wounded": b.hearth_wounded,
-                "aliens_deployed": b.aliens_deployed,
-                "aliens_killed": b.aliens_killed,
-                "aliens_stunned_captured": b.aliens_stunned_captured,
-                "aliens_remaining": b.aliens_remaining,
-                "panics": b.panics,
-                "spine_or_nacre_recovered": b.spine_or_nacre_recovered,
-                "glow_or_brine_recovered": b.glow_or_brine_recovered,
-                "slag_recovered": b.slag_recovered,
-                "gorger_meat_recovered": b.gorger_meat_recovered,
-                "glow_pools_collected": b.glow_pools_collected,
-                "logged_rolls": b.logged_rolls,
-            })
+            let mut m = serde_json::Map::new();
+            m.insert("battle_number".into(), b.battle_number.into());
+            m.insert("tier".into(), b.tier.into());
+            m.insert("underwater".into(), b.underwater.into());
+            m.insert("outcome".into(), b.outcome.as_str().into());
+            m.insert("turns".into(), b.turns.into());
+            m.insert("shots_fired".into(), b.shots_fired.into());
+            m.insert("aimed_hits".into(), b.aimed_hits.into());
+            m.insert("cover_hits_friend".into(), b.cover_hits_friend.into());
+            m.insert("cover_hits_scenery".into(), b.cover_hits_scenery.into());
+            m.insert("stray_rounds".into(), b.stray_rounds.into());
+            m.insert("stray_unit_hits".into(), b.stray_unit_hits.into());
+            m.insert("friendly_fire_incidents".into(), b.friendly_fire_incidents.into());
+            m.insert("stray_kill_incidents".into(), b.stray_kill_incidents.into());
+            m.insert("overwatch_reaction_shots".into(), b.overwatch_reaction_shots.into());
+            m.insert("hearth_deployed".into(), b.hearth_deployed.into());
+            m.insert("hearth_kia".into(), b.hearth_kia.into());
+            m.insert("hearth_lost_alive".into(), b.hearth_lost_alive.into());
+            m.insert("hearth_unconscious".into(), b.hearth_unconscious.into());
+            m.insert("hearth_wounded".into(), b.hearth_wounded.into());
+            m.insert("aliens_deployed".into(), b.aliens_deployed.into());
+            m.insert("cinders_spawned".into(), b.cinders_spawned.into());
+            m.insert("aliens_killed".into(), b.aliens_killed.into());
+            m.insert("aliens_stunned_captured".into(), b.aliens_stunned_captured.into());
+            m.insert("wild_remaining".into(), b.wild_remaining.into());
+            m.insert("aliens_remaining".into(), b.aliens_remaining.into());
+            m.insert("wild_turns".into(), b.wild_turns.into());
+            m.insert("bloat_bursts".into(), b.bloat_bursts.into());
+            m.insert("choke_stuns".into(), b.choke_stuns.into());
+            m.insert("maul_spikes_broken".into(), b.maul_spikes_broken.into());
+            m.insert("corpses_eaten".into(), b.corpses_eaten.into());
+            m.insert("radar_reveals".into(), b.radar_reveals.into());
+            m.insert("panics".into(), b.panics.into());
+            m.insert("spine_or_nacre_recovered".into(), b.spine_or_nacre_recovered.into());
+            m.insert("glow_or_brine_recovered".into(), b.glow_or_brine_recovered.into());
+            m.insert("slag_recovered".into(), b.slag_recovered.into());
+            m.insert("gorger_meat_recovered".into(), b.gorger_meat_recovered.into());
+            m.insert("glow_pools_collected".into(), b.glow_pools_collected.into());
+            m.insert("logged_rolls".into(), b.logged_rolls.into());
+            serde_json::Value::Object(m)
         })
         .collect();
 
-    let doc = serde_json::json!({
-        "seed": r.seed,
-        "seed_hex": format!("0x{:X}", r.seed),
-        "underwater": r.underwater,
-        "tier": r.tier,
-        "max_turns": r.max_turns,
-        "battles_run": r.battles_run,
-        "hearth_wins": r.hearth_wins,
-        "hearth_losses": r.hearth_losses,
-        "timeouts": r.timeouts,
-        "total_turns": r.total_turns,
-        "mean_turns": (r.mean_turns * 1000.0).round() / 1000.0,
-        "shots_fired": r.shots_fired,
-        "aimed_hits": r.aimed_hits,
-        "hit_rate_pct": (r.hit_rate_pct * 100.0).round() / 100.0,
-        "cover_hits": {
-            "total": r.cover_hits_friend + r.cover_hits_scenery,
-            "friend": r.cover_hits_friend,
-            "scenery": r.cover_hits_scenery,
-        },
-        "stray_rounds": r.stray_rounds,
-        "stray_unit_hits": r.stray_unit_hits,
-        "friendly_fire_incidents": r.friendly_fire_incidents,
-        "stray_kill_incidents": r.stray_kill_incidents,
-        "overwatch_reaction_shots": r.overwatch_reaction_shots,
-        "hearth_kia": r.hearth_kia,
-        "hearth_lost_alive": r.hearth_lost_alive,
-        "hearth_unconscious": r.hearth_unconscious,
-        "hearth_wounded": r.hearth_wounded,
-        "aliens_killed": r.aliens_killed,
-        "aliens_stunned_captured": r.aliens_stunned_captured,
-        "panics": r.panics,
-        "spine_or_nacre_recovered": r.spine_or_nacre_recovered,
-        "glow_or_brine_recovered": r.glow_or_brine_recovered,
-        "slag_recovered": r.slag_recovered,
-        "gorger_meat_recovered": r.gorger_meat_recovered,
-        "glow_pools_collected": r.glow_pools_collected,
-        "total_logged_rolls": r.total_logged_rolls,
-        "battles": battle_rows,
+    let mut doc = serde_json::Map::new();
+    doc.insert("seed".into(), r.seed.into());
+    doc.insert("seed_hex".into(), format!("0x{:X}", r.seed).into());
+    doc.insert("underwater".into(), r.underwater.into());
+    doc.insert("tier".into(), match r.tier {
+        Some(t) => t.into(),
+        None => serde_json::Value::Null,
     });
-    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_string())
+    doc.insert("max_turns".into(), r.max_turns.into());
+    doc.insert("battles_run".into(), r.battles_run.into());
+    doc.insert("hearth_wins".into(), r.hearth_wins.into());
+    doc.insert("hearth_losses".into(), r.hearth_losses.into());
+    doc.insert("timeouts".into(), r.timeouts.into());
+    doc.insert("total_turns".into(), r.total_turns.into());
+    doc.insert("mean_turns".into(), ((r.mean_turns * 1000.0).round() / 1000.0).into());
+    doc.insert("shots_fired".into(), r.shots_fired.into());
+    doc.insert("aimed_hits".into(), r.aimed_hits.into());
+    doc.insert("hit_rate_pct".into(), ((r.hit_rate_pct * 100.0).round() / 100.0).into());
+    doc.insert("cover_hits".into(), serde_json::json!({
+        "total": r.cover_hits_friend + r.cover_hits_scenery,
+        "friend": r.cover_hits_friend,
+        "scenery": r.cover_hits_scenery,
+    }));
+    doc.insert("stray_rounds".into(), r.stray_rounds.into());
+    doc.insert("stray_unit_hits".into(), r.stray_unit_hits.into());
+    doc.insert("friendly_fire_incidents".into(), r.friendly_fire_incidents.into());
+    doc.insert("stray_kill_incidents".into(), r.stray_kill_incidents.into());
+    doc.insert("overwatch_reaction_shots".into(), r.overwatch_reaction_shots.into());
+    doc.insert("hearth_kia".into(), r.hearth_kia.into());
+    doc.insert("hearth_lost_alive".into(), r.hearth_lost_alive.into());
+    doc.insert("hearth_unconscious".into(), r.hearth_unconscious.into());
+    doc.insert("hearth_wounded".into(), r.hearth_wounded.into());
+    doc.insert("cinders_spawned".into(), r.cinders_spawned.into());
+    doc.insert("aliens_killed".into(), r.aliens_killed.into());
+    doc.insert("aliens_stunned_captured".into(), r.aliens_stunned_captured.into());
+    doc.insert("wild_remaining".into(), r.wild_remaining.into());
+    doc.insert("wild_turns".into(), r.wild_turns.into());
+    doc.insert("bloat_bursts".into(), r.bloat_bursts.into());
+    doc.insert("choke_stuns".into(), r.choke_stuns.into());
+    doc.insert("maul_spikes_broken".into(), r.maul_spikes_broken.into());
+    doc.insert("corpses_eaten".into(), r.corpses_eaten.into());
+    doc.insert("radar_reveals".into(), r.radar_reveals.into());
+    doc.insert("panics".into(), r.panics.into());
+    doc.insert("spine_or_nacre_recovered".into(), r.spine_or_nacre_recovered.into());
+    doc.insert("glow_or_brine_recovered".into(), r.glow_or_brine_recovered.into());
+    doc.insert("slag_recovered".into(), r.slag_recovered.into());
+    doc.insert("gorger_meat_recovered".into(), r.gorger_meat_recovered.into());
+    doc.insert("glow_pools_collected".into(), r.glow_pools_collected.into());
+    doc.insert("total_logged_rolls".into(), r.total_logged_rolls.into());
+    doc.insert("battles".into(), serde_json::Value::Array(battle_rows));
+    serde_json::to_string_pretty(&serde_json::Value::Object(doc)).unwrap_or_else(|_| "{}".to_string())
 }
 
 #[cfg(test)]
@@ -1616,8 +1838,8 @@ mod tests {
                 assert!(b.hearth_kia + b.hearth_lost_alive <= b.hearth_deployed);
                 assert!(b.hearth_wounded <= b.hearth_deployed - b.hearth_kia);
                 assert_eq!(
-                    b.aliens_deployed,
-                    b.aliens_killed + b.aliens_stunned_captured + b.aliens_remaining
+                    b.aliens_deployed + b.cinders_spawned,
+                    b.aliens_killed + b.aliens_stunned_captured + b.wild_remaining + b.aliens_remaining
                 );
                 if b.outcome == BenchOutcomeKind::HearthWin {
                     assert_eq!(b.aliens_remaining, 0);

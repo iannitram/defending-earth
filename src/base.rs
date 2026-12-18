@@ -375,27 +375,358 @@ fn draw_equipment_inspector_3d(r: Rect, g: &mut Game, s: &Soldier) {
     }
 }
 
+#[derive(Clone)]
+struct MemorialEntry {
+    name: String,
+    look: Look,
+    rank: u8,
+    missions: u32,
+    kills: u32,
+    fate_tag: &'static str,
+    fate_banner: String,
+    is_kia: bool,
+    wear: PortraitWear,
+    history: SoldierHistory,
+}
+
+fn collect_memorial_entries(g: &Game) -> Vec<MemorialEntry> {
+    let mut out = Vec::new();
+    for s in g.soldiers.iter().filter(|s| s.dead) {
+        let mname = if s.history.kia_mission.trim().is_empty() {
+            "IN LINE OF DUTY"
+        } else {
+            s.history.kia_mission.as_str()
+        };
+        out.push(MemorialEntry {
+            name: s.name.clone(),
+            look: s.look,
+            rank: s.rank,
+            missions: s.missions,
+            kills: s.kills,
+            fate_tag: "KIA",
+            fate_banner: format!("KILLED IN ACTION  //  {}", mname),
+            is_kia: true,
+            wear: PortraitWear::from_soldier(s),
+            history: s.history.clone(),
+        });
+    }
+    for ls in &g.lost_soldiers {
+        let tag = ls.kind.label();
+        let mname = if ls.mission_name.trim().is_empty() {
+            "FIELD OPERATION"
+        } else {
+            ls.mission_name.as_str()
+        };
+        out.push(MemorialEntry {
+            name: ls.name.clone(),
+            look: ls.look,
+            rank: ls.rank,
+            missions: ls.missions,
+            kills: ls.kills,
+            fate_tag: tag,
+            fate_banner: format!("MISSING IN ACTION ({})  //  {}", tag, mname),
+            is_kia: false,
+            wear: PortraitWear::from_lost_soldier(ls),
+            history: ls.history.clone(),
+        });
+    }
+    out
+}
+
+fn format_traits_line(h: &SoldierHistory) -> String {
+    if h.earned_traits.is_empty() {
+        "NONE".to_string()
+    } else {
+        h.earned_traits.iter().map(|t| t.name()).collect::<Vec<_>>().join(", ")
+    }
+}
+
+fn format_citations_line(h: &SoldierHistory) -> String {
+    if h.citations.is_empty() {
+        "NONE".to_string()
+    } else {
+        h.citations.iter().map(|c| c.name()).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// Renders a dress-uniform `#23272a` Ribbon Board strip with hover/latest `RibbonAward` mission, date & deed caption.
+fn draw_ribbon_board_strip(ui: &Ui, r: Rect, history: &SoldierHistory) {
+    draw_rectangle(r.x, r.y, r.w, r.h, ui::RIBBON_BOARD_BG);
+    draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, Color { a: 0.45, ..CYAN_DIM });
+    ui.label(r.x + 8.0, r.y + 15.0, 8.0, AMBER, "RIBBON BOARD");
+
+    let earned: Vec<(RibbonKind, u8)> = RibbonKind::ALL
+        .into_iter()
+        .filter_map(|rk| {
+            let lvl = history.ribbons[rk.index()];
+            if lvl > 0 { Some((rk, lvl)) } else { None }
+        })
+        .collect();
+
+    if earned.is_empty() {
+        ui.text(r.x + 92.0, r.y + 15.0, 8.5, DIM, "NO RIBBONS EARNED YET — AWARDED FOR COMBAT DEEDS");
+        return;
+    }
+
+    let (mx, my) = mouse_position();
+    let mut hovered_kind: Option<RibbonKind> = None;
+    let bar_w = 38.5f32;
+    let bar_h = 11.0f32;
+    let mut bx = r.x + 92.0;
+    for &(rk, lvl) in &earned {
+        if bx + bar_w > r.right() - 8.0 {
+            break;
+        }
+        let br = Rect::new(bx, r.y + 4.5, bar_w, bar_h);
+        ui::draw_ribbon_bar(br.x, br.y, br.w, br.h, rk, lvl);
+        if br.contains(vec2(mx, my)) {
+            draw_rectangle_lines(br.x - 1.0, br.y - 1.0, br.w + 2.0, br.h + 2.0, 1.0, AMBER);
+            hovered_kind = Some(rk);
+        }
+        bx += bar_w + 5.0;
+    }
+
+    let award = hovered_kind
+        .and_then(|rk| history.latest_ribbon_award(rk))
+        .or_else(|| history.ribbon_history.last());
+    if let Some(aw) = award {
+        let line = format!(
+            "{} L{}  //  {} ({}) — {}",
+            aw.ribbon.name(),
+            aw.level,
+            aw.mission_name,
+            aw.date_label,
+            aw.deed
+        );
+        ui.text(r.x + 8.0, r.y + 32.0, 8.0, TEXT, &ui.fit(8.0, &line, r.w - 16.0, false));
+    }
+}
+
+fn draw_memorial_wall(g: &mut Game, list: Rect, d: Rect, entries: &[MemorialEntry]) {
+    let rows_top = list.y + 42.0;
+    let row_h = 39.0;
+    let max_rows = ((list.h - 50.0) / row_h).max(1.0) as usize;
+    let max_scroll = entries.len().saturating_sub(max_rows);
+    g.memorial_scroll = g.memorial_scroll.min(max_scroll);
+    if g.memorial_selected >= entries.len() {
+        g.memorial_selected = entries.len().saturating_sub(1);
+    }
+    if max_scroll > 0 {
+        if button(&g.ui, Rect::new(list.x + list.w - 54.0, list.y + list.h - 24.0, 22.0, 18.0), "<", Btn::Ghost, g.memorial_scroll > 0) {
+            g.memorial_scroll = g.memorial_scroll.saturating_sub(1);
+        }
+        if button(&g.ui, Rect::new(list.x + list.w - 28.0, list.y + list.h - 24.0, 22.0, 18.0), ">", Btn::Ghost, g.memorial_scroll < max_scroll) {
+            g.memorial_scroll = (g.memorial_scroll + 1).min(max_scroll);
+        }
+    }
+
+    if entries.is_empty() {
+        g.ui.text(list.x + 12.0, rows_top + 22.0, 9.5, DIM, "No fallen or missing soldiers.");
+        g.ui.bold(d.x + 24.0, d.y + 48.0, 18.0, CYAN, "MEMORIAL WALL");
+        g.ui.text(d.x + 24.0, d.y + 76.0, 11.0, DIM, "THE MEMORIAL WALL IS CLEAR. NO OPERATIVES FALLEN OR MISSING.");
+        return;
+    }
+
+    let start = g.memorial_scroll;
+    for (vis, idx) in (start..entries.len()).take(max_rows).enumerate() {
+        let e = &entries[idx];
+        let r = Rect::new(list.x + 6.0, rows_top + vis as f32 * row_h, list.w - 12.0, row_h - 3.0);
+        let sel = idx == g.memorial_selected;
+        let hover = r.contains(vec2(mouse_position().0, mouse_position().1));
+        draw_rectangle(
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            if sel {
+                Color { r: 0.08, g: 0.11, b: 0.14, a: 1.0 }
+            } else if hover {
+                Color { a: 0.14, ..PANEL_2 }
+            } else {
+                Color { a: 0.10, ..PANEL }
+            },
+        );
+        if sel {
+            draw_rectangle(r.x, r.y, 2.0, r.h, if e.is_kia { ui::RED } else { AMBER });
+        }
+        draw_rectangle(r.x + 3.0, r.y + 2.0, 30.0, 30.0, Color { a: 0.85, ..BG });
+        ui::portrait_worn(r.x + 3.0, r.y + 2.0, 30.0, &e.look, e.wear);
+
+        let name = g.ui.fit(10.0, &e.name, r.w - 122.0, true);
+        g.ui.bold(r.x + 38.0, r.y + 13.0, 10.0, TEXT, &name);
+        let sub = format!("{} // {} M / {} K", RANKS[(e.rank as usize).min(6)], e.missions, e.kills);
+        g.ui.text(r.x + 38.0, r.y + 26.0, 8.0, DIM, &g.ui.fit(8.0, &sub, r.w - 122.0, false));
+        let fcol = if e.is_kia { ui::RED } else { AMBER };
+        g.ui.bold(r.right() - g.ui.bwidth(8.5, e.fate_tag) - 8.0, r.y + 19.0, 8.5, fcol, e.fate_tag);
+
+        if hover && is_mouse_button_released(MouseButton::Left) {
+            g.memorial_selected = idx;
+        }
+    }
+
+    let e = &entries[g.memorial_selected];
+    let pr = Rect::new(d.x + 16.0, d.y + 16.0, 152.0, 212.0);
+    ui::portrait_card(&g.ui, pr, e.look, g.elapsed, true, e.wear);
+
+    let ix = pr.right() + 20.0;
+    let avail = (d.right() - ix - 16.0).max(160.0);
+    g.ui.label(ix, d.y + 24.0, 9.5, DIM, "HONOUR ROLL // MEMORIAL RECORD");
+    let full_title = if e.history.nickname.trim().is_empty() {
+        e.name.clone()
+    } else {
+        format!("{} \"{}\"", e.name, e.history.nickname)
+    };
+    g.ui.bold(ix, d.y + 48.0, 20.0, TEXT, &g.ui.fit(20.0, &full_title, avail, true));
+    g.ui.bold(
+        ix,
+        d.y + 70.0,
+        11.0,
+        if e.is_kia { ui::RED } else { AMBER },
+        &g.ui.fit(11.0, &e.fate_banner, avail, true),
+    );
+    g.ui.text(
+        ix,
+        d.y + 90.0,
+        9.5,
+        TEXT,
+        &format!(
+            "RANK: {}  //  MISSIONS: {}  //  KILLS: {}  //  DEPLOYMENTS: {}",
+            RANKS[(e.rank as usize).min(6)],
+            e.missions,
+            e.kills,
+            e.history.deployments.max(1)
+        ),
+    );
+    if !e.history.bio.trim().is_empty() {
+        g.ui.text(ix, d.y + 110.0, 9.0, DIM, &g.ui.fit(9.0, &e.history.bio, avail, false));
+    }
+
+    g.ui.text(
+        ix,
+        d.y + 134.0,
+        9.0,
+        CYAN,
+        &format!(
+            "STRENGTH: {}   //   FEAR: {}",
+            e.history.display_strength(),
+            e.history.display_fear()
+        ),
+    );
+    g.ui.text(
+        ix,
+        d.y + 152.0,
+        9.0,
+        TEXT,
+        &g.ui.fit(9.0, &format!("EARNED TRAITS: {}", format_traits_line(&e.history)), avail, false),
+    );
+    g.ui.text(
+        ix,
+        d.y + 170.0,
+        9.0,
+        AMBER,
+        &g.ui.fit(9.0, &format!("CITATIONS: {}", format_citations_line(&e.history)), avail, false),
+    );
+
+    // Full memorial Ribbon Board + ribbon history log
+    let rb_r = Rect::new(d.x + 16.0, pr.bottom() + 16.0, d.w - 32.0, 40.0);
+    draw_ribbon_board_strip(&g.ui, rb_r, &e.history);
+
+    let mut hy = rb_r.bottom() + 20.0;
+    g.ui.label(d.x + 16.0, hy, 9.0, CYAN, "SERVICE RIBBON CHRONICLE");
+    hy += 18.0;
+    if e.history.ribbon_history.is_empty() {
+        g.ui.text(d.x + 16.0, hy, 9.5, DIM, "No ribbon level-ups recorded before loss.");
+    } else {
+        for aw in e.history.ribbon_history.iter().rev().take(8) {
+            if hy > d.bottom() - 18.0 {
+                break;
+            }
+            ui::draw_ribbon_bar(d.x + 16.0, hy - 9.0, 35.0, 10.0, aw.ribbon, aw.level);
+            let txt = format!(
+                "{} L{} — {} ({}) // {}",
+                aw.ribbon.name(),
+                aw.level,
+                aw.mission_name,
+                aw.date_label,
+                aw.deed
+            );
+            g.ui.text(d.x + 58.0, hy, 9.0, TEXT, &g.ui.fit(9.0, &txt, d.w - 76.0, false));
+            hy += 18.0;
+        }
+    }
+}
+
 fn draw_soldiers(g: &mut Game, c: Rect) {
     let list_w = c.w * 0.38;
     let list = Rect::new(c.x + 8.0, c.y + 8.0, list_w, c.h - 16.0);
     draw_rectangle(list.x, list.y, list.w, list.h, Color { a: 0.35, ..PANEL });
-    let phead = format!("PERSONNEL // {} ACTIVE", g.soldiers.iter().filter(|s| !s.dead).count());
-    g.ui.label(list.x + 10.0, list.y + 20.0, 9.5, CYAN, &phead);
+
+    let memorial_entries = collect_memorial_entries(g);
+    let fallen_count = memorial_entries.len();
+    let active_count = g.soldiers.iter().filter(|s| !s.dead).count();
+    let phead = if g.memorial_mode {
+        format!("MEMORIAL // {} FALLEN", fallen_count)
+    } else {
+        format!("PERSONNEL // {} ACTIVE", active_count)
+    };
+    g.ui.label(list.x + 10.0, list.y + 24.0, 9.0, CYAN, &phead);
+
+    let mem_label = if g.memorial_mode {
+        "ROSTER".to_string()
+    } else {
+        format!("MEMORIAL ({})", fallen_count)
+    };
+    let mem_btn_x = if g.memorial_mode {
+        list.x + list.w - 98.0
+    } else {
+        list.x + list.w - 196.0
+    };
+    if button(
+        &g.ui,
+        Rect::new(mem_btn_x, list.y + 10.0, 92.0, 22.0),
+        &mem_label,
+        if g.memorial_mode { Btn::Primary } else { Btn::Normal },
+        true,
+    ) {
+        g.memorial_mode = !g.memorial_mode;
+    }
 
     let bsel = g.bases.get(g.selected_base).cloned();
-    let living_ok = bsel.as_ref().map(|b| (g.soldiers.len() as i32 + b.scientists + b.engineers) < b.living_cap()).unwrap_or(true);
+    let water_base = bsel.as_ref().map(|b| b.water).unwrap_or(false);
+    let living_ok = bsel
+        .as_ref()
+        .map(|b| (g.soldiers.len() as i32 + b.scientists + b.engineers) < b.living_cap())
+        .unwrap_or(true);
 
-    if button(&g.ui, Rect::new(list.x + list.w - 96.0, list.y + 10.0, 86.0, 22.0), "HIRE $25K", Btn::Amber, living_ok) {
+    if !g.memorial_mode
+        && button(
+            &g.ui,
+            Rect::new(list.x + list.w - 98.0, list.y + 10.0, 88.0, 22.0),
+            "HIRE $25K",
+            Btn::Amber,
+            living_ok,
+        )
+    {
         if g.funds >= 25_000 && living_ok {
             g.funds -= 25_000;
-            let mut s = g.make_soldier();
-            s.weapon = g.weapon_index("SERVICE RIFLE");
+            let mut s = g.hire_recruit();
+            s.weapon = g.weapon_index(if water_base { "DIVE RIFLE" } else { "SERVICE RIFLE" });
             s.ammo = g.data.clip_size(&g.data.weapons[s.weapon]);
             s.spare = 2;
             g.soldiers.push(s);
             g.selected_soldier = g.soldiers.len() - 1;
             g.log("NEW RECRUIT ARRIVED AT BASE.", CYAN);
-        } else { g.toast(if !living_ok { "BARRACKS FULL" } else { "INSUFFICIENT FUNDS" }); }
+        } else {
+            g.toast(if !living_ok { "BARRACKS FULL" } else { "INSUFFICIENT FUNDS" });
+        }
+    }
+
+    let d = Rect::new(c.x + list_w + 14.0, c.y + 8.0, c.w - list_w - 22.0, c.h - 16.0);
+    draw_rectangle(d.x, d.y, d.w, d.h, Color { a: 0.30, ..PANEL });
+
+    if g.memorial_mode {
+        draw_memorial_wall(g, list, d, &memorial_entries);
+        return;
     }
 
     let rows_top = list.y + 42.0;
@@ -415,58 +746,104 @@ fn draw_soldiers(g: &mut Game, c: Rect) {
         let hover = r.contains(vec2(mouse_position().0, mouse_position().1));
         draw_rectangle(r.x, r.y, r.w, r.h, if sel { Color { r: 0.06, g: 0.18, b: 0.20, a: 1.0 } } else if hover { Color { a: 0.14, ..PANEL_2 } } else { Color { a: 0.10, ..PANEL } });
         if sel { draw_rectangle(r.x, r.y, 2.0, r.h, CYAN); }
-        let pr = Rect::new(r.x + 3.0, r.y + 2.0, 28.0, 30.0);
-        draw_rectangle(pr.x, pr.y, pr.w, pr.h, Color { a: 0.8, ..BG });
-        ui::portrait(&g.ui, pr, s.look, g.elapsed, false);
+        draw_rectangle(r.x + 3.0, r.y + 2.0, 29.0, 29.0, Color { a: 0.8, ..BG });
+        ui::portrait_worn(r.x + 3.0, r.y + 2.0, 29.0, &s.look, s.portrait_wear());
         let col = if s.dead { ui::RED } else if s.wounded_days > 0 { AMBER } else { TEXT };
-        let name = g.ui.fit(10.0, &s.name, r.w - 36.0 - 74.0, true);
+        let disp_name = if s.history.nickname.trim().is_empty() {
+            s.name.clone()
+        } else {
+            format!("{} \"{}\"", s.name, s.history.nickname)
+        };
+        let name = g.ui.fit(10.0, &disp_name, r.w - 36.0 - 74.0, true);
         g.ui.bold(r.x + 36.0, r.y + 12.0, 10.0, col, &name);
         let sub = g.ui.fit(8.0, &format!("{} // {} M / {} K", RANKS[s.rank as usize], s.missions, s.kills), r.w - 36.0 - 74.0, false);
         g.ui.text(r.x + 36.0, r.y + 23.0, 8.0, DIM, &sub);
-        g.ui.text(r.x + 36.0, r.y + 33.0, 8.0, if s.assigned { ui::GREEN } else { DIM }, if s.assigned { "ASSIGNED" } else { "STANDBY" });
+        let status_txt = if s.dead { "KIA" } else if s.wounded_days > 0 { "SICKBAY" } else if s.assigned { "ASSIGNED" } else { "STANDBY" };
+        let status_col = if s.dead { ui::RED } else if s.wounded_days > 0 { AMBER } else if s.assigned { ui::GREEN } else { DIM };
+        g.ui.text(r.x + 36.0, r.y + 33.0, 8.0, status_col, status_txt);
         g.ui.text(r.x + r.w - 62.0, r.y + 11.0, 8.0, TEXT, &format!("HP {}/{}", s.hp, s.stats.health));
         g.ui.text(r.x + r.w - 62.0, r.y + 22.0, 8.0, TEXT, &format!("TU {}", s.stats.tu));
         g.ui.text(r.x + r.w - 62.0, r.y + 33.0, 8.0, DIM, &format!("FA {}", s.stats.firing));
         if hover && is_mouse_button_released(MouseButton::Left) { g.selected_soldier = idx; }
     }
 
-    // Detail panel
-    let d = Rect::new(c.x + list_w + 14.0, c.y + 8.0, c.w - list_w - 22.0, c.h - 16.0);
-    draw_rectangle(d.x, d.y, d.w, d.h, Color { a: 0.30, ..PANEL });
     let s = g.soldiers.get(g.selected_soldier).cloned();
     let Some(s) = s else { return; };
-    let pr = Rect::new(d.x + 10.0, d.y + 12.0, 108.0, 160.0);
-    ui::portrait(&g.ui, pr, s.look, g.elapsed, true);
+    let wear = s.portrait_wear();
+    let pr = Rect::new(d.x + 10.0, d.y + 10.0, 108.0, 158.0);
+    ui::portrait_card(&g.ui, pr, s.look, g.elapsed, true, wear);
 
-    let fig_r = Rect::new(d.x + 124.0, d.y + 12.0, 122.0, 160.0);
+    let fig_r = Rect::new(d.x + 124.0, d.y + 10.0, 122.0, 158.0);
     draw_soldier_3d_preview(fig_r, &s, g);
 
     let ix = d.x + 254.0;
-    let avail = d.x + d.w - ix - 12.0;
-    g.ui.label(ix, d.y + 18.0, 8.5, CYAN, "SERVICE RECORD & PROMOTION PROFILE");
-    let name = g.ui.fit(15.0, &s.name, avail, true);
-    g.ui.bold(ix, d.y + 36.0, 15.0, TEXT, &name);
-    g.ui.bold(ix, d.y + 52.0, 10.5, AMBER, &format!("RANK: {}  //  MERIT: {}", RANKS[s.rank as usize], s.missions * 10 + s.kills * 5 + s.stats.bravery as u32 / 2));
-    g.ui.text(ix, d.y + 66.0, 8.5, DIM, &format!("ID {:04}  M {}  K {}  ORIGIN: {}", s.id, s.missions, s.kills, s.look.ethnicity.label()));
+    let avail = (d.x + d.w - ix - 12.0).max(150.0);
+    g.ui.label(ix, d.y + 16.0, 8.5, CYAN, "SERVICE RECORD & DOSSIER");
+    let full_name = if s.history.nickname.trim().is_empty() {
+        s.name.clone()
+    } else {
+        format!("{} \"{}\"", s.name, s.history.nickname)
+    };
+    g.ui.bold(ix, d.y + 33.0, 14.5, TEXT, &g.ui.fit(14.5, &full_name, avail, true));
+    let dep_tag = if s.history.deployments > 1 {
+        format!("  //  DEPLOY #{}", s.history.deployments)
+    } else {
+        String::new()
+    };
+    g.ui.bold(
+        ix,
+        d.y + 48.0,
+        9.5,
+        AMBER,
+        &g.ui.fit(
+            9.5,
+            &format!("{}  //  STAGE: {}  //  M {} K {}{}", RANKS[s.rank as usize], wear.stage_label(), s.missions, s.kills, dep_tag),
+            avail,
+            true,
+        ),
+    );
+    g.ui.text(
+        ix,
+        d.y + 62.0,
+        8.5,
+        CYAN,
+        &g.ui.fit(8.5, &format!("STRENGTH: {}   //   FEAR: {}", s.display_strength(), s.display_fear()), avail, false),
+    );
+    g.ui.text(
+        ix,
+        d.y + 75.0,
+        8.0,
+        TEXT,
+        &g.ui.fit(
+            8.0,
+            &format!("TRAITS: {}   //   CITATIONS: {}", format_traits_line(&s.history), format_citations_line(&s.history)),
+            avail,
+            false,
+        ),
+    );
 
     let stats = [
         ("TU", s.stats.tu, 80), ("STA", s.stats.stamina, 100), ("HP", s.stats.health, 60),
         ("BRA", s.stats.bravery, 100), ("REA", s.stats.reactions, 100), ("FA", s.stats.firing, 120),
         ("TA", s.stats.throwing, 120), ("STR", s.stats.strength, 70),
     ];
-    let yy = d.y + 86.0;
+    let yy = d.y + 92.0;
     for (i, (sname, val, max)) in stats.iter().enumerate() {
         let col = i % 2;
         let row = i / 2;
         let sx = ix + col as f32 * 120.0;
-        let sy = yy + row as f32 * 18.0;
+        let sy = yy + row as f32 * 17.0;
         g.ui.text(sx, sy, 8.5, DIM, sname);
         g.ui.text(sx + 30.0, sy, 8.5, TEXT, &format!("{}", val));
         bar(Rect::new(sx + 54.0, sy - 5.0, 50.0, 4.0), *val as f32, *max as f32, if *val as f32 / *max as f32 > 0.66 { ui::GREEN } else if *val as f32 / *max as f32 > 0.33 { AMBER } else { ui::RED }, Color { a: 0.25, ..BLACK });
     }
 
+    // Dress-uniform Ribbon Board strip with mission/date/deed caption
+    let rb_r = Rect::new(d.x + 10.0, d.y + 173.0, d.w - 20.0, 38.0);
+    draw_ribbon_board_strip(&g.ui, rb_r, &s.history);
+
     // Equipment and kit block in the bottom half of the soldier detail
-    let eq_y = d.y + 196.0;
+    let eq_y = d.y + 221.0;
     draw_rectangle(d.x + 14.0, eq_y - 8.0, d.w - 28.0, 1.0, Color { a: 0.35, ..CYAN_DIM });
     g.ui.label(d.x + 14.0, eq_y + 8.0, 10.0, CYAN, "TACTICAL LOADOUT");
 
@@ -1466,7 +1843,7 @@ fn draw_market(g: &mut Game, c: Rect) {
             g.funds -= opt.cost;
             match opt.is_person {
                 1 => {
-                    let mut s = g.make_soldier();
+                    let mut s = g.hire_recruit();
                     s.assigned = true;
                     g.soldiers.push(s);
                     g.toast("SOLDIER ENLISTED");
@@ -1888,34 +2265,210 @@ fn draw_launch(g: &mut Game, c: Rect) {
 
 
 pub fn update_editor(g: &mut Game, _dt: f32) {
+    if g.editor_active_field.is_some() {
+        if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Enter) {
+            g.editor_active_field = None;
+            return;
+        }
+        if is_key_pressed(KeyCode::Tab) {
+            g.editor_active_field = match g.editor_active_field {
+                Some(0) => Some(1),
+                _ => Some(0),
+            };
+            return;
+        }
+        if let Some(s) = g.soldiers.get_mut(g.selected_soldier) {
+            match g.editor_active_field {
+                Some(0) => {
+                    ui::poll_focused_text_input(&mut s.name, ui::MAX_NAME_LEN);
+                }
+                Some(1) => {
+                    ui::poll_focused_text_input(&mut s.history.nickname, ui::MAX_NICKNAME_LEN);
+                }
+                _ => {}
+            }
+        }
+        return;
+    }
+
+    while get_char_pressed().is_some() {}
     if is_key_pressed(KeyCode::Escape) {
         g.screen = g.editor_return;
     }
     if is_key_pressed(KeyCode::R) {
-        let mut gen = g.dice.generator("recruit");
-        let look = Look::random(&mut gen);
+        let mut rng = g.fx.clone();
+        let _ = rng.next_u32();
+        g.fx = rng.clone();
+        let look = Look::random(&mut rng);
         let idx = g.selected_soldier;
-        g.soldiers[idx].look = look;
-        let name = g.soldiers[idx].look.name(&mut gen);
-        g.soldiers[idx].name = name;
+        if let Some(s) = g.soldiers.get_mut(idx) {
+            s.look = look;
+            s.name = ui::sanitize_pool_text(&s.look.name(&mut rng), ui::MAX_NAME_LEN);
+        }
     }
 }
 
-fn choice_row(g: &mut Game, x: f32, y: f32, w: f32, label: &str, items: &[&str], selected: usize, on_pick: &mut dyn FnMut(&mut Game, usize)) {
-    g.ui.label(x, y + 16.0, 9.0, DIM, label);
-    let bx = x + 78.0;
-    let avail = w - 78.0;
+fn look_choice_row(ui: &Ui, x: f32, y: f32, w: f32, label: &str, items: &[&str], selected: usize) -> Option<usize> {
+    ui.label(x, y + 15.0, 8.5, DIM, label);
+    let bx = x + 86.0;
+    let avail = (w - 86.0).max(60.0);
     let n = items.len();
     let bw = (avail - (n.saturating_sub(1)) as f32 * 4.0) / n as f32;
+    let mut picked = None;
     for (i, it) in items.iter().enumerate() {
-        let r = Rect::new(bx + i as f32 * (bw + 4.0), y, bw, 24.0);
+        let r = Rect::new(bx + i as f32 * (bw + 4.0), y, bw, 22.0);
         let sel = i == selected;
         let hover = r.contains(vec2(mouse_position().0, mouse_position().1));
-        draw_rectangle(r.x, r.y, r.w, r.h, if sel { Color { r: 0.06, g: 0.19, b: 0.22, a: 1.0 } } else if hover { Color { a: 0.14, ..PANEL_2 } } else { Color { a: 0.08, ..PANEL } });
+        draw_rectangle(
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            if sel {
+                Color { r: 0.06, g: 0.19, b: 0.22, a: 1.0 }
+            } else if hover {
+                Color { a: 0.14, ..PANEL_2 }
+            } else {
+                Color { a: 0.08, ..PANEL }
+            },
+        );
         draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, if sel { CYAN } else { Color { a: 0.32, ..CYAN_DIM } });
-        g.ui.center(r.x + r.w * 0.5, r.y + 16.0, 8.0, if sel { CYAN } else { TEXT }, it);
-        if hover && is_mouse_button_released(MouseButton::Left) { on_pick(g, i); }
+        ui.center(r.x + r.w * 0.5, r.y + 14.5, 7.8, if sel { CYAN } else { TEXT }, it);
+        if hover && is_mouse_button_released(MouseButton::Left) {
+            picked = Some(i);
+        }
     }
+    picked
+}
+
+/// Shared `Look` appearance form used by both `Screen::Editor` and `Screen::Pool` (`CODE_MAP.md` 10a).
+/// Returns `true` when any field on `look` was modified.
+pub fn draw_look_controls(ui: &Ui, look: &mut Look, x: f32, mut y: f32, cw: f32, row: f32) -> bool {
+    let mut changed = false;
+    let half = (cw - 12.0) * 0.5;
+
+    let gl = if look.gender == Gender::Male { 0 } else { 1 };
+    if let Some(i) = look_choice_row(ui, x, y, half - 8.0, "GENDER", &["MALE", "FEMALE"], gl) {
+        look.gender = if i == 0 { Gender::Male } else { Gender::Female };
+        if look.gender == Gender::Female {
+            look.facial_hair = 0;
+        }
+        changed = true;
+    }
+
+    let eth_labels = ["ANGLO", "NORDIC", "SLAVIC", "HISPANIC", "AFRICAN", "ARAB", "S. ASIAN", "E. ASIAN", "PACIFIC"];
+    let cur_eth = Ethnicity::ALL.iter().position(|e| *e == look.ethnicity).unwrap_or(0);
+    let hx = x + half + 4.0;
+    let hw = cw - half - 4.0;
+    ui.label(hx, y + 15.0, 8.5, DIM, "HERITAGE");
+    let hb_x = hx + 78.0;
+    let hb_w = ((hw - 82.0) / 3.0).max(32.0);
+    for i in 0..9 {
+        let bx = hb_x + (i % 3) as f32 * (hb_w + 2.0);
+        let by = y + (i / 3) as f32 * 21.0;
+        let rr = Rect::new(bx, by, hb_w, 19.0);
+        let sel = i == cur_eth;
+        let hov = rr.contains(vec2(mouse_position().0, mouse_position().1));
+        draw_rectangle(rr.x, rr.y, rr.w, rr.h, if sel { Color { r: 0.06, g: 0.19, b: 0.22, a: 1.0 } } else if hov { Color { a: 0.14, ..PANEL_2 } } else { Color { a: 0.08, ..PANEL } });
+        draw_rectangle_lines(rr.x, rr.y, rr.w, rr.h, 1.0, if sel { CYAN } else { Color { a: 0.3, ..CYAN_DIM } });
+        ui.center(rr.x + rr.w * 0.5, rr.y + 13.0, 7.3, if sel { CYAN } else { TEXT }, eth_labels[i]);
+        if hov && is_mouse_button_released(MouseButton::Left) {
+            look.ethnicity = Ethnicity::ALL[i];
+            let (lo, hi) = Ethnicity::ALL[i].skin_range();
+            if look.skin < lo || look.skin > hi {
+                look.skin = lo;
+            }
+            changed = true;
+        }
+    }
+    y += 68.0;
+
+    // skin swatches + eye colour on the same row when space allows
+    ui.label(x, y + 15.0, 8.5, DIM, "SKIN");
+    for i in 0..6 {
+        let rr = Rect::new(x + 86.0 + i as f32 * 38.0, y, 34.0, 21.0);
+        draw_rectangle(rr.x, rr.y, rr.w, rr.h, skin_color(i as u8));
+        draw_rectangle_lines(
+            rr.x,
+            rr.y,
+            rr.w,
+            rr.h,
+            if look.skin == i as u8 { 2.0 } else { 1.0 },
+            if look.skin == i as u8 { CYAN } else { Color { a: 0.4, ..BLACK } },
+        );
+        if rr.contains(vec2(mouse_position().0, mouse_position().1)) && is_mouse_button_released(MouseButton::Left) {
+            look.skin = i as u8;
+            changed = true;
+        }
+    }
+    y += row;
+
+    if let Some(i) = look_choice_row(ui, x, y, cw, "FACE SHAPE", &["OVAL", "LONG", "SQUARE", "ANGULAR"], look.face as usize) {
+        look.face = i as u8;
+        changed = true;
+    }
+    y += row;
+    if let Some(i) = look_choice_row(ui, x, y, cw, "JAW", &["SOFT", "NORMAL", "STRONG", "HEAVY"], look.jaw as usize) {
+        look.jaw = i as u8;
+        changed = true;
+    }
+    y += row;
+    if let Some(i) = look_choice_row(ui, x, y, cw, "NOSE", &["STRAIGHT", "WIDE", "HOOKED", "SHORT"], look.nose as usize) {
+        look.nose = i as u8;
+        changed = true;
+    }
+    y += row;
+    if let Some(i) = look_choice_row(ui, x, y, cw, "BROW", &["SOFT", "STRAIGHT", "HEAVY"], look.brow as usize) {
+        look.brow = i as u8;
+        changed = true;
+    }
+    y += row;
+    if let Some(i) = look_choice_row(ui, x, y, half - 8.0, "EYES", &["ROUND", "ALMOND", "NARROW"], look.eyes as usize) {
+        look.eyes = i as u8;
+        changed = true;
+    }
+    if let Some(i) = look_choice_row(ui, hx, y, hw, "IRIS", &["BROWN", "HAZEL", "GREEN", "BLUE", "GREY"], look.eye_color as usize) {
+        look.eye_color = i as u8;
+        changed = true;
+    }
+    y += row;
+
+    if let Some(i) = look_choice_row(ui, x, y, cw, "HAIR", &["BUZZ", "SHORT", "LONG", "BUN", "BRAIDS", "CURLY"], look.hair as usize) {
+        look.hair = i as u8;
+        changed = true;
+    }
+    y += row;
+
+    ui.label(x, y + 15.0, 8.5, DIM, "COLOR");
+    for i in 0..8 {
+        let rr = Rect::new(x + 86.0 + i as f32 * 34.0, y, 30.0, 21.0);
+        draw_rectangle(rr.x, rr.y, rr.w, rr.h, hair_color(i as u8));
+        draw_rectangle_lines(
+            rr.x,
+            rr.y,
+            rr.w,
+            rr.h,
+            if look.hair_color == i as u8 { 2.0 } else { 1.0 },
+            if look.hair_color == i as u8 { CYAN } else { Color { a: 0.4, ..BLACK } },
+        );
+        if rr.contains(vec2(mouse_position().0, mouse_position().1)) && is_mouse_button_released(MouseButton::Left) {
+            look.hair_color = i as u8;
+            changed = true;
+        }
+    }
+    y += row;
+
+    if look.gender == Gender::Male {
+        if let Some(i) = look_choice_row(ui, x, y, cw, "FACIAL HAIR", &["NONE", "STUBBLE", "BEARD", "MOUSTACHE"], look.facial_hair as usize) {
+            look.facial_hair = i as u8;
+            changed = true;
+        }
+    } else {
+        ui.label(x, y + 15.0, 8.5, DIM, "FACIAL HAIR");
+        ui.text(x + 86.0, y + 16.0, 8.5, Color { a: 0.5, ..DIM }, "NOT AVAILABLE FOR THIS RECORD");
+    }
+
+    changed
 }
 
 pub fn draw_editor(g: &mut Game) {
@@ -1924,151 +2477,118 @@ pub fn draw_editor(g: &mut Game) {
     draw_rectangle(0.0, 0.0, w, 42.0, Color { r: 0.012, g: 0.030, b: 0.042, a: 0.96 });
     draw_rectangle(0.0, 42.0, w, 1.0, Color { a: 0.6, ..CYAN });
     g.ui.label(14.0, 26.0, 11.0, CYAN, "PERSONNEL");
-    g.ui.bold(104.0, 28.0, 15.0, TEXT, "EDIT SOLDIER // APPEARANCE");
+    g.ui.bold(104.0, 28.0, 15.0, TEXT, "EDIT SOLDIER // DOSSIER & APPEARANCE");
     g.ui.text(w - 260.0, 26.0, 9.0, DIM, "ALL CHANGES ARE COSMETIC");
 
-    let s = g.soldiers[g.selected_soldier].clone();
-    // --- left: a framed portrait and the service record
-    let pr = Rect::new(24.0, 62.0, 252.0, 300.0);
-    ui::portrait(&g.ui, pr, s.look, g.elapsed, true);
-    let name = g.ui.fit(20.0, &s.name, 252.0, true);
-    g.ui.bold(24.0, 392.0, 20.0, TEXT, &name);
-    g.ui.text(24.0, 410.0, 9.0, DIM, &format!("{} // {} // ID {:04}", RANKS[s.rank as usize], s.look.ethnicity.label(), s.id));
-    g.ui.label(24.0, 434.0, 8.0, DIM, "SERVICE RECORD");
+    let idx = g.selected_soldier;
+    let s = g.soldiers[idx].clone();
+    let wear = s.portrait_wear();
+    // --- left: framed 6-stage portrait and full service dossier
+    let pr = Rect::new(24.0, 56.0, 252.0, 272.0);
+    ui::portrait_card(&g.ui, pr, s.look, g.elapsed, true, wear);
+    let disp_name = if s.history.nickname.trim().is_empty() {
+        s.name.clone()
+    } else {
+        format!("{} \"{}\"", s.name, s.history.nickname)
+    };
+    g.ui.bold(24.0, 350.0, 17.0, TEXT, &g.ui.fit(17.0, &disp_name, 252.0, true));
+    g.ui.text(
+        24.0,
+        368.0,
+        9.0,
+        AMBER,
+        &format!("{} // STAGE: {} // ID {:04}", RANKS[s.rank as usize], wear.stage_label(), s.id),
+    );
+    g.ui.label(24.0, 388.0, 8.0, DIM, "SERVICE RECORD");
     let stats = [("TU", s.stats.tu), ("STA", s.stats.stamina), ("HP", s.stats.health), ("BRA", s.stats.bravery),
                  ("REA", s.stats.reactions), ("FA", s.stats.firing), ("TA", s.stats.throwing), ("STR", s.stats.strength)];
     for (i, (n, v)) in stats.iter().enumerate() {
-        let x = 24.0 + (i % 4) as f32 * 62.0;
-        let y = 452.0 + (i / 4) as f32 * 18.0;
-        g.ui.text(x, y, 8.0, DIM, n);
-        g.ui.bold(x + 26.0, y, 11.0, TEXT, &format!("{}", v));
+        let sx = 24.0 + (i % 4) as f32 * 62.0;
+        let sy = 404.0 + (i / 4) as f32 * 17.0;
+        g.ui.text(sx, sy, 8.0, DIM, n);
+        g.ui.bold(sx + 26.0, sy, 10.5, TEXT, &format!("{}", v));
     }
-    g.ui.text(24.0, 500.0, 8.0, DIM, &format!("WOUNDS {}   MISSIONS {}   KILLS {}", s.wounds, s.missions, s.kills));
+    g.ui.text(24.0, 442.0, 8.5, DIM, &format!("WOUNDS {}   MISSIONS {}   KILLS {}", s.wounds, s.missions, s.kills));
+    g.ui.text(24.0, 460.0, 8.5, CYAN, &format!("STRENGTH: {}  //  FEAR: {}", s.display_strength(), s.display_fear()));
+    g.ui.text(24.0, 476.0, 8.0, TEXT, &g.ui.fit(8.0, &format!("TRAITS: {}", format_traits_line(&s.history)), 252.0, false));
+    g.ui.text(24.0, 492.0, 8.0, AMBER, &g.ui.fit(8.0, &format!("CITATIONS: {}", format_citations_line(&s.history)), 252.0, false));
 
-    // --- right: the appearance form
+    let rb_left = Rect::new(24.0, 506.0, 252.0, 38.0);
+    draw_ribbon_board_strip(&g.ui, rb_left, &s.history);
+
+    // --- right: editable name, nickname & shared appearance form
     let x = 300.0;
     let cw = w - x - 24.0;
-    let half = (cw - 12.0) * 0.5;
-    let row = if h < 620.0 { 26.0 } else { 32.0 };
-    let mut y = 58.0;
+    let row = if h < 660.0 { 25.0 } else { 30.0 };
+    let mut y = 56.0;
 
-    // name row
-    g.ui.label(x, y + 16.0, 9.0, DIM, "NAME");
-    let nr = Rect::new(x + 78.0, y, cw * 0.48 - 78.0, 30.0);
-    draw_rectangle(nr.x, nr.y, nr.w, nr.h, Color { a: 0.55, ..PANEL_2 });
-    draw_rectangle_lines(nr.x, nr.y, nr.w, nr.h, 1.0, Color { a: 0.45, ..CYAN_DIM });
-    g.ui.text(nr.x + 9.0, nr.y + 20.0, 12.0, TEXT, &g.ui.fit(12.0, &g.soldiers[g.selected_soldier].name, nr.w - 18.0, false));
-    if button(&g.ui, Rect::new(x + cw * 0.50, y, cw * 0.50, 30.0), "RANDOMIZE NAME", Btn::Normal, true) {
-        let mut gen = g.dice.generator("name");
-        let nm = g.soldiers[g.selected_soldier].look.name(&mut gen);
-        g.soldiers[g.selected_soldier].name = nm;
-    }
-    y += 44.0;
+    let nr = Rect::new(x + 86.0, y, cw * 0.36 - 86.0, 28.0);
+    let nick_r = Rect::new(nr.right() + 74.0, y, 160.0, 28.0);
+    let rand_r = Rect::new(nick_r.right() + 10.0, y, (x + cw - nick_r.right() - 10.0).max(120.0), 28.0);
 
-    // gender (left half) and heritage (right half, 3 x 3)
-    let gl = if g.soldiers[g.selected_soldier].look.gender == Gender::Male { 0 } else { 1 };
-    choice_row(g, x, y, half - 8.0, "GENDER", &["MALE", "FEMALE"], gl, &mut |g, i| {
-        g.soldiers[g.selected_soldier].look.gender = if i == 0 { Gender::Male } else { Gender::Female };
-    });
-    let eth_labels = ["ANGLO", "NORDIC", "SLAVIC", "HISPANIC", "AFRICAN", "ARAB", "S. ASIAN", "E. ASIAN", "PACIFIC"];
-    let cur_eth = Ethnicity::ALL.iter().position(|e| *e == g.soldiers[g.selected_soldier].look.ethnicity).unwrap_or(0);
-    let hx = x + half + 4.0;
-    let hw = cw - half - 4.0;
-    g.ui.label(hx, y + 16.0, 9.0, DIM, "HERITAGE");
-    let hb_x = hx + 78.0;
-    let hb_w = (hw - 82.0) / 3.0;
-    for i in 0..9 {
-        let bx = hb_x + (i % 3) as f32 * (hb_w + 2.0);
-        let by = y + (i / 3) as f32 * 22.0;
-        let rr = Rect::new(bx, by, hb_w, 20.0);
-        let sel = i == cur_eth;
-        let hov = rr.contains(vec2(mouse_position().0, mouse_position().1));
-        draw_rectangle(rr.x, rr.y, rr.w, rr.h, if sel { Color { r: 0.06, g: 0.19, b: 0.22, a: 1.0 } } else if hov { Color { a: 0.14, ..PANEL_2 } } else { Color { a: 0.08, ..PANEL } });
-        draw_rectangle_lines(rr.x, rr.y, rr.w, rr.h, 1.0, if sel { CYAN } else { Color { a: 0.3, ..CYAN_DIM } });
-        g.ui.center(rr.x + rr.w * 0.5, rr.y + 13.0, 7.5, if sel { CYAN } else { TEXT }, eth_labels[i]);
-        if hov && is_mouse_button_released(MouseButton::Left) {
-            g.soldiers[g.selected_soldier].look.ethnicity = Ethnicity::ALL[i];
-            let (lo, hi) = Ethnicity::ALL[i].skin_range();
-            if g.soldiers[g.selected_soldier].look.skin < lo || g.soldiers[g.selected_soldier].look.skin > hi {
-                g.soldiers[g.selected_soldier].look.skin = lo;
-            }
+    if is_mouse_button_released(MouseButton::Left) {
+        let mp = vec2(mouse_position().0, mouse_position().1);
+        if !nr.contains(mp) && !nick_r.contains(mp) {
+            g.editor_active_field = None;
         }
     }
-    y += 74.0;
 
-    // skin swatches
-    g.ui.label(x, y + 16.0, 9.0, DIM, "SKIN");
-    for i in 0..6 {
-        let rr = Rect::new(x + 78.0 + i as f32 * 40.0, y, 36.0, 22.0);
-        draw_rectangle(rr.x, rr.y, rr.w, rr.h, skin_color(i as u8));
-        draw_rectangle_lines(rr.x, rr.y, rr.w, rr.h, if g.soldiers[g.selected_soldier].look.skin == i as u8 { 2.0 } else { 1.0 },
-            if g.soldiers[g.selected_soldier].look.skin == i as u8 { CYAN } else { Color { a: 0.4, ..BLACK } });
-        if rr.contains(vec2(mouse_position().0, mouse_position().1)) && is_mouse_button_released(MouseButton::Left) {
-            g.soldiers[g.selected_soldier].look.skin = i as u8;
-        }
+    g.ui.label(x, y + 18.0, 8.5, DIM, "NAME");
+    ui::text_input_box(
+        &g.ui,
+        nr,
+        &g.soldiers[idx].name,
+        "TYPE NAME...",
+        0,
+        &mut g.editor_active_field,
+        g.elapsed,
+    );
+    g.ui.label(nr.right() + 10.0, y + 18.0, 8.5, DIM, "CALLSIGN");
+    ui::text_input_box(
+        &g.ui,
+        nick_r,
+        &g.soldiers[idx].history.nickname,
+        "NICKNAME",
+        1,
+        &mut g.editor_active_field,
+        g.elapsed,
+    );
+    if button(&g.ui, rand_r, "RANDOMIZE NAME", Btn::Normal, true) {
+        g.editor_active_field = None;
+        let mut rng = g.fx.clone();
+        let _ = rng.next_u32();
+        g.fx = rng.clone();
+        let nm = ui::sanitize_pool_text(&g.soldiers[idx].look.name(&mut rng), ui::MAX_NAME_LEN);
+        g.soldiers[idx].name = nm;
     }
-    y += row;
+    y += 38.0;
 
-    let idx = g.selected_soldier;
-    choice_row(g, x, y, cw, "FACE SHAPE", &["OVAL", "LONG", "SQUARE", "ANGULAR"], g.soldiers[idx].look.face as usize, &mut |g, i| g.soldiers[g.selected_soldier].look.face = i as u8);
-    y += row;
-    choice_row(g, x, y, cw, "JAW", &["SOFT", "NORMAL", "STRONG", "HEAVY"], g.soldiers[idx].look.jaw as usize, &mut |g, i| g.soldiers[g.selected_soldier].look.jaw = i as u8);
-    y += row;
-    choice_row(g, x, y, cw, "NOSE", &["STRAIGHT", "WIDE", "HOOKED", "SHORT"], g.soldiers[idx].look.nose as usize, &mut |g, i| g.soldiers[g.selected_soldier].look.nose = i as u8);
-    y += row;
-    choice_row(g, x, y, cw, "BROW", &["SOFT", "STRAIGHT", "HEAVY"], g.soldiers[idx].look.brow as usize, &mut |g, i| g.soldiers[g.selected_soldier].look.brow = i as u8);
-    y += row;
-    choice_row(g, x, y, cw, "EYES", &["ROUND", "ALMOND", "NARROW"], g.soldiers[idx].look.eyes as usize, &mut |g, i| g.soldiers[g.selected_soldier].look.eyes = i as u8);
-    y += row;
-
-    // hair style
-    g.ui.label(x, y + 16.0, 9.0, DIM, "HAIR");
-    let styles = ["BUZZ", "SHORT", "LONG", "BUN", "BRAIDS", "CURLY"];
-    let bw = (cw - 82.0 - 5.0 * 4.0) / 6.0;
-    for (i, st) in styles.iter().enumerate() {
-        let rr = Rect::new(x + 78.0 + i as f32 * (bw + 4.0), y, bw, 22.0);
-        let sel = g.soldiers[idx].look.hair as usize == i;
-        let hov = rr.contains(vec2(mouse_position().0, mouse_position().1));
-        draw_rectangle(rr.x, rr.y, rr.w, rr.h, if sel { Color { r: 0.06, g: 0.19, b: 0.22, a: 1.0 } } else if hov { Color { a: 0.14, ..PANEL_2 } } else { Color { a: 0.08, ..PANEL } });
-        draw_rectangle_lines(rr.x, rr.y, rr.w, rr.h, 1.0, if sel { CYAN } else { Color { a: 0.3, ..CYAN_DIM } });
-        g.ui.center(rr.x + rr.w * 0.5, rr.y + 14.0, 7.5, if sel { CYAN } else { TEXT }, st);
-        if hov && is_mouse_button_released(MouseButton::Left) { g.soldiers[idx].look.hair = i as u8; }
-    }
-    y += row;
-
-    // hair colour
-    g.ui.label(x, y + 16.0, 9.0, DIM, "COLOR");
-    for i in 0..8 {
-        let rr = Rect::new(x + 78.0 + i as f32 * 34.0, y, 30.0, 22.0);
-        draw_rectangle(rr.x, rr.y, rr.w, rr.h, hair_color(i as u8));
-        draw_rectangle_lines(rr.x, rr.y, rr.w, rr.h, if g.soldiers[idx].look.hair_color == i as u8 { 2.0 } else { 1.0 },
-            if g.soldiers[idx].look.hair_color == i as u8 { CYAN } else { Color { a: 0.4, ..BLACK } });
-        if rr.contains(vec2(mouse_position().0, mouse_position().1)) && is_mouse_button_released(MouseButton::Left) {
-            g.soldiers[idx].look.hair_color = i as u8;
-        }
-    }
-    y += row;
-
-    if g.soldiers[idx].look.gender == Gender::Male {
-        choice_row(g, x, y, cw, "FACIAL HAIR", &["NONE", "STUBBLE", "BEARD", "MOUSTACHE"], g.soldiers[idx].look.facial_hair as usize, &mut |g, i| g.soldiers[g.selected_soldier].look.facial_hair = i as u8);
-    } else {
-        g.ui.label(x, y + 16.0, 9.0, DIM, "FACIAL HAIR");
-        g.ui.text(x + 78.0, y + 17.0, 9.0, Color { a: 0.5, ..DIM }, "NOT AVAILABLE FOR THIS RECORD");
+    let mut look = g.soldiers[idx].look;
+    if draw_look_controls(&g.ui, &mut look, x, y, cw, row) {
+        g.editor_active_field = None;
+        g.soldiers[idx].look = look;
     }
 
     // actions, anchored to the bottom of the window
     let by = h - 52.0;
     if button(&g.ui, Rect::new(x, by, 160.0, 34.0), "RANDOMIZE", Btn::Normal, true) {
-        let mut gen = g.dice.generator("recruit");
-        let look = Look::random(&mut gen);
+        g.editor_active_field = None;
+        let mut rng = g.fx.clone();
+        let _ = rng.next_u32();
+        g.fx = rng.clone();
+        let look = Look::random(&mut rng);
         g.soldiers[idx].look = look;
-        let nm = g.soldiers[idx].look.name(&mut gen);
-        g.soldiers[idx].name = nm;
+        g.soldiers[idx].name = ui::sanitize_pool_text(&g.soldiers[idx].look.name(&mut rng), ui::MAX_NAME_LEN);
     }
     if button(&g.ui, Rect::new(x + 170.0, by, 130.0, 34.0), "CANCEL", Btn::Ghost, true) {
+        g.editor_active_field = None;
         g.screen = g.editor_return;
     }
     if button(&g.ui, Rect::new(w - 214.0, by, 190.0, 34.0), "SAVE & RETURN", Btn::Primary, true) {
+        g.editor_active_field = None;
+        if g.soldiers[idx].name.trim().is_empty() {
+            g.soldiers[idx].name = format!("OPERATIVE {:02}", g.soldiers[idx].id);
+        }
         g.screen = g.editor_return;
     }
 }

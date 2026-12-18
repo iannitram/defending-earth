@@ -436,14 +436,15 @@ pub(super) fn build_scene(b: &Battle, g: &Game, cam: &Camera3D) -> SceneMeshes {
                 }
             }
             mb.mat = gfx::mat::BUILT;
-            if t.smoke > 0 {
-                let s_vis = (t.smoke as f32 / 15.0).clamp(0.1, 1.0);
+            let s_den = t.smoke_density();
+            if s_den > 0 {
+                let s_vis = (s_den as f32 / 15.0).clamp(0.1, 1.0);
                 let smoke_col = mulc(if b.underwater {
                     Color::new(0.12, 0.32, 0.35, 0.22 + s_vis * 0.30)
                 } else {
                     Color::new(0.42, 0.42, 0.45, 0.18 + s_vis * 0.32)
                 }, vis);
-                let puffs = (t.smoke as i32 / 4).max(1);
+                let puffs = (s_den as i32 / 4).max(1);
                 for pi in 0..puffs {
                     let bob = (b.time * 1.5 + (x * 4 + y * 7 + pi * 6) as f32).sin() * 0.12;
                     let py = base_y + 0.32 + pi as f32 * 0.42 + bob;
@@ -451,6 +452,20 @@ pub(super) fn build_scene(b: &Battle, g: &Game, cam: &Camera3D) -> SceneMeshes {
                     let ox = ((x * 9 + pi * 13) as f32 * 0.3).sin() * 0.22;
                     let oz = ((y * 11 + pi * 15) as f32 * 0.3).cos() * 0.22;
                     mb.bx(vec3(bx + ox, py, bz + oz), vec3(psz, psz * 0.65, psz), b.time * 0.3 + pi as f32, smoke_col, 1.0);
+                }
+            }
+            let c_den = t.choke();
+            if c_den > 0 {
+                let c_vis = (c_den as f32 / 15.0).clamp(0.12, 1.0);
+                let choke_col = mulc(Color::new(0.60, 0.72, 0.18, 0.22 + c_vis * 0.34), vis);
+                let puffs = (c_den as i32 / 5).max(1);
+                for pi in 0..puffs {
+                    let bob = (b.time * 1.9 + (x * 6 + y * 5 + pi * 7) as f32).sin() * 0.10;
+                    let py = base_y + 0.26 + pi as f32 * 0.34 + bob;
+                    let psz = 0.66 + pi as f32 * 0.20;
+                    let ox = ((x * 11 + pi * 17) as f32 * 0.35).cos() * 0.24;
+                    let oz = ((y * 13 + pi * 19) as f32 * 0.35).sin() * 0.24;
+                    mb.bx(vec3(bx + ox, py, bz + oz), vec3(psz, psz * 0.55, psz), -b.time * 0.35 + pi as f32, choke_col, 1.0);
                 }
             }
             if t.fire > 0 {
@@ -480,6 +495,8 @@ pub(super) fn build_scene(b: &Battle, g: &Game, cam: &Camera3D) -> SceneMeshes {
     draw_landing_craft(&mut mb, b, sun, ambient, cam_pos, fog);
     mb.mat = gfx::mat::BUILT;
     for u in &b.units {
+        if !u.draw_alive() && u.status.consumed { continue; }
+        if u.draw_alive() && u.status.buried { continue; }
         let (ux, uy) = u.draw_xy();
         let tx = ux.round() as i32; let ty = uy.round() as i32;
         let t = tile_at(b, tx, ty);
@@ -490,7 +507,7 @@ pub(super) fn build_scene(b: &Battle, g: &Game, cam: &Camera3D) -> SceneMeshes {
             cast_shadow(&mut mb, base, 0.25, 0.70, 0.55, sun, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.25 });
             continue;
         }
-        let hh = if u.side == Side::Alien { 1.75 } else { 1.62 };
+        let hh = if u.is_alien_species() { 1.75 } else { 1.62 };
         cast_shadow(&mut mb, base, hh, 0.50, 0.42, sun, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.30 });
         for i in 0..10 {
             let a0 = i as f32 / 10.0 * std::f32::consts::TAU;
@@ -507,19 +524,44 @@ pub(super) fn build_scene(b: &Battle, g: &Game, cam: &Camera3D) -> SceneMeshes {
         let t = tile_at(b, tx, ty);
         if t.h > b.view_level { continue; }
         let base = world_pos(ux, uy, t.h);
+        if !u.draw_alive() {
+            if u.status.consumed {
+                continue;
+            }
+            let fall = (u.death_t * 1.5).min(1.0);
+            let col = if u.is_hearth_soldier() {
+                Color::new(0.18, 0.22, 0.18, 1.0)
+            } else if u.is_civilian() {
+                Color::new(0.24, 0.26, 0.32, 1.0)
+            } else {
+                Color::new(0.25, 0.16, 0.12, 1.0)
+            };
+            mb.bx(base + vec3(0.0, 0.10, 0.0), vec3(0.7, 0.18 + (1.0 - fall) * 0.5, 1.3), u.draw_facing(), col, 1.1);
+            continue;
+        }
+        if u.status.buried {
+            if t.visible {
+                mb.mat = gfx::mat::GROUND;
+                let tremor = (b.time * 3.2 + ux * 1.9 + uy * 2.3).sin() * 0.015;
+                let soil = Color::new(0.32, 0.25, 0.17, 1.0);
+                mb.bx(base + vec3(0.0, 0.03 + tremor.max(0.0), 0.0), vec3(0.78, 0.06, 0.68), b.time * 0.15, soil, 1.05);
+                mb.fan(base + vec3(0.0, 0.08, 0.0), vec3(0.55, 0.0, 0.0), vec3(0.0, 0.0, 0.55), Color::new(0.52, 0.44, 0.32, 1.0), 0.18);
+            }
+            continue;
+        }
         if u.mind_controlled {
             let halo_p = base + vec3(0.0, 1.85, 0.0);
             mb.bx(halo_p, vec3(0.45, 0.06, 0.45), b.time * 3.0, Color::new(0.85, 0.25, 1.0, 0.85), 2.5);
         }
-        if !u.draw_alive() {
-            let fall = (u.death_t * 1.5).min(1.0);
-            let col = if u.side == Side::Player { Color::new(0.18, 0.22, 0.18, 1.0) } else { Color::new(0.25, 0.16, 0.12, 1.0) };
-            mb.bx(base + vec3(0.0, 0.10, 0.0), vec3(0.7, 0.18 + (1.0 - fall) * 0.5, 1.3), u.draw_facing(), col, 1.1);
-            continue;
-        }
         mb.mat = gfx::mat::BUILT;
-        if u.side == Side::Alien { mb.mat = gfx::mat::SKIN; draw_alien(&mut mb, b, g, u, base, sun, ambient); }
-        else { draw_soldier(&mut mb, b, g, u, base, sun, ambient, cam_pos, fog, flashlight_on(b, g.dbg_lights, ui)); }
+        if u.is_hearth_soldier() {
+            draw_soldier(&mut mb, b, g, u, base, sun, ambient, cam_pos, fog, flashlight_on(b, g.dbg_lights, ui));
+        } else if u.is_civilian() {
+            draw_civilian(&mut mb, u, base, sun, ambient, cam_pos, fog);
+        } else {
+            mb.mat = gfx::mat::SKIN;
+            draw_alien(&mut mb, b, g, u, base, sun, ambient);
+        }
     }
     draw_flare_solids(&mut mb, b, g, cam);
     draw_weather(&mut mb, b, cam);
@@ -1166,6 +1208,40 @@ pub(super) fn draw_soldier(mb: &mut MB, _b: &Battle, g: &Game, u: &Unit, base: V
     sbx(mb, vec3(0.0, 1.78 + bob, 0.0), vec3(0.10, 0.10, 0.10), Color::new(0.3, 0.9, 1.0, 1.0), 2.0);
 }
 
+pub(super) fn draw_civilian(mb: &mut MB, u: &Unit, base: Vec3, sun: Vec3, ambient: f32, cam_pos: Vec3, fog: Color) {
+    let jacket = match u.look.hair_color % 4 {
+        0 => Color::new(0.24, 0.34, 0.46, 1.0),
+        1 => Color::new(0.46, 0.36, 0.24, 1.0),
+        2 => Color::new(0.30, 0.38, 0.30, 1.0),
+        _ => Color::new(0.44, 0.26, 0.24, 1.0),
+    };
+    let trousers = Color::new(0.16, 0.18, 0.22, 1.0);
+    let skin = skin_color(u.look.skin);
+    let moving = !u.path.is_empty();
+    let bob = if moving { (u.anim_phase * 2.0).sin().abs() * 0.05 } else { (u.anim_phase * 0.6).sin() * 0.012 };
+    let yaw = u.draw_facing();
+    let leg_swing = if moving { (u.anim_phase * 2.0).sin() * 0.18 } else { 0.0 };
+    let dist = ((base.x - cam_pos.x).powi(2) + (base.z - cam_pos.z).powi(2)).sqrt();
+    let apply = |c: Color| fogged(shade(c, vec3(0.0, 1.0, 0.0), sun, ambient), dist, fog, 18.0, 52.0);
+    let sbx = |mb: &mut MB, off: Vec3, sz: Vec3, col: Color, boost: f32| {
+        mb.bx(base + off * SOLDIER_SCALE, sz * SOLDIER_SCALE, yaw, col, boost);
+    };
+    for side in [-1.0f32, 1.0] {
+        let p = vec3(side * 0.14, 0.36 + bob, leg_swing * side);
+        sbx(mb, p, vec3(0.18, 0.68, 0.20), apply(trousers), 1.05);
+        sbx(mb, p + vec3(0.0, -0.36, 0.04), vec3(0.19, 0.14, 0.30), apply(Color::new(0.10, 0.09, 0.08, 1.0)), 1.0);
+    }
+    sbx(mb, vec3(0.0, 0.94 + bob, 0.0), vec3(0.46, 0.64, 0.28), apply(jacket), 1.12);
+    for side in [-1.0f32, 1.0] {
+        sbx(mb, vec3(side * 0.31, 0.96 + bob, 0.04), vec3(0.13, 0.56, 0.13), apply(mulc(jacket, 0.92)), 1.08);
+    }
+    mb.mat = gfx::mat::SKIN;
+    sbx(mb, vec3(0.0, 1.47 + bob, 0.0), vec3(0.34, 0.34, 0.30), apply(skin), 1.2);
+    mb.mat = gfx::mat::BUILT;
+    let hair = if u.look.hair_color == 0 { Color::new(0.08, 0.07, 0.06, 1.0) } else { Color::new(0.26, 0.18, 0.11, 1.0) };
+    sbx(mb, vec3(0.0, 1.65 + bob, -0.02), vec3(0.36, 0.07, 0.32), apply(hair), 1.1);
+}
+
 pub(super) fn draw_alien(mb: &mut MB, b: &Battle, g: &Game, u: &Unit, base: Vec3, sun: Vec3, ambient: f32) {
     let ak = alien_def(&g.data, b.underwater, u.alien_kind as u8, b.mission.tier);
     let body = Color::new(ak.body[0], ak.body[1], ak.body[2], 1.0);
@@ -1173,11 +1249,23 @@ pub(super) fn draw_alien(mb: &mut MB, b: &Battle, g: &Game, u: &Unit, base: Vec3
     let float = ak.float;
     let bob = if float { (b.time * 1.6 + u.anim_phase).sin() * 0.12 + 0.25 } else { (u.anim_phase * 0.8).sin() * 0.02 };
     let base = base + vec3(0.0, bob, 0.0);
-    let s = ak.scale;
+    let s = ak.scale * if !b.underwater && u.alien_kind == 10 {
+        1.0 + (u.status.growth.min(5) as f32) * 0.16
+    } else {
+        1.0
+    };
     let yaw = u.draw_facing();
     let apply = |c: Color| shade(c, vec3(0.0, 1.0, 0.0), sun, ambient);
-    if ak.melee > 25 {
-        // low quadruped / crawler
+    if !b.underwater && u.alien_kind == 10 {
+        // Cinder: wild glowing molten stone cube with zero Registrar hardware
+        let roll_yaw = yaw + if !u.path.is_empty() { u.anim_phase * 1.5 } else { 0.0 };
+        let pulse = (b.time * 5.0 + u.anim_phase).sin() * 0.15 + 0.85;
+        let core = Color::new(1.0, 0.48 * pulse, 0.10, 1.0);
+        mb.bx(base + vec3(0.0, 0.46 * s, 0.0), vec3(0.78 * s, 0.78 * s, 0.78 * s), roll_yaw, apply(body), 1.15);
+        mb.bx(base + vec3(0.0, 0.46 * s, 0.0), vec3(0.84 * s, 0.26 * s, 0.84 * s), roll_yaw, core, 2.3);
+        mb.bx(base + vec3(0.0, 0.46 * s, 0.0), vec3(0.28 * s, 0.84 * s, 0.84 * s), roll_yaw, core, 2.3);
+    } else if ak.melee > 25 {
+        // low quadruped / crawler (Maul, Brooder, Gorger, Bell, Silt, Wreath)
         mb.bx(base + vec3(0.0, 0.42 * s, 0.0), vec3(1.15 * s, 0.55 * s, 0.55 * s), yaw, apply(body), 1.2);
         mb.bx(base + vec3(0.0, 0.58 * s, 0.48 * s), vec3(0.45 * s, 0.40 * s, 0.40 * s), yaw, apply(accent), 1.3);
         for side in [-1.0f32, 1.0] {
@@ -1188,6 +1276,16 @@ pub(super) fn draw_alien(mb: &mut MB, b: &Battle, g: &Game, u: &Unit, base: Vec3
         // talons
         for side in [-1.0f32, 1.0] {
             mb.bx(base + vec3(side * 0.30 * s, 0.45 * s, 0.62 * s), vec3(0.08 * s, 0.08 * s, 0.40 * s), yaw, apply(accent), 1.2);
+        }
+        if !b.underwater && u.alien_kind == 3 {
+            // Maul molten belly seam + dorsal Registrar control spike (when intact)
+            mb.bx(base + vec3(0.0, 0.46 * s, -0.05 * s), vec3(0.32 * s, 0.58 * s, 0.46 * s), yaw, Color::new(0.95, 0.42, 0.10, 1.0), 2.0);
+            if u.status.spike_intact {
+                mb.mat = gfx::mat::METAL;
+                mb.bx(base + vec3(0.0, 0.92 * s, -0.10 * s), vec3(0.16 * s, 0.56 * s, 0.16 * s), yaw, apply(Color::new(0.08, 0.08, 0.10, 1.0)), 1.25);
+                mb.bx(base + vec3(0.0, 1.16 * s, -0.10 * s), vec3(0.20 * s, 0.08 * s, 0.20 * s), yaw, Color::new(0.82, 0.30, 1.0, 1.0), 2.4);
+                mb.mat = gfx::mat::SKIN;
+            }
         }
     } else if float && (ak.name == "Lathe" || ak.name == "Lamp") {
         mb.bx(base + vec3(0.0, 0.55 * s, 0.0), vec3(1.65 * s, 0.22 * s, 1.65 * s), yaw, apply(body), 1.15);
@@ -1285,21 +1383,26 @@ pub(super) fn draw_unit_overlays(g: &mut Game, b: &Battle, cam: &Camera3D) {
     let ui = &g.ui;
     let (mx, my) = mouse_position();
     for (i, u) in b.units.iter().enumerate() {
-        if !u.draw_alive() { continue; }
+        if !u.draw_alive() || u.status.buried { continue; }
         let (ux, uy) = u.draw_xy();
         let tx = ux.round() as i32; let ty = uy.round() as i32;
         let t = tile_at(b, tx, ty);
-        if !t.visible && u.side == Side::Alien { continue; }
-        let p = world_pos(ux, uy, t.h) + vec3(0.0, 2.0 * if u.side == Side::Alien { 1.15 } else { 1.0 }, 0.0);
+        if !t.visible && u.side != Side::Player { continue; }
+        let p = world_pos(ux, uy, t.h) + vec3(0.0, 2.0 * if u.is_alien_species() { 1.15 } else { 1.0 }, 0.0);
         if let Some(sp) = project(cam, p) {
             let w = 44.0;
             let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
-            let col = if u.side == Side::Player { ui::GREEN } else { ui::RED };
+            let col = match u.side {
+                Side::Player => ui::GREEN,
+                Side::Wild => AMBER,
+                Side::Civilian => CYAN,
+                Side::Alien => ui::RED,
+            };
             draw_rectangle(sp.x - w * 0.5, sp.y - 8.0, w, 4.0, Color { a: 0.7, ..BLACK });
             draw_rectangle(sp.x - w * 0.5, sp.y - 8.0, w * frac, 4.0, col);
             draw_rectangle_lines(sp.x - w * 0.5, sp.y - 8.0, w, 4.0, 1.0, Color { a: 0.4, ..col });
             let d = vec2(sp.x, sp.y).distance(vec2(mx, my));
-            if d < 30.0 && u.side == Side::Alien {
+            if d < 30.0 && u.is_player_hostile() {
                 let chance = if b.selected < b.units.len() {
                     let o = b.shot_odds(&g.data, b.selected, i, b.mode);
                     // A blocked line is never rolled, so no number is shown.
@@ -1371,7 +1474,7 @@ pub(super) fn draw_underwater_fx(b: &Battle, cam: &Camera3D) {
 
     // 4. Diver respiration bubble streams from living player units
     for u in &b.units {
-        if u.side == Side::Player && u.draw_alive() {
+        if u.is_hearth_soldier() && u.draw_alive() {
             let (ux, uy) = u.draw_xy();
             let th = tile_at(b, ux.round() as i32, uy.round() as i32).h;
             let breath_p = world_pos(ux, uy, th) + vec3(0.0, 1.3 * SOLDIER_SCALE, 0.0);

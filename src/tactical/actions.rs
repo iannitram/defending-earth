@@ -1,5 +1,28 @@
 use super::*;
 
+/// Pure window-free events produced by one creature or wild AI step (`resolve_creature_ai_step` / `resolve_wild_unit_step`).
+#[derive(Clone, Debug, Default)]
+pub struct CreatureAiOutcome {
+    pub handled: bool,
+    pub moves: Vec<MoveEvent>,
+    pub shots: Vec<ShotEvent>,
+    pub explosions: Vec<ExplosionEvent>,
+    pub corpses_eaten: Vec<usize>,
+}
+
+/// True when `reactor_side` may fire firearm `OVERWATCH` reaction shots against a moving `mover_side` unit.
+/// `Side::Player` reacts to `Alien` & `Wild`; `Side::Alien` reacts to `Player` & `Wild`;
+/// `Side::Wild` and `Side::Civilian` never fire firearm overwatch and `Side::Civilian` never triggers overwatch.
+pub fn opposes_for_overwatch(reactor_side: Side, mover_side: Side) -> bool {
+    match reactor_side {
+        Side::Player => matches!(mover_side, Side::Alien | Side::Wild),
+        Side::Alien => matches!(mover_side, Side::Player | Side::Wild),
+        Side::Wild | Side::Civilian => false,
+    }
+}
+
+const WILD_AI_STEP_BIT: usize = 1 << 30;
+
 impl Battle {
     /// Fire: the rules (`resolve_shot`), then the picture and sound (`play_shot`), then sight and the
     /// end check. True when any round hit the intended target.
@@ -158,7 +181,7 @@ impl Battle {
         let mut smoke_total = 0i32;
         for &(x, y) in &squares {
             let t = tile_at(self, x, y);
-            let (obstacle, h, smoke) = (t.obstacle, t.h, t.smoke as i32);
+            let (obstacle, h, smoke) = (t.obstacle, t.h, t.cloud_density());
             if obstacle_blocks(obstacle) {
                 end = (x, y);
                 struck = self.strike_scenery(data, shooter, x, y, wd, sub);
@@ -168,8 +191,8 @@ impl Battle {
             smoke_total += smoke;
             if smoke_total >= 18 { end = (x, y); break; }
             if let Some(u) = self.unit_at(x, y) {
-                // T2 (confirmed 2026-11-13): never the target, never the shooter.
-                if u != shooter && u != target {
+                // T2 (confirmed 2026-11-13): never the target, never the shooter, never a buried unit.
+                if u != shooter && u != target && !self.units[u].status.buried {
                     let odds = stray_unit_odds(self.units[u].kneeling);
                     let (hit, r) = self.dice.check_roll(&name, "stray hits unit", odds);
                     sub.push(ShotEvent::PassRoll { shooter, x, y, unit: Some(u), odds, roll: r, hit });
@@ -232,7 +255,7 @@ impl Battle {
     /// and for human soldiers).
     pub fn alien_melee_weapon(&self, data: &GameData, unit_idx: usize) -> Option<WeaponDef> {
         let u = self.units.get(unit_idx)?;
-        if !u.is_alien_roster() {
+        if !u.is_alien_species() {
             return None;
         }
         let ak = alien_def(data, self.underwater, u.alien_kind as u8, self.mission.tier);
@@ -255,12 +278,20 @@ impl Battle {
             return Vec::new();
         }
         let refuse = |reason| vec![ShotEvent::Refused { shooter: attacker, reason }];
-        let (widx, wd, power, dtype) = if self.units[attacker].is_alien_roster() {
+        if self.units[target].status.buried {
+            return refuse(Refusal::NoLineOfFire);
+        }
+        let (widx, wd, power, dtype) = if self.units[attacker].is_alien_species() {
             let ak = alien_def(data, self.underwater, self.units[attacker].alien_kind as u8, self.mission.tier);
             if ak.melee > 0 {
                 let wname = if self.underwater { "NATURAL WEAPON (DEEP)" } else { "NATURAL WEAPON" };
                 let idx = data.weapons.iter().position(|w| w.name == wname).unwrap_or(self.units[attacker].weapon);
-                (idx, data.weapons[idx].clone(), ak.melee, 6u8)
+                let growth_bonus = if !self.underwater && self.units[attacker].alien_kind == 10 {
+                    self.units[attacker].status.growth as i32 * CINDER_GROWTH_MELEE
+                } else {
+                    0
+                };
+                (idx, data.weapons[idx].clone(), ak.melee + growth_bonus, 6u8)
             } else {
                 let eq = self.units[attacker].weapon;
                 if data.weapons[eq].cat == Cat::Melee {
@@ -301,8 +332,19 @@ impl Battle {
         }
 
         self.units[attacker].tu -= cost as f32;
+        self.units[attacker].status.buried = false;
         if at != from {
             self.units[attacker].facing = facing_angle((at.0 - from.0) as f32, (at.1 - from.1) as f32);
+        }
+        if !self.underwater && self.units[attacker].is_alien_species() && self.units[attacker].alien_kind == 10 {
+            if in_bounds(from.0, from.1) {
+                let fidx = tile_idx(from.0, from.1);
+                self.tiles[fidx].fire = self.tiles[fidx].fire.max(CINDER_TRAIL_FIRE);
+            }
+            if in_bounds(at.0, at.1) {
+                let tidx = tile_idx(at.0, at.1);
+                self.tiles[tidx].fire = self.tiles[tidx].fire.max(CINDER_TRAIL_FIRE);
+            }
         }
         let mut ev = vec![ShotEvent::Fired {
             shooter: attacker,
@@ -323,9 +365,19 @@ impl Battle {
         self.shots_fired += 1;
         let (hit, roll) = self.dice.check_roll(&name, "melee", percent);
         let mut sub = Vec::new();
+        let target_was_alive = self.units[target].alive;
         let (outcome, struck) = if hit {
             self.hits += 1;
             self.hit_unit_with_power(data, target, attacker, wd.game, power, dtype, HitVia::Aimed, &mut sub);
+            if target_was_alive
+                && !self.units[target].alive
+                && self.units[target].is_hearth_soldier()
+                && !self.underwater
+                && self.units[attacker].is_alien_species()
+                && self.units[attacker].alien_kind == 7
+            {
+                self.units[attacker].status.fullness = self.units[attacker].status.fullness.saturating_add(1);
+            }
             (RoundOutcome::Hit, Struck::Unit(target))
         } else {
             (RoundOutcome::NoStray, Struck::Nothing)
@@ -347,6 +399,29 @@ impl Battle {
             self.units[attacker].overwatch = false;
         }
         ev
+    }
+
+    /// Damages a land Maul's Registrar control spike (`spike_hp`). When `spike_hp` hits `0`,
+    /// shatters the spike (`spike_intact = false`) and flips the Maul permanently to `Side::Wild`.
+    pub(super) fn damage_maul_spike(&mut self, unit_idx: usize, spike_dmg: u8, ev: &mut Vec<ShotEvent>) -> bool {
+        if self.underwater || unit_idx >= self.units.len() || spike_dmg == 0 {
+            return false;
+        }
+        let u = &mut self.units[unit_idx];
+        if !u.alive || !u.is_alien_species() || u.alien_kind != 3 || !u.status.spike_intact {
+            return false;
+        }
+        u.status.spike_hp = u.status.spike_hp.saturating_sub(spike_dmg);
+        if u.status.spike_hp == 0 {
+            u.status.spike_intact = false;
+            u.side = Side::Wild;
+            u.orig_side = Side::Wild;
+            u.mind_controlled = false;
+            u.overwatch = false;
+            ev.push(ShotEvent::SpikeBroken { unit: unit_idx });
+            return true;
+        }
+        false
     }
 
     /// The one damage rule for every hit (aimed, cover, stray; R6, R8): one damage roll, the modifier
@@ -371,9 +446,10 @@ impl Battle {
         let _ = data;
         if !self.units[target_idx].alive { return; }
         let shooter_name = self.units[shooter_idx].name.clone();
+        let kite_daze_hit = !self.underwater
+            && self.units[shooter_idx].is_alien_species()
+            && self.units[shooter_idx].alien_kind == 1;
         let roll = roll_damage(&mut self.dice, &shooter_name, "damage", base);
-        let class = self.units[target_idx].armor_class;
-        let modified = (roll * damage_modifier(game, dtype, class)) / 100;
         // work out which armour facing took the hit (unified on `facing_forward(facing)` = `(sin, cos)`)
         let t = &self.units[target_idx];
         let s = &self.units[shooter_idx];
@@ -382,27 +458,36 @@ impl Battle {
         let dot = (dir.0 * fwd.0 + dir.1 * fwd.1) / (dir.0 * dir.0 + dir.1 * dir.1).sqrt().max(0.01);
         // Right-hand 3D vector: `right = forward × up = (-fwd.1, 0, fwd.0)`, so `dir · right > 0` is right (2), else left (1).
         let loc = if dot > 0.55 { 0 } else if dot < -0.55 { 3 } else if dir.1 * fwd.0 - dir.0 * fwd.1 > 0.0 { 2 } else { 1 };
-        let armour = self.units[target_idx].armor_cur[loc];
-        let dmg = (modified - armour).max(0);
-        self.units[target_idx].armor_cur[loc] = (self.units[target_idx].armor_cur[loc] - (modified / 10 + 1)).max(0);
-        if dtype == 5 {
-            self.units[target_idx].stun += dmg;
-        } else {
-            self.units[target_idx].hp -= dmg;
-        }
-        let lead = self.team_leadership(self.units[target_idx].side);
-        let bm = self.units[target_idx].bravery_mod;
-        let loss = ((bm * dmg) / 10) * 100 / lead.max(1);
-        self.units[target_idx].morale = (self.units[target_idx].morale - loss).clamp(0, 100);
         let mut wound = 0;
-        if dmg > 0 && self.units[target_idx].hp > 0 && self.dice.range(&shooter_name, "wound", 0, 10) < dmg {
-            let before = self.units[target_idx].wounds;
-            self.units[target_idx].wounds = (before + self.dice.range(&shooter_name, "wound size", 0, 2) + 1).min(6);
-            wound = self.units[target_idx].wounds - before;
-        }
+        let dmg = if kite_daze_hit {
+            self.units[target_idx].status.dazed = self.units[target_idx].status.dazed.max(1);
+            self.units[target_idx].overwatch = false;
+            0
+        } else {
+            let class = self.units[target_idx].armor_class;
+            let modified = (roll * damage_modifier(game, dtype, class)) / 100;
+            let armour = self.units[target_idx].armor_cur[loc];
+            let dmg = (modified - armour).max(0);
+            self.units[target_idx].armor_cur[loc] = (self.units[target_idx].armor_cur[loc] - (modified / 10 + 1)).max(0);
+            if dtype == 5 {
+                self.units[target_idx].stun += dmg;
+            } else {
+                self.units[target_idx].hp -= dmg;
+            }
+            let lead = self.team_leadership(self.units[target_idx].side);
+            let bm = self.units[target_idx].bravery_mod;
+            let loss = ((bm * dmg) / 10) * 100 / lead.max(1);
+            self.units[target_idx].morale = (self.units[target_idx].morale - loss).clamp(0, 100);
+            if dmg > 0 && self.units[target_idx].hp > 0 && self.dice.range(&shooter_name, "wound", 0, 10) < dmg {
+                let before = self.units[target_idx].wounds;
+                self.units[target_idx].wounds = (before + self.dice.range(&shooter_name, "wound size", 0, 2) + 1).min(6);
+                wound = self.units[target_idx].wounds - before;
+            }
+            dmg
+        };
         let victim_side = self.units[target_idx].side;
         let friendly = shooter_idx != target_idx && self.units[shooter_idx].side == victim_side;
-        ev.push(ShotEvent::UnitHit { unit: target_idx, by: shooter_idx, via, roll, damage: dmg, location: loc, stun: dtype == 5, wound, friendly });
+        ev.push(ShotEvent::UnitHit { unit: target_idx, by: shooter_idx, via, roll, damage: dmg, location: loc, stun: !kite_daze_hit && dtype == 5, wound, friendly });
         let dies = self.units[target_idx].hp <= 0 || self.units[target_idx].is_stun_knockout();
         let harm = if dies { Harm::Killed } else if dmg > 0 { Harm::Hurt } else { Harm::Unhurt };
         if friendly && !dies {
@@ -412,13 +497,18 @@ impl Battle {
             self.side_morale_loss(victim_side, target_idx, loss);
             ev.push(ShotEvent::FriendlyMorale { victim: target_idx, harm, loss: loss.max(1) });
         }
-        if dies { self.kill_unit(target_idx, Some(shooter_idx), ev); }
+        if dies {
+            self.kill_unit(target_idx, Some(shooter_idx), ev);
+        } else if loc == 3 && !kite_daze_hit && (roll > 0 || dmg > 0) {
+            let spike_dmg = dmg.max(MAUL_SPIKE_MIN_REAR_HIT as i32).min(255) as u8;
+            self.damage_maul_spike(target_idx, spike_dmg, ev);
+        }
         let kind = if friendly { Some(IncidentKind::FriendlyFire) }
             else if dies && via == HitVia::Stray { Some(IncidentKind::StrayKill) }
             else { None };
         if let Some(kind) = kind {
             let (s, v) = (&self.units[shooter_idx], &self.units[target_idx]);
-            let soldier = |u: &Unit| if !u.is_alien_roster() { Some(u.soldier_idx) } else { None };
+            let soldier = |u: &Unit| if u.is_hearth_soldier() { Some(u.soldier_idx) } else { None };
             self.incidents.push(Incident {
                 kind, turn: self.turn, shooter: shooter_idx, victim: target_idx,
                 shooter_name: s.name.clone(), victim_name: v.name.clone(),
@@ -465,10 +555,12 @@ impl Battle {
                         self.effects.push(Effect::Text { p: b + vec3(0.0, 0.25, 0.0), text: "MISS".into(), color: ui::DIM, t: 0.0, life: 0.7 });
                     }
                 }
-                ShotEvent::UnitHit { unit, damage, .. } => {
+                ShotEvent::UnitHit { unit, by, damage, .. } => {
                     self.units[unit].hit_flash = 0.25;
                     if damage > 0 {
                         self.effects.push(Effect::Text { p: self.chest_pos(unit), text: format!("-{}", damage), color: ui::RED, t: 0.0, life: 0.8 });
+                    } else if !self.underwater && self.units.get(by).map(|s| s.is_alien_species() && s.alien_kind == 1).unwrap_or(false) {
+                        self.effects.push(Effect::Text { p: self.chest_pos(unit), text: "DAZED!".into(), color: AMBER, t: 0.0, life: 0.9 });
                     }
                 }
                 ShotEvent::SceneryHit { x, y, change, .. } => match change {
@@ -487,18 +579,43 @@ impl Battle {
                 ShotEvent::Died { unit, stunned, .. } => {
                     self.units[unit].death_t = 0.0;
                     let name = self.units[unit].name.clone();
-                    if !self.units[unit].is_alien_roster() {
+                    if self.units[unit].is_hearth_soldier() {
                         g.audio.play_scream();
                         if stunned {
                             self.log(format!("{} IS KNOCKED UNCONSCIOUS.", name), AMBER);
                         } else {
                             self.log(format!("{} IS KILLED IN ACTION.", name), ui::RED);
                         }
+                    } else if self.units[unit].is_civilian() {
+                        g.audio.play_scream();
+                        if stunned {
+                            self.log(format!("{} COLLAPSES UNCONSCIOUS.", name), AMBER);
+                        } else {
+                            self.log(format!("CIVILIAN {} IS DOWN!", name), AMBER);
+                        }
                     } else {
                         if self.underwater { g.audio.play_uw_screech(); } else { g.audio.play_screech(); }
-                        if stunned { self.log(format!("{} IS STUNNED UNCONSCIOUS // CAPTIVE MARKED.", name), ui::GREEN); }
-                        else { self.log(format!("{} IS DOWN.", name), ui::GREEN); }
+                        if stunned && !self.is_non_capturable_species(&self.units[unit]) {
+                            self.log(format!("{} IS STUNNED UNCONSCIOUS // CAPTIVE MARKED.", name), ui::GREEN);
+                        } else {
+                            self.log(format!("{} IS DOWN.", name), ui::GREEN);
+                        }
                     }
+                }
+                ShotEvent::BloatBurst { at, .. } => {
+                    let p = self.square_point(at, 0.7);
+                    self.effects.push(Effect::Flash { p, t: 0.0, life: 0.55, color: Color::new(0.72, 0.85, 0.24, 0.9), size: 3.4 });
+                    self.log("BLOAT RUPTURES INTO A CHOKING CLOUD!", AMBER);
+                }
+                ShotEvent::SpikeBroken { unit } => {
+                    let p = self.chest_pos(unit);
+                    self.effects.push(Effect::Text { p, text: "SPIKE SHATTERED!".into(), color: AMBER, t: 0.0, life: 1.2 });
+                    self.log("MAUL CONTROL SPIKE SHATTERED — CREATURE RAMPAGES WILD!", AMBER);
+                }
+                ShotEvent::CinderSpawned { at, .. } => {
+                    let p = self.square_point(at, 0.6);
+                    self.effects.push(Effect::Flash { p, t: 0.0, life: 0.55, color: Color::new(1.0, 0.45, 0.12, 1.0), size: 2.0 });
+                    self.log("A GLOWING CINDER ROLLS FREE OF THE SLAIN MAUL!", AMBER);
                 }
                 ShotEvent::PassRoll { .. } | ShotEvent::FriendlyMorale { .. } => {}
             }
@@ -547,7 +664,7 @@ impl Battle {
         let yaw = u.draw_facing();
         let (sy, cy) = (yaw.sin(), yaw.cos());
         let t = tile_at(self, ux.round() as i32, uy.round() as i32);
-        let s = if u.side == Side::Player { SOLDIER_SCALE } else { 1.0 };
+        let s = if !u.is_alien_species() { SOLDIER_SCALE } else { 1.0 };
         let (ox, oz) = (0.20, 0.42);
         world_pos(ux, uy, t.h) + vec3(ox * cy + oz * sy, 1.06, -ox * sy + oz * cy) * s
     }
@@ -555,7 +672,7 @@ impl Battle {
         let u = &self.units[i];
         let (ux, uy) = u.draw_xy();
         let t = tile_at(self, ux.round() as i32, uy.round() as i32);
-        let s = if u.side == Side::Player { SOLDIER_SCALE } else { 1.0 };
+        let s = if !u.is_alien_species() { SOLDIER_SCALE } else { 1.0 };
         world_pos(ux, uy, t.h) + vec3(0.0, 1.05, 0.0) * s
     }
 
@@ -653,6 +770,9 @@ impl Battle {
     pub fn can_overwatch(&self, data: &GameData, unit_idx: usize) -> bool {
         let Some(cost) = self.snap_shot_cost(data, unit_idx) else { return false };
         let u = &self.units[unit_idx];
+        if matches!(u.side, Side::Wild | Side::Civilian) || u.status.buried {
+            return false;
+        }
         let wd = &data.weapons[u.weapon];
         u.alive && !u.status.blocks_overwatch() && u.tu >= cost as f32 && (wd.infinite || u.ammo > 0)
     }
@@ -686,11 +806,18 @@ impl Battle {
         if user >= self.units.len() || target >= self.units.len() || user == target {
             return refuse(ReachRefusal::InvalidTarget);
         }
-        if !self.units[user].alive || !self.units[target].alive || self.units[user].side == self.units[target].side {
+        if !self.units[user].alive
+            || !self.units[target].alive
+            || self.units[user].side == self.units[target].side
+            || self.units[target].side == Side::Civilian
+        {
             return refuse(ReachRefusal::InvalidTarget);
         }
         if self.units[user].psi_skill <= 0 {
             return refuse(ReachRefusal::NoSkill);
+        }
+        if self.units[user].status.buried || self.units[target].status.buried {
+            return refuse(ReachRefusal::NoLineOfSight);
         }
         let (ux, uy) = self.square_of(user);
         let (tx, ty) = self.square_of(target);
@@ -884,6 +1011,78 @@ impl Battle {
         self.try_psi_attack(g, user_idx, target_idx, ReachAction::Take);
     }
 
+    /// Pure window-free `HANDHELD RADAR` / `HANDHELD SONAR` scan (`RADAR_SCAN_TU = 15`,
+    /// `RADAR_SCAN_RADIUS = 9` squares). Unburies every living buried unit within `RADAR_SCAN_RADIUS`
+    /// squares of `user` and marks their tiles `visible = true` and `explored = true` with zero dice rolls.
+    pub fn resolve_radar_scan(&mut self, user: usize) -> Result<Vec<usize>, Refusal> {
+        if user >= self.units.len() || !self.units[user].alive || !self.units[user].has_scanner {
+            return Err(Refusal::Empty);
+        }
+        if self.units[user].tu < RADAR_SCAN_TU as f32 {
+            return Err(Refusal::NotEnoughTime);
+        }
+        self.units[user].tu -= RADAR_SCAN_TU as f32;
+        let (ux, uy) = self.square_of(user);
+        let r2 = RADAR_SCAN_RADIUS * RADAR_SCAN_RADIUS;
+        let mut revealed = Vec::new();
+        for i in 0..self.units.len() {
+            if !self.units[i].alive || !self.units[i].status.buried {
+                continue;
+            }
+            let (tx, ty) = self.square_of(i);
+            let d2 = (tx - ux).pow(2) + (ty - uy).pow(2);
+            if d2 <= r2 {
+                self.units[i].status.buried = false;
+                revealed.push(i);
+            }
+        }
+        self.compute_visibility();
+        for &i in &revealed {
+            let (tx, ty) = self.square_of(i);
+            if in_bounds(tx, ty) {
+                let tidx = tile_idx(tx, ty);
+                self.tiles[tidx].visible = true;
+                self.tiles[tidx].explored = true;
+            }
+        }
+        Ok(revealed)
+    }
+
+    pub(crate) fn radar_scan(&mut self, g: &mut Game, user: usize) {
+        if self.phase != Phase::Player {
+            return;
+        }
+        self.flush_move_visuals(g);
+        let label = if self.underwater { "SONAR" } else { "RADAR" };
+        match self.resolve_radar_scan(user) {
+            Ok(revealed) => {
+                if !self.can_overwatch(&g.data, user) {
+                    self.units[user].overwatch = false;
+                }
+                self.refresh_move_tiles();
+                if self.underwater { g.audio.play_sonar(); } else { g.audio.play_psi(); }
+                let p = self.chest_pos(user);
+                self.effects.push(Effect::Flash { p, t: 0.0, life: 0.40, color: CYAN, size: 2.2 });
+                if revealed.is_empty() {
+                    self.log(format!("{} SWEEP: NO BURIED CONTACTS WITHIN {} SQUARES.", label, RADAR_SCAN_RADIUS), DIM);
+                } else {
+                    for &ri in &revealed {
+                        let rp = self.chest_pos(ri);
+                        self.effects.push(Effect::Flash { p: rp, t: 0.0, life: 0.65, color: AMBER, size: 2.4 });
+                        self.effects.push(Effect::Text { p: rp, text: "DETECTED!".into(), color: AMBER, t: 0.0, life: 1.1 });
+                    }
+                    self.log(format!("{} SWEEP: {} BURIED CONTACT(S) FLUSHED!", label, revealed.len()), CYAN);
+                }
+            }
+            Err(Refusal::NotEnoughTime) => {
+                self.log(format!("NOT ENOUGH TU FOR {} SWEEP (NEEDS {}).", label, RADAR_SCAN_TU), DIM);
+            }
+            Err(_) => {
+                self.log(format!("OPERATIVE CARRIES NO HANDHELD {}.", label), DIM);
+            }
+        }
+    }
+
     /// Pure window-free explosion resolution: scorches ground, damages/destroys obstacles, creates
     /// smoke and fire clouds, rolls blast/stun damage on `self.dice` against under-armour `armor_cur[4]`,
     /// records friendly-fire morale/incidents, and knocks out or kills downed units via `kill_unit`.
@@ -972,15 +1171,15 @@ impl Battle {
                     }
                 }
 
-                let before_smoke = self.tiles[idx].smoke;
+                let before_smoke = self.tiles[idx].smoke_density();
                 let before_fire = self.tiles[idx].fire;
                 if dtype == 5 {
                     let added = (14.0 * falloff) as u8;
-                    self.tiles[idx].smoke = (self.tiles[idx].smoke + added).min(15);
+                    self.tiles[idx].set_smoke_density((before_smoke + added).min(15));
                 } else if dtype == 2 {
                     let added = (8.0 * falloff) as u8;
                     if added > 1 {
-                        self.tiles[idx].smoke = (self.tiles[idx].smoke + added).min(15);
+                        self.tiles[idx].set_smoke_density((before_smoke + added).min(15));
                     }
                 }
                 if dtype == 1 {
@@ -989,10 +1188,23 @@ impl Battle {
                         self.tiles[idx].fire = (self.tiles[idx].fire + fire_add).min(15);
                     }
                 }
-                let smoke_added = self.tiles[idx].smoke - before_smoke;
+                let smoke_added = self.tiles[idx].smoke_density() - before_smoke;
                 let fire_added = self.tiles[idx].fire - before_fire;
                 if smoke_added > 0 || fire_added > 0 {
                     ev.push(ExplosionEvent::TileCloud { x, y, smoke_added, fire_added });
+                }
+            }
+        }
+
+        let initial_unit_len = self.units.len();
+        // Deterministic blast tremor unburies any buried unit within 1 square of impact (draws zero dice).
+        if dtype != 5 {
+            for i in 0..initial_unit_len {
+                if self.units[i].alive && self.units[i].status.buried {
+                    let (ux, uy) = self.square_of(i);
+                    if (ux - tx).abs() <= 1 && (uy - ty).abs() <= 1 {
+                        self.units[i].status.buried = false;
+                    }
                 }
             }
         }
@@ -1001,8 +1213,8 @@ impl Battle {
             .and_then(|a| self.units.get(a))
             .map(|u| u.name.clone())
             .unwrap_or_else(|| "blast".to_string());
-        for i in 0..self.units.len() {
-            if !self.units[i].alive {
+        for i in 0..initial_unit_len {
+            if !self.units[i].alive || self.units[i].status.buried {
                 continue;
             }
             let d = ((self.units[i].x - tx as f32).powi(2) + (self.units[i].y - ty as f32).powi(2)).sqrt();
@@ -1041,7 +1253,7 @@ impl Battle {
                     if friendly {
                         if let Some(a) = attacker {
                             let (s, v) = (&self.units[a], &self.units[i]);
-                            let soldier = |u: &Unit| if !u.is_alien_roster() { Some(u.soldier_idx) } else { None };
+                            let soldier = |u: &Unit| if u.is_hearth_soldier() { Some(u.soldier_idx) } else { None };
                             self.incidents.push(Incident {
                                 kind: IncidentKind::FriendlyFire,
                                 turn: self.turn,
@@ -1081,15 +1293,35 @@ impl Battle {
                     let mut kev = Vec::new();
                     self.kill_unit(i, attacker, &mut kev);
                     for ke in kev {
-                        if let ShotEvent::Died { unit, killer, stunned, credited } = ke {
-                            ev.push(ExplosionEvent::UnitDied { unit, killer, stunned, credited });
+                        match ke {
+                            ShotEvent::Died { unit, killer, stunned, credited } => {
+                                ev.push(ExplosionEvent::UnitDied { unit, killer, stunned, credited });
+                            }
+                            ShotEvent::BloatBurst { unit, at, tiles_clouded } => {
+                                ev.push(ExplosionEvent::BloatBurst { unit, at, tiles_clouded });
+                            }
+                            ShotEvent::SpikeBroken { unit } => {
+                                ev.push(ExplosionEvent::SpikeBroken { unit });
+                            }
+                            ShotEvent::CinderSpawned { parent, cinder, at } => {
+                                ev.push(ExplosionEvent::CinderSpawned { parent, cinder, at });
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if dmg > 0 {
+                    let mut spike_ev = Vec::new();
+                    self.damage_maul_spike(i, dmg.min(255) as u8, &mut spike_ev);
+                    for se in spike_ev {
+                        if let ShotEvent::SpikeBroken { unit } = se {
+                            ev.push(ExplosionEvent::SpikeBroken { unit });
                         }
                     }
                 }
                 if friendly {
                     if let Some(a) = attacker {
                         let (s, v) = (&self.units[a], &self.units[i]);
-                        let soldier = |u: &Unit| if !u.is_alien_roster() { Some(u.soldier_idx) } else { None };
+                        let soldier = |u: &Unit| if u.is_hearth_soldier() { Some(u.soldier_idx) } else { None };
                         self.incidents.push(Incident {
                             kind: IncidentKind::FriendlyFire,
                             turn: self.turn,
@@ -1193,6 +1425,15 @@ impl Battle {
                 }
                 ExplosionEvent::UnitDied { unit, killer, stunned, credited } => {
                     self.play_shot(g, &[ShotEvent::Died { unit: *unit, killer: *killer, stunned: *stunned, credited: *credited }]);
+                }
+                ExplosionEvent::BloatBurst { unit, at, tiles_clouded } => {
+                    self.play_shot(g, &[ShotEvent::BloatBurst { unit: *unit, at: *at, tiles_clouded: *tiles_clouded }]);
+                }
+                ExplosionEvent::SpikeBroken { unit } => {
+                    self.play_shot(g, &[ShotEvent::SpikeBroken { unit: *unit }]);
+                }
+                ExplosionEvent::CinderSpawned { parent, cinder, at } => {
+                    self.play_shot(g, &[ShotEvent::CinderSpawned { parent: *parent, cinder: *cinder, at: *at }]);
                 }
                 ExplosionEvent::TileCloud { .. } | ExplosionEvent::FriendlyMorale { .. } => {}
             }
@@ -1526,27 +1767,499 @@ impl Battle {
         self.refresh_move_tiles();
     }
 
-    /// Package 1c per-creature AI behaviour hook called at the top of each hostile unit's step in
-    /// `update_ai`. Returns `true` when a species-specific override handled the unit's turn, or
-    /// `false` to fall through to standard AI (default until Package 4 creature rules land).
-    pub(crate) fn apply_creature_ai_hook(&mut self, _data: &GameData, unit_idx: usize) -> bool {
-        if unit_idx >= self.units.len() || !self.units[unit_idx].alive || !self.units[unit_idx].is_alien_roster() {
+    /// Zero-dice Kite target paint: marks the closest visible unclouded `Side::Player` unit (`marked_by_kite = true`).
+    pub fn kite_mark_visible_target(&mut self, kite_idx: usize) -> Option<usize> {
+        if self.underwater || kite_idx >= self.units.len() {
+            return None;
+        }
+        let k = &self.units[kite_idx];
+        if !k.alive || k.status.buried || !k.is_alien_species() || k.alien_kind != 1 {
+            return None;
+        }
+        let (kx, ky) = (k.x.round() as i32, k.y.round() as i32);
+        let mut best: Option<(usize, f32)> = None;
+        for (j, u) in self.units.iter().enumerate() {
+            if j == kite_idx || !u.alive || u.status.buried || u.side != Side::Player {
+                continue;
+            }
+            let (tx, ty) = (u.x.round() as i32, u.y.round() as i32);
+            if !in_bounds(tx, ty) {
+                continue;
+            }
+            let tt = &self.tiles[tile_idx(tx, ty)];
+            if tt.smoke_density() > 0 || tt.choke() > 0 {
+                continue;
+            }
+            if !self.los(kx, ky, tx, ty) {
+                continue;
+            }
+            let d2 = (u.x - k.x).powi(2) + (u.y - k.y).powi(2);
+            if best.map(|(_, bd)| d2 < bd).unwrap_or(true) {
+                best = Some((j, d2));
+            }
+        }
+        if let Some((ti, _)) = best {
+            self.units[ti].status.marked_by_kite = true;
+            Some(ti)
+        } else {
+            None
+        }
+    }
+
+    /// True when `corpse_idx` is a fallen/KO'd organic body that `eater_idx` (Maul `3` or Cinder `10`) can devour.
+    pub fn can_creature_eat_corpse(&self, eater_idx: usize, corpse_idx: usize) -> bool {
+        if self.underwater || eater_idx >= self.units.len() || corpse_idx >= self.units.len() || eater_idx == corpse_idx {
             return false;
         }
-        match (self.underwater, self.units[unit_idx].alien_kind) {
-            (false, 0) => false,  // Tender
-            (false, 1) => false,  // Kite
-            (false, 2) => false,  // Lash
-            (false, 3) => false,  // Maul
-            (false, 4) => false,  // Regent
-            (false, 5) => false,  // Brooder
-            (false, 6) => false,  // Lathe
-            (false, 7) => false,  // Gorger
-            (false, 8) => false,  // Reserved (former Trestle)
-            (false, 9) => false,  // Bloat
-            (false, 10) => false, // Cinder
-            _ => false,
+        let eater = &self.units[eater_idx];
+        let corpse = &self.units[corpse_idx];
+        if !eater.alive || !eater.is_alien_species() || !matches!(eater.alien_kind, 3 | 10) {
+            return false;
         }
+        if corpse.alive || corpse.status.consumed {
+            return false;
+        }
+        if corpse.is_alien_species() && is_machine_wreck_kind(self.underwater, corpse.alien_kind) {
+            return false;
+        }
+        if eater.alien_kind == 10 && corpse.is_alien_species() && corpse.alien_kind == 3 {
+            return false;
+        }
+        true
+    }
+
+    /// Pure window-free corpse consumption for Maul (`3`) and Cinder (`10`). Costs `8` TU, draws zero dice,
+    /// sets `corpse.status.consumed = true` and `corpse.hp = 0` (so eaten stun-KO soldiers become KIA),
+    /// increments `eater.status.fullness`, and grows Cinders (`growth += 1`, `+8` HP, `+6` melee).
+    pub fn resolve_eat_corpse(&mut self, eater_idx: usize, corpse_idx: usize) -> bool {
+        if !self.can_creature_eat_corpse(eater_idx, corpse_idx) {
+            return false;
+        }
+        if self.units[eater_idx].tu < 8.0 {
+            return false;
+        }
+        let (ex, ey) = self.square_of(eater_idx);
+        let (cx, cy) = self.square_of(corpse_idx);
+        if (ex - cx).abs().max((ey - cy).abs()) > 1 {
+            return false;
+        }
+        self.units[eater_idx].tu = (self.units[eater_idx].tu - 8.0).max(0.0);
+        if (cx, cy) != (ex, ey) {
+            self.units[eater_idx].facing = facing_angle((cx - ex) as f32, (cy - ey) as f32);
+        }
+        self.units[corpse_idx].status.consumed = true;
+        self.units[corpse_idx].hp = 0;
+        self.units[eater_idx].status.fullness = self.units[eater_idx].status.fullness.saturating_add(1);
+        if self.units[eater_idx].alien_kind == 10 {
+            self.units[eater_idx].status.growth = self.units[eater_idx].status.growth.saturating_add(1);
+            self.units[eater_idx].max_hp += CINDER_GROWTH_HP;
+            self.units[eater_idx].hp = (self.units[eater_idx].hp + CINDER_GROWTH_HP).min(self.units[eater_idx].max_hp);
+            if in_bounds(ex, ey) {
+                let tidx = tile_idx(ex, ey);
+                self.tiles[tidx].fire = self.tiles[tidx].fire.max(CINDER_TRAIL_FIRE);
+            }
+            if in_bounds(cx, cy) {
+                let cidx = tile_idx(cx, cy);
+                self.tiles[cidx].fire = self.tiles[cidx].fire.max(CINDER_TRAIL_FIRE);
+            }
+        }
+        true
+    }
+
+    /// Pure window-free Maul magma blast (`MAUL_MAGMA_RANGE = 7`, `MAUL_MAGMA_POWER = 44`, `dtype = 1`, `28` TU).
+    pub fn resolve_maul_magma_blast(&mut self, data: &GameData, maul_idx: usize, tx: i32, ty: i32) -> Vec<ExplosionEvent> {
+        if self.underwater || maul_idx >= self.units.len() || !in_bounds(tx, ty) {
+            return Vec::new();
+        }
+        let u = &self.units[maul_idx];
+        if !u.alive || !u.is_alien_species() || u.alien_kind != 3 || u.tu < MAUL_MAGMA_TU as f32 {
+            return Vec::new();
+        }
+        let (mx, my) = self.square_of(maul_idx);
+        let dist = (((tx - mx).pow(2) + (ty - my).pow(2)) as f32).sqrt();
+        if dist > MAUL_MAGMA_RANGE as f32 + 0.25 || !self.los(mx, my, tx, ty) {
+            return Vec::new();
+        }
+        self.units[maul_idx].tu -= MAUL_MAGMA_TU as f32;
+        if (tx, ty) != (mx, my) {
+            self.units[maul_idx].facing = facing_angle((tx - mx) as f32, (ty - my) as f32);
+        }
+        self.shots_fired += 1;
+        self.resolve_explosion(data, tx, ty, MAUL_MAGMA_POWER, 1, Some(maul_idx))
+    }
+
+    fn is_ai_foe_of(&self, my_side: Side, other: &Unit) -> bool {
+        if !other.alive || other.status.buried {
+            return false;
+        }
+        match my_side {
+            Side::Wild => other.side != Side::Wild,
+            Side::Alien => matches!(other.side, Side::Player | Side::Wild),
+            Side::Player => other.is_player_hostile(),
+            Side::Civilian => false,
+        }
+    }
+
+    fn nearest_ai_foe(&self, unit_idx: usize, require_los: bool) -> Option<(usize, f32)> {
+        let u = self.units.get(unit_idx)?;
+        let (ux, uy) = (u.x.round() as i32, u.y.round() as i32);
+        let mut best: Option<(usize, f32)> = None;
+        for (j, other) in self.units.iter().enumerate() {
+            if j == unit_idx || !self.is_ai_foe_of(u.side, other) {
+                continue;
+            }
+            if require_los && !self.los(ux, uy, other.x.round() as i32, other.y.round() as i32) {
+                continue;
+            }
+            let d = ((other.x - u.x).powi(2) + (other.y - u.y).powi(2)).sqrt();
+            if best.map(|(_, bd)| d < bd).unwrap_or(true) {
+                best = Some((j, d));
+            }
+        }
+        best
+    }
+
+    fn nearest_edible_corpse(&self, eater_idx: usize, max_chebyshev: i32) -> Option<(usize, i32)> {
+        let (ex, ey) = self.square_of(eater_idx);
+        let mut best: Option<(usize, i32)> = None;
+        for j in 0..self.units.len() {
+            if !self.can_creature_eat_corpse(eater_idx, j) {
+                continue;
+            }
+            let (cx, cy) = self.square_of(j);
+            let cd = (cx - ex).abs().max((cy - ey).abs());
+            if cd <= max_chebyshev && best.map(|(_, bd)| cd < bd).unwrap_or(true) {
+                best = Some((j, cd));
+            }
+        }
+        best
+    }
+
+    /// Pure window-free Package 4 creature AI step shared by `update_ai`, `resolve_wild_unit_step`,
+    /// unit tests, and `src/bench.rs`. Never touches `self.fx` or `Game`.
+    pub fn resolve_creature_ai_step(&mut self, data: &GameData, unit_idx: usize) -> CreatureAiOutcome {
+        let mut out = CreatureAiOutcome::default();
+        if self.underwater || unit_idx >= self.units.len() || !self.units[unit_idx].alive || !self.units[unit_idx].is_alien_species() {
+            return out;
+        }
+        match self.units[unit_idx].alien_kind {
+            // Kite (`1`): zero-dice target mark, then fall through (`handled = false`) to standard ranged AI.
+            1 => {
+                self.kite_mark_visible_target(unit_idx);
+                out
+            }
+            // Lash (`2`): direct-LOS sniper shot, or indirect Kite-spotted shot when direct LOF is blocked!
+            2 => {
+                out.handled = true;
+                let try_lash_fire = |b: &mut Self, out: &mut CreatureAiOutcome| -> bool {
+                    let direct = b.nearest_ai_foe(unit_idx, true).map(|(ti, _)| ti);
+                    let spotted = if direct.is_none() {
+                        (0..b.units.len())
+                            .filter(|&j| {
+                                b.is_ai_foe_of(b.units[unit_idx].side, &b.units[j])
+                                    && b.is_spotted_by_kite(j)
+                                    && !b.shot_odds(data, unit_idx, j, ShotMode::Snap).blocked
+                            })
+                            .min_by(|&a, &c| {
+                                let da = (b.units[a].x - b.units[unit_idx].x).powi(2) + (b.units[a].y - b.units[unit_idx].y).powi(2);
+                                let dc = (b.units[c].x - b.units[unit_idx].x).powi(2) + (b.units[c].y - b.units[unit_idx].y).powi(2);
+                                da.partial_cmp(&dc).unwrap_or(std::cmp::Ordering::Equal)
+                            })
+                    } else {
+                        None
+                    };
+                    if let Some(ti) = direct.or(spotted) {
+                        let wd = &data.weapons[b.units[unit_idx].weapon];
+                        let it = data.item(wd.game, wd.item);
+                        let aimed_cost = tu_cost(b.units[unit_idx].max_tu as i32, it.tu[ShotMode::Aimed.idx()]);
+                        let mode = if it.acc[ShotMode::Aimed.idx()] > 0 && b.units[unit_idx].tu >= aimed_cost as f32 {
+                            ShotMode::Aimed
+                        } else {
+                            ShotMode::Snap
+                        };
+                        let sev = b.resolve_shot(data, unit_idx, ti, mode);
+                        let fired = sev.iter().any(|e| matches!(e, ShotEvent::Fired { .. }));
+                        out.shots.extend(sev);
+                        return fired;
+                    }
+                    false
+                };
+                if !try_lash_fire(self, &mut out) {
+                    if let Some((fi, _)) = self.nearest_ai_foe(unit_idx, false) {
+                        let from = self.square_of(unit_idx);
+                        let goal = self.square_of(fi);
+                        let path: Vec<(i32, i32)> = self.path_toward(from, goal, self.units[unit_idx].tu).into_iter().take(4).collect();
+                        if !path.is_empty() {
+                            let mev = self.resolve_move(data, unit_idx, &path);
+                            out.moves.extend(mev);
+                            if self.units[unit_idx].alive {
+                                let _ = try_lash_fire(self, &mut out);
+                            }
+                        }
+                    }
+                }
+                out
+            }
+            // Maul (`3`): adjacent melee -> feed on corpse within 3 squares -> magma blast (range 7) -> advance.
+            3 => {
+                out.handled = true;
+                if let Some((fi, dist)) = self.nearest_ai_foe(unit_idx, false) {
+                    if dist <= 1.7 {
+                        let mev = self.resolve_melee(data, unit_idx, fi);
+                        if mev.iter().any(|e| matches!(e, ShotEvent::Fired { .. })) {
+                            out.shots.extend(mev);
+                            return out;
+                        }
+                    }
+                }
+                if let Some((ci, cdist)) = self.nearest_edible_corpse(unit_idx, MAUL_FEED_RADIUS) {
+                    if cdist > 1 {
+                        let from = self.square_of(unit_idx);
+                        let csq = self.square_of(ci);
+                        let budget = (self.units[unit_idx].tu - 8.0).max(0.0);
+                        let path = self.path_toward(from, csq, budget);
+                        if !path.is_empty() {
+                            let mev = self.resolve_move(data, unit_idx, &path);
+                            out.moves.extend(mev);
+                        }
+                    }
+                    if self.units[unit_idx].alive && self.resolve_eat_corpse(unit_idx, ci) {
+                        out.corpses_eaten.push(ci);
+                        return out;
+                    }
+                }
+                if let Some((fi, dist)) = self.nearest_ai_foe(unit_idx, true) {
+                    if (1.8..=MAUL_MAGMA_RANGE as f32).contains(&dist) && self.units[unit_idx].tu >= MAUL_MAGMA_TU as f32 {
+                        let (tx, ty) = self.square_of(fi);
+                        let eev = self.resolve_maul_magma_blast(data, unit_idx, tx, ty);
+                        if !eev.is_empty() {
+                            out.explosions.extend(eev);
+                            return out;
+                        }
+                    }
+                }
+                if let Some((fi, _)) = self.nearest_ai_foe(unit_idx, false) {
+                    let from = self.square_of(unit_idx);
+                    let goal = self.square_of(fi);
+                    let path: Vec<(i32, i32)> = self.path_toward(from, goal, self.units[unit_idx].tu).into_iter().take(5).collect();
+                    if !path.is_empty() {
+                        let mev = self.resolve_move(data, unit_idx, &path);
+                        out.moves.extend(mev);
+                    }
+                    if self.units[unit_idx].alive {
+                        if let Some((nfi, ndist)) = self.nearest_ai_foe(unit_idx, false) {
+                            if ndist <= 1.7 {
+                                let sev = self.resolve_melee(data, unit_idx, nfi);
+                                out.shots.extend(sev);
+                                return out;
+                            }
+                        }
+                        if let Some((nfi, ndist)) = self.nearest_ai_foe(unit_idx, true) {
+                            if (1.8..=MAUL_MAGMA_RANGE as f32).contains(&ndist) && self.units[unit_idx].tu >= MAUL_MAGMA_TU as f32 {
+                                let (tx, ty) = self.square_of(nfi);
+                                let eev = self.resolve_maul_magma_blast(data, unit_idx, tx, ty);
+                                out.explosions.extend(eev);
+                            }
+                        }
+                    }
+                }
+                out
+            }
+            // Gorger (`7`): stalks underground at ambush pace until within lunge distance, then erupts for 85-power jaws.
+            7 => {
+                out.handled = true;
+                let Some((fi, dist)) = self.nearest_ai_foe(unit_idx, false) else { return out };
+                if dist > 1.7 {
+                    let from = self.square_of(unit_idx);
+                    let goal = self.square_of(fi);
+                    let full_path = self.path_toward(from, goal, self.units[unit_idx].tu);
+                    let path: Vec<(i32, i32)> = if self.units[unit_idx].status.buried && dist > 5.5 {
+                        full_path.into_iter().take(6).collect()
+                    } else {
+                        full_path
+                    };
+                    if !path.is_empty() {
+                        let mev = self.resolve_move(data, unit_idx, &path);
+                        out.moves.extend(mev);
+                    }
+                }
+                if self.units[unit_idx].alive {
+                    while let Some((nfi, ndist)) = self.nearest_ai_foe(unit_idx, false) {
+                        if ndist > 1.7 {
+                            break;
+                        }
+                        self.units[unit_idx].status.buried = false;
+                        let sev = self.resolve_melee(data, unit_idx, nfi);
+                        let fired = sev.iter().any(|e| matches!(e, ShotEvent::Fired { .. }));
+                        out.shots.extend(sev);
+                        if !fired || !self.units[unit_idx].alive {
+                            break;
+                        }
+                    }
+                }
+                out
+            }
+            // Bloat (`9`): closes on foes and ruptures into a radius-2.5 choking smoke cloud when adjacent!
+            9 => {
+                out.handled = true;
+                let adjacent_foe = |b: &Self| -> bool {
+                    let (bx, by) = b.square_of(unit_idx);
+                    b.units.iter().enumerate().any(|(j, u)| {
+                        j != unit_idx
+                            && b.is_ai_foe_of(b.units[unit_idx].side, u)
+                            && ((u.x.round() as i32 - bx).abs().max((u.y.round() as i32 - by).abs()) <= 1)
+                    })
+                };
+                if adjacent_foe(self) {
+                    self.units[unit_idx].hp = 0;
+                    self.kill_unit(unit_idx, None, &mut out.shots);
+                    return out;
+                }
+                if let Some((fi, _)) = self.nearest_ai_foe(unit_idx, false) {
+                    let from = self.square_of(unit_idx);
+                    let goal = self.square_of(fi);
+                    let path = self.path_toward(from, goal, self.units[unit_idx].tu);
+                    if !path.is_empty() {
+                        let mev = self.resolve_move(data, unit_idx, &path);
+                        out.moves.extend(mev);
+                    }
+                    if self.units[unit_idx].alive && adjacent_foe(self) {
+                        self.units[unit_idx].hp = 0;
+                        self.kill_unit(unit_idx, None, &mut out.shots);
+                    }
+                }
+                out
+            }
+            // Cinder (`10`): leaves fire >= 3 trail, devours non-Maul corpses to grow, and attacks nearest living non-Wild unit.
+            10 => {
+                out.handled = true;
+                let (sx, sy) = self.square_of(unit_idx);
+                if in_bounds(sx, sy) {
+                    let tidx = tile_idx(sx, sy);
+                    self.tiles[tidx].fire = self.tiles[tidx].fire.max(CINDER_TRAIL_FIRE);
+                }
+                if let Some((ci, 0..=1)) = self.nearest_edible_corpse(unit_idx, 1) {
+                    if self.resolve_eat_corpse(unit_idx, ci) {
+                        out.corpses_eaten.push(ci);
+                    }
+                }
+                if self.units[unit_idx].alive {
+                    if let Some((fi, dist)) = self.nearest_ai_foe(unit_idx, false) {
+                        if dist <= 1.7 {
+                            let sev = self.resolve_melee(data, unit_idx, fi);
+                            if sev.iter().any(|e| matches!(e, ShotEvent::Fired { .. })) {
+                                out.shots.extend(sev);
+                                return out;
+                            }
+                        }
+                    }
+                }
+                if self.units[unit_idx].alive {
+                    let corpse_goal = self.nearest_edible_corpse(unit_idx, 5).map(|(ci, _)| (Some(ci), self.square_of(ci)));
+                    let foe_goal = self.nearest_ai_foe(unit_idx, false).map(|(fi, _)| (None, self.square_of(fi)));
+                    if let Some((maybe_ci, goal)) = corpse_goal.or(foe_goal) {
+                        let from = self.square_of(unit_idx);
+                        let budget = if maybe_ci.is_some() { (self.units[unit_idx].tu - 8.0).max(0.0) } else { self.units[unit_idx].tu };
+                        let path = self.path_toward(from, goal, budget);
+                        if !path.is_empty() {
+                            let mev = self.resolve_move(data, unit_idx, &path);
+                            out.moves.extend(mev);
+                        }
+                        if self.units[unit_idx].alive {
+                            if let Some(ci) = maybe_ci {
+                                if self.resolve_eat_corpse(unit_idx, ci) {
+                                    out.corpses_eaten.push(ci);
+                                }
+                            }
+                            if let Some((nfi, ndist)) = self.nearest_ai_foe(unit_idx, false) {
+                                if ndist <= 1.7 {
+                                    let sev = self.resolve_melee(data, unit_idx, nfi);
+                                    out.shots.extend(sev);
+                                }
+                            }
+                        }
+                    }
+                }
+                out
+            }
+            _ => out,
+        }
+    }
+
+    /// Pure window-free AI step for a single `Side::Wild` unit (broken-spike Maul, Cinder, or any wild creature),
+    /// hunting the nearest living non-`Side::Wild` unit (`Player`, `Alien`, or `Civilian`).
+    pub fn resolve_wild_unit_step(&mut self, data: &GameData, unit_idx: usize) -> CreatureAiOutcome {
+        if unit_idx >= self.units.len() || !self.units[unit_idx].alive || self.units[unit_idx].side != Side::Wild || self.units[unit_idx].tu <= 0.0 {
+            return CreatureAiOutcome::default();
+        }
+        let mut out = self.resolve_creature_ai_step(data, unit_idx);
+        if out.handled {
+            return out;
+        }
+        out.handled = true;
+        if let Some((fi, dist)) = self.nearest_ai_foe(unit_idx, false) {
+            if dist <= 1.7 && self.can_melee_sidearm(data, unit_idx) {
+                let sev = self.resolve_melee(data, unit_idx, fi);
+                out.shots.extend(sev);
+                return out;
+            }
+            if !self.shot_odds(data, unit_idx, fi, ShotMode::Snap).blocked {
+                let sev = self.resolve_shot(data, unit_idx, fi, ShotMode::Snap);
+                if sev.iter().any(|e| matches!(e, ShotEvent::Fired { .. })) {
+                    out.shots.extend(sev);
+                    return out;
+                }
+            }
+            let from = self.square_of(unit_idx);
+            let goal = self.square_of(fi);
+            let path = self.path_toward(from, goal, self.units[unit_idx].tu);
+            if !path.is_empty() {
+                let mev = self.resolve_move(data, unit_idx, &path);
+                out.moves.extend(mev);
+            }
+            if self.units[unit_idx].alive {
+                if let Some((nfi, ndist)) = self.nearest_ai_foe(unit_idx, false) {
+                    if ndist <= 1.7 && self.can_melee_sidearm(data, unit_idx) {
+                        let sev = self.resolve_melee(data, unit_idx, nfi);
+                        out.shots.extend(sev);
+                    } else if !self.shot_odds(data, unit_idx, nfi, ShotMode::Snap).blocked {
+                        let sev = self.resolve_shot(data, unit_idx, nfi, ShotMode::Snap);
+                        out.shots.extend(sev);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn play_creature_ai_outcome(&mut self, g: &mut Game, unit_idx: usize, out: &CreatureAiOutcome) {
+        for m in &out.moves {
+            if let MoveEvent::ReactionShot { reactor, events, .. } = m {
+                let rname = self.units[*reactor].name.clone();
+                self.log(format!("{} REACTION FIRE!", rname), AMBER);
+                self.play_shot(g, events);
+            }
+        }
+        if !out.corpses_eaten.is_empty() && unit_idx < self.units.len() {
+            let p = self.chest_pos(unit_idx);
+            let ename = self.units[unit_idx].name.clone();
+            self.effects.push(Effect::Text { p, text: "DEVOURS CORPSE!".into(), color: AMBER, t: 0.0, life: 1.0 });
+            self.log(format!("{} DEVOURS A FALLEN BODY!", ename), AMBER);
+        }
+        if !out.shots.is_empty() {
+            self.play_shot(g, &out.shots);
+        }
+        if !out.explosions.is_empty() {
+            self.play_explosion(g, &out.explosions);
+        }
+    }
+
+    /// Package 1c / Package 4 per-creature AI behaviour hook.
+    /// For Kite (`1`), performs the zero-dice target mark and returns `false` so standard ranged AI runs;
+    /// for Tender (`0`) and non-Slice-1 species, returns `false` with zero dice; for Slice-1 custom AI
+    /// species (`2, 3, 7, 9, 10`), executes `resolve_creature_ai_step` and returns `true`.
+    pub(crate) fn apply_creature_ai_hook(&mut self, data: &GameData, unit_idx: usize) -> bool {
+        self.resolve_creature_ai_step(data, unit_idx).handled
     }
 
     pub(super) fn alien_fire(&mut self, g: &mut Game, ai: usize, ti: usize) {
@@ -1562,13 +2275,50 @@ impl Battle {
     pub(super) fn update_ai(&mut self, g: &mut Game, dt: f32) {
         if self.phase != Phase::Alien { return; }
         self.alien_timer += dt;
-        let any_path = self.units.iter().any(|u| u.side == Side::Alien && !u.path.is_empty());
+        let any_path = self.units.iter().any(|u| matches!(u.side, Side::Alien | Side::Wild) && !u.path.is_empty());
         if any_path { return; }
+
+        if self.alien_step >= WILD_AI_STEP_BIT {
+            let wi = self.alien_step - WILD_AI_STEP_BIT;
+            if wi >= self.units.len() {
+                self.start_player_turn(g);
+                return;
+            }
+            if self.alien_timer < 0.32 { return; }
+            self.alien_timer = 0.0;
+            self.alien_step += 1;
+            if wi >= self.units.len() || !self.units[wi].alive || self.units[wi].side != Side::Wild || self.units[wi].tu <= 0.0 {
+                return;
+            }
+            self.flush_move_visuals(g);
+            let out = self.resolve_wild_unit_step(&g.data, wi);
+            self.play_creature_ai_outcome(g, wi, &out);
+            self.compute_visibility();
+            self.check_end();
+            return;
+        }
+
         if self.alien_step >= self.units.len() {
             for idx in 0..self.units.len() {
                 if self.units[idx].side == Side::Alien && self.units[idx].alive && self.can_overwatch(&g.data, idx) {
                     self.units[idx].overwatch = true;
                 }
+            }
+            self.check_end();
+            if self.phase != Phase::Alien {
+                return;
+            }
+            if self.has_wild_turn_units() {
+                self.flush_move_visuals(g);
+                let wev = self.resolve_turn_start(Side::Wild);
+                self.play_turn_events(g, &wev);
+                if self.alive_wild() > 0 {
+                    self.log("WILD CREATURES RAMPAGE!", AMBER);
+                }
+                self.alien_step = WILD_AI_STEP_BIT;
+                self.alien_timer = 0.0;
+                self.check_end();
+                return;
             }
             self.start_player_turn(g);
             return;
@@ -1580,17 +2330,20 @@ impl Battle {
         if i >= self.units.len() || !self.units[i].alive || self.units[i].side != Side::Alien || self.units[i].tu <= 0.0 {
             return;
         }
-        if self.apply_creature_ai_hook(&g.data, i) {
+        let creature_out = self.resolve_creature_ai_step(&g.data, i);
+        if creature_out.handled {
+            self.flush_move_visuals(g);
+            self.play_creature_ai_outcome(g, i, &creature_out);
             self.compute_visibility();
             self.check_end();
-            if i < self.units.len() && self.units[i].alive && self.can_overwatch(&g.data, i) {
+            if i < self.units.len() && self.units[i].alive && self.units[i].side == Side::Alien && self.can_overwatch(&g.data, i) {
                 self.units[i].overwatch = true;
             }
             return;
         }
         let mut best: Option<(usize, f32)> = None;
         for j in 0..self.units.len() {
-            if self.units[j].side != Side::Player || !self.units[j].alive { continue; }
+            if !self.is_ai_foe_of(Side::Alien, &self.units[j]) { continue; }
             let d = ((self.units[j].x - self.units[i].x).powi(2) + (self.units[j].y - self.units[i].y).powi(2)).sqrt();
             if !self.los(self.units[i].x.round() as i32, self.units[i].y.round() as i32, self.units[j].x.round() as i32, self.units[j].y.round() as i32) { continue; }
             if best.map(|b| d < b.1).unwrap_or(true) { best = Some((j, d)); }
@@ -1654,6 +2407,9 @@ impl Battle {
                 if !path.is_empty() {
                     let steps: Vec<(i32, i32)> = path.into_iter().take(4).collect();
                     self.start_move(&g.data, i, &steps);
+                    if !self.underwater && i < self.units.len() && self.units[i].alive && self.units[i].alien_kind == 1 {
+                        self.kite_mark_visible_target(i);
+                    }
                 }
             }
         }
@@ -1698,6 +2454,34 @@ impl Battle {
             if !self.can_overwatch(data, mover) {
                 self.units[mover].overwatch = false;
             }
+            if !self.underwater && self.units[mover].is_alien_species() && self.units[mover].alien_kind == 10 && in_bounds(tx, ty) {
+                let tidx = tile_idx(tx, ty);
+                self.tiles[tidx].fire = self.tiles[tidx].fire.max(CINDER_TRAIL_FIRE);
+            }
+            // Deterministic footstep proximity sense (`GORGER_SENSE_RADIUS = 2`, zero dice rolls).
+            let r2 = GORGER_SENSE_RADIUS * GORGER_SENSE_RADIUS;
+            let mover_side = self.units[mover].side;
+            if self.units[mover].status.buried {
+                let near_foe = self.units.iter().enumerate().any(|(j, u)| {
+                    j != mover
+                        && u.alive
+                        && !u.status.buried
+                        && u.side != mover_side
+                        && ((u.x.round() as i32 - tx).pow(2) + (u.y.round() as i32 - ty).pow(2) <= r2)
+                });
+                if near_foe {
+                    self.units[mover].status.buried = false;
+                }
+            } else {
+                for j in 0..self.units.len() {
+                    if j != mover && self.units[j].alive && self.units[j].status.buried && self.units[j].side != mover_side {
+                        let (gx, gy) = self.square_of(j);
+                        if (gx - tx).pow(2) + (gy - ty).pow(2) <= r2 {
+                            self.units[j].status.buried = false;
+                        }
+                    }
+                }
+            }
             self.compute_visibility();
             ev.push(MoveEvent::Step {
                 unit: mover,
@@ -1707,13 +2491,16 @@ impl Battle {
             });
             prev = (tx, ty);
 
+            if self.units[mover].status.buried {
+                continue;
+            }
+
             // Symmetric OVERWATCH reaction fire: sort eligible opposing overwatch reactors by
             // descending reaction score (`reactions * tu / max_tu`), up to 2 distinct reactors per step.
             let mover_score = reaction_score(&self.units[mover]);
-            let mover_side = self.units[mover].side;
             let mut candidates: Vec<(usize, i32)> = Vec::new();
             for i in 0..self.units.len() {
-                if i == mover || !self.units[i].alive || self.units[i].side == mover_side {
+                if i == mover || !self.units[i].alive || !opposes_for_overwatch(self.units[i].side, mover_side) {
                     continue;
                 }
                 if !self.units[i].overwatch || !self.can_overwatch(data, i) {
@@ -2015,10 +2802,16 @@ impl Battle {
         if is_key_pressed(KeyCode::Space) { self.withdraw_armed = false; self.end_player_turn(g); }
         if is_key_pressed(KeyCode::R) { self.withdraw_armed = false; self.reload_selected(g); }
         if is_key_pressed(KeyCode::H) { self.withdraw_armed = false; self.use_trauma_kit(&g.data, self.selected); }
+        if self.phase == Phase::Player && is_key_pressed(KeyCode::C) {
+            self.withdraw_armed = false;
+            g.audio.play_click();
+            let sel = self.selected;
+            self.radar_scan(g, sel);
+        }
         if self.phase == Phase::Player && is_key_pressed(KeyCode::F) {
             self.withdraw_armed = false;
             if let Some(ti) = self.unit_at(self.hover.0, self.hover.1) {
-                if self.units[ti].side == Side::Alien {
+                if self.units[ti].is_player_hostile() && !self.units[ti].status.buried {
                     let sel = self.selected;
                     self.melee(g, sel, ti);
                 }
@@ -2052,7 +2845,7 @@ impl Battle {
             if self.time - self.rmb_press < 0.4 {
                 self.withdraw_armed = false;
                 if let Some(ti) = self.unit_at(self.hover.0, self.hover.1) {
-                    if self.units[ti].side == Side::Alien && self.phase == Phase::Player {
+                    if self.units[ti].is_player_hostile() && !self.units[ti].status.buried && self.phase == Phase::Player {
                         let sel = self.selected;
                         if sel < self.units.len() && g.data.weapons[self.units[sel].weapon].cat == Cat::Melee {
                             self.melee(g, sel, ti);
@@ -2084,7 +2877,7 @@ impl Battle {
             self.fire_clicked = false;
             g.audio.play_click();
             if let Some(ti) = self.unit_at(self.hover.0, self.hover.1) {
-                if self.units[ti].side == Side::Alien && self.phase == Phase::Player {
+                if self.units[ti].is_player_hostile() && !self.units[ti].status.buried && self.phase == Phase::Player {
                     let sel = self.selected;
                     if sel < self.units.len() && g.data.weapons[self.units[sel].weapon].cat == Cat::Melee {
                         self.melee(g, sel, ti);
@@ -2101,7 +2894,7 @@ impl Battle {
             g.audio.play_click();
             if self.phase == Phase::Player {
                 if let Some(ti) = self.unit_at(self.hover.0, self.hover.1) {
-                    if self.units[ti].side == Side::Alien {
+                    if self.units[ti].is_player_hostile() && !self.units[ti].status.buried {
                         let sel = self.selected;
                         self.melee(g, sel, ti);
                     }
@@ -2211,8 +3004,9 @@ pub(super) fn reaction_score(u: &Unit) -> i32 {
     (u.reactions * u.tu.round() as i32) / (u.max_tu.round() as i32).max(1)
 }
 
-pub(crate) fn alien_def(data: &GameData, underwater: bool, kind: u8, _tier: u32) -> AlienKind {
+pub(crate) fn alien_def(data: &GameData, underwater: bool, kind: u8, tier: u32) -> AlienKind {
     let widx = |n: &str| data.weapons.iter().position(|w| w.name == n).unwrap_or(0);
+    let cinder_hp = 34 + (tier as i32) * 4;
     // name, hp, tu, reactions, accuracy, armour F/L/R/Rr/U, class, psi str/skill, weapon, body, accent, scale, melee, float
     let rec = if underwater {
         match kind {
@@ -2232,7 +3026,7 @@ pub(crate) fn alien_def(data: &GameData, underwater: bool, kind: u8, _tier: u32)
             0 => ("Tender", 24, 62, 52, 45, [2,2,2,1,0], 1, 55, 0, "ARC STYLUS", [0.44,0.48,0.40], [0.60,0.68,0.44], 0.86, 0, false),
             1 => ("Kite", 30, 66, 68, 48, [5,4,4,3,8], 4, 20, 0, "ARC CUTTER", [0.46,0.44,0.38], [0.66,0.56,0.42], 0.96, 0, true),
             2 => ("Lash", 52, 48, 55, 55, [16,14,14,12,8], 5, 30, 0, "ARC CUTTER", [0.36,0.44,0.30], [0.58,0.70,0.34], 1.00, 0, false),
-            3 => ("Maul", 110, 52, 50, 62, [24,20,20,16,8], 7, 25, 0, "ARC TORCH", [0.40,0.40,0.30], [0.62,0.54,0.32], 1.10, 0, false),
+            3 => ("Maul", 110, 52, 50, 62, [24,20,20,16,8], 7, 25, 0, "NATURAL WEAPON", [0.40,0.40,0.30], [0.62,0.54,0.32], 1.10, 64, false),
             4 => ("Regent", 48, 60, 70, 55, [30,26,26,22,18], 6, 60, 38, "ARC CUTTER", [0.52,0.52,0.54], [0.72,0.74,0.82], 1.04, 0, false),
             5 => ("Brooder", 84, 96, 66, 100, [30,26,26,22,14], 9, 40, 0, "NATURAL WEAPON", [0.38,0.30,0.22], [0.66,0.48,0.26], 1.02, 75, false),
             6 => ("Lathe", 105, 58, 58, 76, [32,28,28,24,20], 12, 95, 0, "ARC TORCH", [0.52,0.54,0.56], [0.78,0.80,0.84], 1.12, 0, true),
@@ -2240,7 +3034,7 @@ pub(crate) fn alien_def(data: &GameData, underwater: bool, kind: u8, _tier: u32)
             // Reserved slot (Package 1b: Trestle removed from land spawns; kept to preserve fixed-order kind indices).
             8 => ("Trestle", 115, 50, 52, 78, [120,100,100,70,60], 11, 95, 0, "ARC TORCH", [0.46,0.48,0.50], [0.70,0.74,0.78], 1.24, 0, false),
             9 => ("Bloat", 60, 64, 38, 60, [14,14,14,14,14], 4, 35, 0, "ARC STYLUS", [0.50,0.40,0.34], [0.74,0.58,0.36], 0.84, 0, true),
-            10 => ("Cinder", 95, 34, 30, 85, [60,48,48,40,15], 8, 80, 0, "NATURAL WEAPON", [0.42,0.38,0.30], [0.66,0.58,0.42], 0.95, 70, false),
+            10 => ("Cinder", cinder_hp, 76, 58, 62, [22,20,20,18,12], 6, 80, 0, "NATURAL WEAPON", [0.44,0.24,0.14], [0.96,0.48,0.14], 0.55, 46, false),
             _ => ("Tender", 24, 62, 52, 45, [2,2,2,1,0], 1, 55, 0, "ARC STYLUS", [0.44,0.48,0.40], [0.60,0.68,0.44], 0.86, 0, false),
         }
     };
@@ -2250,7 +3044,7 @@ pub(crate) fn alien_def(data: &GameData, underwater: bool, kind: u8, _tier: u32)
         tu: rec.2,
         reactions: rec.3,
         acc: rec.4,
-        armor: rec.5[0],
+        armor: if !underwater && kind == 10 { 20 } else { rec.5[0] },
         armor_locs: rec.5,
         armor_class: rec.6,
         bravery_mod: 3,
@@ -2356,7 +3150,7 @@ impl Battle {
             self.units[i].vis_reactions.clear();
         }
         for (i, u) in self.units.iter().enumerate() {
-            if u.is_alien_roster() || u.hp <= 0 {
+            if !u.is_hearth_soldier() || u.hp <= 0 {
                 continue;
             }
             if u.mind_controlled {
@@ -2413,14 +3207,17 @@ impl Battle {
     /// 3. Killed in action (`u.hp <= 0`): marked `s.dead = true; s.hp = 0`.
     pub fn resolve_post_battle_outcome(&self, soldiers: &mut [Soldier]) -> PostBattleOutcome {
         let victory = self.phase == Phase::Victory && !self.withdrawn;
-        let kills = self.units.iter()
-            .filter(|u| u.is_alien_roster() && !u.alive && !u.is_stun_knockout())
-            .count() as u32;
+        let is_slain_species = |u: &Unit| {
+            u.is_alien_species() && !u.alive && (!u.is_stun_knockout() || self.is_non_capturable_species(u))
+        };
+        let kills = self.units.iter().filter(|u| is_slain_species(u)).count() as u32;
         let mut live_captured = Vec::new();
         let mut loot = BattleLoot::default();
         if victory {
             for u in self.units.iter().filter(|u| {
-                u.is_alien_roster() && ((!u.alive && u.is_stun_knockout()) || (u.alive && u.mind_controlled))
+                u.is_alien_species()
+                    && !self.is_non_capturable_species(u)
+                    && ((!u.alive && u.is_stun_knockout()) || (u.alive && u.mind_controlled))
             }) {
                 live_captured.push(CapturedAlienSpec {
                     kind: u.alien_kind,
@@ -2439,7 +3236,7 @@ impl Battle {
             loot.glow_or_brine = (if self.mission.raid { BASE_RAID_GLOW } else { BASE_CORE_GLOW })
                 + if self.underwater { 0 } else { pool_tiles as i32 * GLOW_PER_POOL_TILE };
 
-            for u in self.units.iter().filter(|u| u.is_alien_roster() && !u.alive && !u.is_stun_knockout()) {
+            for u in self.units.iter().filter(|u| is_slain_species(u) && !u.status.consumed) {
                 let kind = u.alien_kind.min(11);
                 loot.corpses_by_kind[kind] = loot.corpses_by_kind[kind].saturating_add(1);
                 loot.spine_or_nacre += if is_machine_wreck_kind(self.underwater, u.alien_kind) {
@@ -2470,7 +3267,7 @@ impl Battle {
         let mut kia = 0u32;
         let mut deployed_survivors = Vec::new();
         let mut lost_alive = Vec::new();
-        for u in self.units.iter().filter(|u| !u.is_alien_roster()) {
+        for u in self.units.iter().filter(|u| u.is_hearth_soldier()) {
             if let Some(s) = soldiers.get_mut(u.soldier_idx) {
                 s.missions = s.missions.saturating_add(1);
                 s.history.missions = s.missions;

@@ -61,6 +61,7 @@ up to 8 hostiles. **All TU costs are under review for 2.0.**
 | Throw a grenade | 25% of maximum TU; range 12 tiles on Earth/sea (`gravity = 1.0`), scaling up to 22 tiles in lunar low gravity (`MissionKind::Moon`, `gravity = 0.166`) |
 | Trauma kit action | 10 TU |
 | Reach action | 25 TU |
+| Handheld Radar / Sonar scan (`C` / `SCAN [C]`) | 15 TU (unburies buried creatures within `9` squares and reveals their squares; draws zero dice) |
 | Withdraw (`X` / `WITHDRAW [X]`) | 0 TU (two-press confirmation during HEARTH's turn; evacuates living, non-taken soldiers inside the Heron/Gannet bay and ramp `x: 2..=8, y: 11..=14`) |
 
 Polar ground means ice-sheet tiles (terrain 9 on the world map). Snow lying on
@@ -91,7 +92,9 @@ Inventory (`I`):
 
 A soldier carrying more weight than their Strength is shown as overburdened.
 
-Start of each side's turn, in order: expired Reach mind control releases (`−30` morale); on the alien turn `marked_by_kite` clears on HEARTH units; TU refills; each open wound bleeds 1 HP; burning tiles deal fire damage (and on the HEARTH turn smoke and fire tiles decay and spread); morale recovers `+15`; `CreatureStatus` hooks run (`melt` wears `1` point per stack off front/left/right/rear armour and decrements by `1`; `dazed` halves TU, suppresses overwatch, and decrements by `1`), followed by fear and bond hooks; panic check (`morale < 50`).
+Four tactical sides exist (`Side::Player`, `Side::Alien`, `Side::Wild`, `Side::Civilian`). Only units with `orig_side == Side::Player` (`Unit::is_hearth_soldier()`) map back to `Game.soldiers`. At the end of `Side::Alien`'s phase, any living or Reach-taken `Side::Wild` creatures run their own `resolve_turn_start(Side::Wild)` and wild AI phase, hunting the nearest living non-`Side::Wild` unit (`Player`, `Alien`, or `Civilian`). Battle victory (`Phase::Victory`) triggers once zero `Side::Alien` units remain alive; living `Side::Wild` Cinders or broken-spike Mauls and `Side::Civilian` bystanders do not block victory (to settle).
+
+Start of each side's turn, in order: expired Reach mind control restores `u.side = u.orig_side` (`Player`, `Alien`, or `Wild`, `−30` morale); on `Side::Alien`'s turn `marked_by_kite` clears on non-`Alien` units; TU refills; each open wound bleeds 1 HP; burning tiles deal fire damage (skipping buried units and molten Maul/Cinder species); Bloat choking clouds (`Tile::choke() > 0`) add `6 + choke ÷ 5` non-lethal stun (`TurnEvent::Choked`, knocking unconscious at `stun ≥ max_hp`); on the HEARTH turn fire, smoke, and choking clouds decay and spread; morale recovers `+15`; `CreatureStatus` hooks run (`melt` wears `1` point per stack off front/left/right/rear armour and decrements by `1`; `dazed` halves TU, suppresses overwatch, and decrements by `1`), followed by fear and bond hooks; panic check (`morale < 50`).
 
 ## 4. Shooting, cover, strays and friendly fire
 
@@ -191,9 +194,9 @@ Friendly fire and incidents:
 | 3 | Sealed shell | Sealed Frame, Nacre Dive Rig, Deep Frame |
 | 4 | Membrane | Kite, Bloat, Wreath |
 | 5 | Scaled | Lash, Wader |
-| 6 | Insulated | Regent, Deacon |
+| 6 | Insulated | Regent, Cinder, Deacon |
 | 7 | Heavy build | Maul, Mantle |
-| 8 | Mineral | Cinder |
+| 8 | Mineral | Reserved mineral column |
 | 9 | Slick | Brooder, Silt |
 | 10 | Beast hide | Gorger, Hulk |
 | 11 | Machine plate | Reserved (former Trestle; kept so column indices stay fixed, see section 14) |
@@ -339,9 +342,8 @@ section 13.
 `src/tactical.rs`. **Under review for 2.0.**
 
 * Reaction score = `reactions × current TU ÷ maximum TU`.
-* Checked each time a soldier enters a tile. Only hostiles react.
-* The highest-scoring hostile whose score beats the mover's, who can see the
-  mover and has the TU and ammunition for a snap shot, fires one.
+* Checked each time a non-buried hostile mover enters a tile (`Side::Player` on `OVERWATCH` reacts to `Side::Alien` and `Side::Wild`; `Side::Alien` on `OVERWATCH` reacts to `Side::Player` and `Side::Wild`; `Side::Wild` and `Side::Civilian` never fire firearm overwatch and `Side::Civilian` movers do not trigger overwatch).
+* The highest-scoring opposing reactor on `OVERWATCH` whose score beats the mover's, who can see the mover and has the TU and ammunition for a snap shot, fires one.
 * At most 2 reaction shots per step.
 
 ## 12. Explosions, smoke, fire and cover
@@ -390,26 +392,32 @@ Each turn:
 
 * Fire burns a unit standing in it for `max(2, fire ÷ 2) − under-armour ÷ 3`
   (at least 1) and costs 8 morale. The tile gains 3 smoke and loses 1 fire.
-* Smoke loses 1. Smoke above 3 spreads 1 to each of the 4 neighbouring tiles
-  unless a high wall is in the way.
+* Smoke and Bloat choking gas (`choke`, `0..=15`) each lose 1 independently; any tile above 3 spreads 1 to each of the 4 neighbouring tiles unless a high wall is in the way. Ordinary smoke grenades and fire smoke keep `choke == 0`.
 
 Sight: about 12 tiles. Trees, high walls, craft hulls and ground 2 or more
-levels higher block it. So does smoke once the smoke along the line adds up to
-18.
+levels higher block it. Combined cloud density (`smoke + choke`) adds light cover (`−10`) on any positive square and blocks sight and line of fire once the sum along the line reaches `18`.
 
 ## 13. Enemy behaviour
 
-`src/tactical.rs` `CreatureStatus`, `apply_creature_turn_hook`; `src/tactical/actions.rs` `apply_creature_ai_hook`, `update_ai`. Each unit carries a `CreatureStatus` block (`dazed`, `marked_by_kite`, `melt`, `buried`, `fullness`, `work_turns`, `spike_intact`; land Maul `kind 3` starts with `spike_intact = true`). At the top of each hostile's step `apply_creature_ai_hook` runs first (returning `false` by default until Package 4 species overrides land), falling through to one standard action per hostile per turn:
+`src/tactical.rs` `CreatureStatus`, `apply_creature_turn_hook`, `is_spotted_by_kite`, `resolve_bloat_burst`, `spawn_cinders_from_maul`; `src/tactical/actions.rs` `resolve_creature_ai_step`, `resolve_wild_unit_step`, `resolve_eat_corpse`, `resolve_maul_magma_blast`, `update_ai`.
+
+Each unit carries a `CreatureStatus` block (`dazed`, `dazed_turn`, `marked_by_kite`, `melt`, `buried`, `fullness`, `work_turns`, `spike_intact`, `spike_hp`, `growth`, `burst_done`, `consumed`). Package 4b Slice 1 surface species rules:
+
+* **Kite (`kind 1`):** paints the closest visible unclouded `Side::Player` unit (`marked_by_kite = true`, zero dice), then fires a non-lethal daze pulse (`0` HP damage, `status.dazed = 1`, halving TU and suppressing overwatch on the victim's next turn).
+* **Lash (`kind 2`):** fires direct-LOS Aimed/Snap shots, or — when direct LOF is blocked — fires an indirect spotted shot (`LASH_SPOTTED_PENALTY = −15`, range `≤ 20` squares) at any target where `is_spotted_by_kite(target)` is true (target unclouded and seen right now by a living `Side::Alien` Kite; killing the Kite or popping smoke/choke breaks the spot immediately).
+* **Maul (`kind 3`):** starts with `spike_intact = true`, `spike_hp = 18`, and `64` natural melee; cannot be captured alive (even stun-KO counts as slain Slag/corpse salvage). Rear-arc hits (`location == 3`, minimum `6` spike damage) and explosions deplete `spike_hp`; at `0` the spike shatters and the Maul flips permanently to `Side::Wild`. AI priority: adjacent melee → devour unconsumed organic corpse within `3` squares (`8` TU, `fullness += 1`, eaten stun-KO soldiers become KIA) → magma blast (`range ≤ 7`, `44` `HEAT` blast, `28` TU) → advance. When lethally slain (`hp ≤ 0`) with `fullness ≥ 1`, calves `1` (`fullness ≥ 3` → `2`) living `Side::Wild` Cinders (`tu = 38`).
+* **Gorger (`kind 7`):** starts with `buried = true` and `85` natural melee. While buried it cannot be targeted by shots, melee, Reach, or stray rounds; unburies with zero dice when an opposing unit steps within `2` squares, a blast lands within `1` square, a soldier sweeps within `9` squares using `HANDHELD RADAR` (`15` TU), or the Gorger erupts to bite. Killing or knocking out a HEARTH soldier in melee increments `fullness += 1`.
+* **Bloat (`kind 9`):** closes on foes and ruptures once (`burst_done = true`) either on lethal death (`hp ≤ 0`, not stun-KO) or adjacent suicide burst, blanketing radius `2.5` squares with `+10..=15` smoke and `+10..=15` choking gas.
+* **Cinder (`kind 10`):** always spawns as `Side::Wild` (never Registrar-controlled and never capturable alive), leaves `Tile.fire ≥ 3` as it rolls and fights, is immune to fire tiles alongside Maul, and devours non-Maul organic corpses to grow (`fullness += 1`, `growth += 1`, `+8` max/current HP, `+6` natural melee power while remaining `kind 10`).
+
+Remaining species (`Tender`, `Regent`, `Brooder`, `Lathe`, and all sea species) use the standard turn routine:
 
 1. Reach, if the kind has both Reach strength and Reach skill.
-2. Melee, if its melee value is above 25 and a soldier is within 1.7 tiles.
-   *Known quirk:* the strike uses the damage of weapon 0 (SERVICE PISTOL,
-   22 kinetic), not the creature's own natural weapon.
-3. Otherwise, with a target in sight: 40% advance up to 3 tiles; else 78% shoot
-   (snap, then auto, then aimed, whichever it can afford).
-4. With no target in sight: move 4 tiles toward the nearest soldier.
+2. Natural melee (`ak.melee`, `CUT`), if `melee > 0` and a foe is within `1.7` tiles.
+3. Frag grenade (if carried) or 40% advance up to 3 tiles; else 78% shoot (snap, auto, or aimed).
+4. With no target in sight: move up to 4 tiles toward the nearest foe.
 
-The mission is won when every hostile is down and lost when every soldier is.
+The mission is won when every `Side::Alien` hostile is down and lost when every `Side::Player` unit is down.
 
 ## 14. Creatures
 
@@ -423,14 +431,14 @@ Land:
 | 0 | Tender | 24 | 62 | 52 | 45 | 2/2/2/1/0 | 1 | 55 | 0 | ARC STYLUS | 0 | no |
 | 1 | Kite | 30 | 66 | 68 | 48 | 5/4/4/3/8 | 4 | 20 | 0 | ARC CUTTER | 0 | yes |
 | 2 | Lash | 52 | 48 | 55 | 55 | 16/14/14/12/8 | 5 | 30 | 0 | ARC CUTTER | 0 | no |
-| 3 | Maul | 110 | 52 | 50 | 62 | 24/20/20/16/8 | 7 | 25 | 0 | ARC TORCH | 0 | no |
+| 3 | Maul | 110 | 52 | 50 | 62 | 24/20/20/16/8 | 7 | 25 | 0 | NATURAL WEAPON | 64 | no |
 | 4 | Regent | 48 | 60 | 70 | 55 | 30/26/26/22/18 | 6 | 60 | 38 | ARC CUTTER | 0 | no |
 | 5 | Brooder | 84 | 96 | 66 | 100 | 30/26/26/22/14 | 9 | 40 | 0 | NATURAL WEAPON | 75 | no |
 | 6 | Lathe | 105 | 58 | 58 | 76 | 32/28/28/24/20 | 12 | 95 | 0 | ARC TORCH | 0 | yes |
 | 7 | Gorger | 150 | 70 | 55 | 95 | 26/24/24/20/6 | 10 | 15 | 0 | NATURAL WEAPON | 85 | no |
 | 8 | Trestle *(reserved, not spawned)* | 115 | 50 | 52 | 78 | 120/100/100/70/60 | 11 | 95 | 0 | ARC TORCH | 0 | no |
 | 9 | Bloat | 60 | 64 | 38 | 60 | 14/14/14/14/14 | 4 | 35 | 0 | ARC STYLUS | 0 | yes |
-| 10 | Cinder | 95 | 34 | 30 | 85 | 60/48/48/40/15 | 8 | 80 | 0 | NATURAL WEAPON | 70 | no |
+| 10 | Cinder *(spawns `Side::Wild`)* | 34 + 4×tier | 76 | 58 | 62 | 22/20/20/18/12 | 6 | 80 | 0 | NATURAL WEAPON | 46 | no |
 
 Sea:
 
@@ -449,7 +457,7 @@ Sea:
 Which kinds appear depends on how far the campaign has gone
 (`src/main.rs` `roll_alien`). Cinder is in no spawn pool yet.
 
-The land table keeps fixed kind indices `0..=10`: land kind `8` (`Trestle`) is removed from `roll_alien` spawn pools and kept only as a reserved row (along with `SURFACE_ITEMS` slots `58` and `69`) so no fixed index shifts. The Maul, Brooder, Lathe, Kite, Bloat, Cinder and Gorger still await their species-specific rules in later packages. See section 26.
+The land table keeps fixed kind indices `0..=10`: land kind `8` (`Trestle`) is removed from `roll_alien` spawn pools and kept only as a reserved row (along with `SURFACE_ITEMS` slots `58` and `69`) so no fixed index shifts. Maul, Kite, Lash, Bloat, Cinder, and Gorger run their Package 4b Slice 1 tactical rules (section 13); Brooder and Lathe await Package 4b Slice 2. See section 26.
 
 ## 15. Weapons
 
@@ -504,9 +512,7 @@ Sea:
 Weight is the weapon plus one load of ammunition.
 
 Other field items: SMOKE GRENADE (power 48), TRAUMA KIT (treat wound: +12 HP
-and one wound closed; adrenaline: clears stun; analgesic: +25 morale), TRIP
-MINE, HANDHELD RADAR and HANDHELD SONAR (the last three are stocked but have no
-field rule yet).
+and one wound closed; adrenaline: clears stun; analgesic: +25 morale), HANDHELD RADAR and HANDHELD SONAR (`C` / `SCAN [C]`, `15` TU: unburies any buried creature within `9` squares and reveals its square with zero dice rolls), plus TRIP MINE (stocked; field rule not built yet).
 
 ## 16. Situation map and contacts
 

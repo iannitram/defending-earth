@@ -1,5 +1,5 @@
 use macroquad::prelude::*;
-use crate::data::{Look, Gender};
+use crate::data::{Look, Gender, PortraitWear, RibbonKind};
 
 pub const BG: Color = Color { r: 0.020, g: 0.030, b: 0.045, a: 1.0 };
 pub const PANEL: Color = Color { r: 0.035, g: 0.060, b: 0.080, a: 0.97 };
@@ -12,6 +12,15 @@ pub const RED: Color = Color { r: 1.00, g: 0.36, b: 0.34, a: 1.0 };
 pub const TEXT: Color = Color { r: 0.88, g: 0.94, b: 0.97, a: 1.0 };
 pub const DIM: Color = Color { r: 0.56, g: 0.68, b: 0.73, a: 1.0 };
 pub const WHITE: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+
+pub const MAX_NAME_LEN: usize = 22;
+pub const MAX_NICKNAME_LEN: usize = 16;
+pub const MAX_BIO_LEN: usize = 60;
+
+/// Settled tenth-session dull-metal colour `#7d776c` (`source_assets/ribbons/ribbons.json`).
+pub const RIBBON_METAL: Color = Color { r: 0.490, g: 0.467, b: 0.424, a: 1.0 };
+/// Settled tenth-session ribbon board backing `#23272a`.
+pub const RIBBON_BOARD_BG: Color = Color { r: 0.137, g: 0.153, b: 0.165, a: 1.0 };
 
 pub struct Ui { pub font: Font, pub bold: Font }
 
@@ -112,6 +121,86 @@ pub fn icon_button(ui: &Ui, r: Rect, glyph: &str, kind: Btn, enabled: bool) -> b
     button(ui, r, glyph, kind, enabled)
 }
 
+// ---------------------------------------------------------------- PRINTABLE-ASCII TEXT INPUT
+/// True when `c` is a printable ASCII character (`0x20..=0x7E`) supported by `assets/ui.ttf`.
+pub fn is_allowed_pool_char(c: char) -> bool {
+    (' '..='~').contains(&c)
+}
+
+/// Filters `s` to printable ASCII characters and caps length at `max_len`.
+pub fn sanitize_pool_text(s: &str, max_len: usize) -> String {
+    s.chars().filter(|&c| is_allowed_pool_char(c)).take(max_len).collect()
+}
+
+/// Appends `ch` to `buf` if printable ASCII and under `max_len`. Returns `true` if modified.
+pub fn apply_char_to_field(buf: &mut String, ch: char, max_len: usize) -> bool {
+    if is_allowed_pool_char(ch) && buf.chars().count() < max_len {
+        buf.push(ch);
+        true
+    } else {
+        false
+    }
+}
+
+/// Polls macroquad character queue + Backspace for the currently focused text box.
+/// Returns `true` when `buf` changed.
+pub fn poll_focused_text_input(buf: &mut String, max_len: usize) -> bool {
+    let mut changed = false;
+    while let Some(ch) = get_char_pressed() {
+        if apply_char_to_field(buf, ch, max_len) {
+            changed = true;
+        }
+    }
+    if is_key_pressed(KeyCode::Backspace) && buf.pop().is_some() {
+        changed = true;
+    }
+    changed
+}
+
+/// Draws a clickable single-line keyboard text input box. Clicking inside sets `*active_field = Some(field_id)`.
+pub fn text_input_box(
+    ui: &Ui,
+    r: Rect,
+    value: &str,
+    placeholder: &str,
+    field_id: usize,
+    active_field: &mut Option<usize>,
+    time: f32,
+) -> bool {
+    let (mx, my) = mouse_position();
+    let hover = r.contains(vec2(mx, my));
+    let focused = *active_field == Some(field_id);
+    let mut clicked_focus = false;
+    if is_mouse_button_released(MouseButton::Left) && hover {
+        *active_field = Some(field_id);
+        clicked_focus = true;
+    }
+    let fill = if focused {
+        Color { r: 0.08, g: 0.16, b: 0.21, a: 0.96 }
+    } else if hover {
+        Color { r: 0.06, g: 0.12, b: 0.16, a: 0.85 }
+    } else {
+        Color { a: 0.55, ..PANEL_2 }
+    };
+    let edge = if focused { AMBER } else if hover { CYAN } else { Color { a: 0.45, ..CYAN_DIM } };
+    draw_rectangle(r.x, r.y, r.w, r.h, fill);
+    draw_rectangle_lines(r.x, r.y, r.w, r.h, if focused { 1.5 } else { 1.0 }, edge);
+
+    let font_sz = (r.h * 0.42).clamp(10.0, 13.0);
+    let ty = r.y + r.h * 0.5 + font_sz * 0.34;
+    if value.is_empty() && !focused {
+        ui.text(r.x + 8.0, ty, font_sz, Color { a: 0.55, ..DIM }, &ui.fit(font_sz, placeholder, r.w - 16.0, false));
+    } else {
+        let shown = ui.fit(font_sz, value, (r.w - 22.0).max(12.0), false);
+        ui.text(r.x + 8.0, ty, font_sz, TEXT, &shown);
+        if focused && ((time * 2.5) as i32 % 2 == 0) {
+            let cx = (r.x + 9.0 + ui.width(font_sz, &shown)).min(r.right() - 6.0);
+            draw_rectangle(cx, r.y + 5.0, 1.5, r.h - 10.0, AMBER);
+        }
+    }
+    clicked_focus
+}
+
 pub fn glow(cx: f32, cy: f32, radius: f32, color: Color, intensity: f32) {
     for i in 0..6 {
         let f = i as f32 / 6.0;
@@ -201,8 +290,28 @@ fn tint(c: Color, t: Color, f: f32) -> Color {
     Color { r: c.r + (t.r - c.r) * f, g: c.g + (t.g - c.g) * f, b: c.b + (t.b - c.b) * f, a: c.a + (t.a - c.a) * f }
 }
 
-/// A procedural, lit portrait painted from the soldier's own parameters.
-pub fn portrait(ui: &Ui, r: Rect, look: Look, time: f32, bg: bool) {
+/// Converts a colour to the desaturated slate-grey memorial palette when `desat` is true.
+fn memorialize(c: Color, desat: bool) -> Color {
+    if !desat {
+        return c;
+    }
+    let lum = (0.299 * c.r + 0.587 * c.g + 0.114 * c.b).clamp(0.0, 1.0);
+    let slate = Color {
+        r: (lum * 0.84 + 0.03).clamp(0.0, 1.0),
+        g: (lum * 0.89 + 0.04).clamp(0.0, 1.0),
+        b: (lum * 0.96 + 0.06).clamp(0.0, 1.0),
+        a: c.a,
+    };
+    tint(c, slate, 0.90)
+}
+
+/// Core 6-stage procedural portrait renderer with progressive grime, under-eye wear,
+/// thousand-yard-stare pupils, scars, dress-collar veteran pip, and memorial desaturation.
+fn draw_portrait_face(r: Rect, look: Look, wear: PortraitWear) {
+    let desat = wear.memorial_desaturated;
+    let stage = wear.stage.min(5);
+    let wear_f = stage as f32 / 5.0;
+
     // Keep the shoulders inside the frame: the torso is drawn at +0.72s.
     let s = (r.h * 0.60).min(r.w * 0.92);
     let cx = r.x + r.w * 0.5;
@@ -211,45 +320,50 @@ pub fn portrait(ui: &Ui, r: Rect, look: Look, time: f32, bg: bool) {
     let X = |v: f32| cx + v * s;
     #[allow(non_snake_case)]
     let Y = |v: f32| cy + v * s;
-    if bg {
-        grad_v(r, Color { r: 0.020, g: 0.055, b: 0.070, a: 1.0 }, Color { r: 0.010, g: 0.018, b: 0.026, a: 1.0 });
-        // rings and ID marks
-        for i in 0..3 {
-            let rr = s * (0.34 + i as f32 * 0.08);
-            draw_circle_lines(cx, cy - s * 0.02, rr, 1.0, Color { a: 0.10 - i as f32 * 0.02, ..CYAN });
-        }
-        draw_line(r.x + 12.0, r.y + r.h - 18.0, r.x + r.w - 12.0, r.y + r.h - 18.0, 1.0, Color { a: 0.2, ..CYAN });
-        ui.label(r.x + 10.0, r.y + 18.0, 7.5, Color { a: 0.65, ..CYAN }, "ID FILE");
-        let code = format!("{:02X}{:02X}-{:02X}", look.face * 31 + look.skin, look.nose * 17 + look.jaw, look.hair * 13 + look.brow);
-        ui.text(r.x + r.w - 58.0, r.y + 18.0, 7.5, Color { a: 0.45, ..CYAN }, &code);
-        // scan glow
-        let sy = r.y + ((time * 0.10) % 1.0) * r.h;
-        draw_rectangle(r.x, sy, r.w, 2.0, Color { a: 0.035, ..CYAN });
-    }
-    let skin = SKIN[(look.skin as usize).min(5)];
-    let skin_d = shade(skin, 0.72);
-    let skin_l = tint(skin, WHITE, 0.18);
-    let hair_c = HAIR[(look.hair_color as usize).min(7)];
+
+    let base_skin = SKIN[(look.skin as usize).min(5)];
+    // Progressive service weathering slightly cools and weathers skin tone at higher stages.
+    let weathered_skin = tint(
+        base_skin,
+        Color { r: base_skin.r * 0.82, g: base_skin.g * 0.80, b: base_skin.b * 0.78, a: 1.0 },
+        wear_f * 0.34,
+    );
+    let skin = memorialize(weathered_skin, desat);
+    let skin_d = memorialize(shade(weathered_skin, 0.72 - wear_f * 0.07), desat);
+    let skin_l = memorialize(tint(weathered_skin, WHITE, 0.18 * (1.0 - wear_f * 0.35)), desat);
+    let hair_c = memorialize(HAIR[(look.hair_color as usize).min(7)], desat);
     let fem = look.gender == Gender::Female;
     let face_w = 0.255 + look.face as f32 * 0.016;
     let jaw_w = 0.205 + look.jaw as f32 * 0.020 - if fem { 0.012 } else { 0.0 };
     let chin = 0.305 + look.jaw as f32 * 0.012;
 
-    // torso
+    // torso / dress uniform jacket
     let collar = if fem { 0.34 } else { 0.37 };
-    draw_triangle(vec2(X(-0.49), Y(0.72)), vec2(X(-0.30), Y(collar)), vec2(X(-0.12), Y(0.38)), Color { r: 0.09, g: 0.13, b: 0.12, a: 1.0 });
-    draw_triangle(vec2(X(0.49), Y(0.72)), vec2(X(0.30), Y(collar)), vec2(X(0.12), Y(0.38)), Color { r: 0.09, g: 0.13, b: 0.12, a: 1.0 });
-    draw_rectangle(X(-0.34), Y(collar), s * 0.68, s * 0.36, Color { r: 0.10, g: 0.14, b: 0.13, a: 1.0 });
-    draw_triangle(vec2(X(-0.31), Y(collar)), vec2(X(0.31), Y(collar)), vec2(X(0.0), Y(0.58)), Color { r: 0.15, g: 0.20, b: 0.18, a: 1.0 });
-    draw_line(X(-0.12), Y(collar + 0.01), X(0.0), Y(0.57), 1.5, Color { a: 0.5, ..CYAN });
-    draw_line(X(0.12), Y(collar + 0.01), X(0.0), Y(0.57), 1.5, Color { a: 0.5, ..CYAN });
-    // rank patch / insignia (abstract)
-    draw_rectangle(X(-0.31), Y(0.51), s * 0.055, s * 0.035, Color { a: 0.7, ..AMBER });
-    draw_rectangle(X(-0.31), Y(0.56), s * 0.055, s * 0.012, Color { a: 0.35, ..AMBER });
+    let coat_a = memorialize(Color { r: 0.09, g: 0.13, b: 0.12, a: 1.0 }, desat);
+    let coat_b = memorialize(Color { r: 0.10, g: 0.14, b: 0.13, a: 1.0 }, desat);
+    let lapel = memorialize(Color { r: 0.15, g: 0.20, b: 0.18, a: 1.0 }, desat);
+    let trim = memorialize(Color { a: 0.5, ..CYAN }, desat);
+    draw_triangle(vec2(X(-0.49), Y(0.72)), vec2(X(-0.30), Y(collar)), vec2(X(-0.12), Y(0.38)), coat_a);
+    draw_triangle(vec2(X(0.49), Y(0.72)), vec2(X(0.30), Y(collar)), vec2(X(0.12), Y(0.38)), coat_a);
+    draw_rectangle(X(-0.34), Y(collar), s * 0.68, s * 0.36, coat_b);
+    draw_triangle(vec2(X(-0.31), Y(collar)), vec2(X(0.31), Y(collar)), vec2(X(0.0), Y(0.58)), lapel);
+    draw_line(X(-0.12), Y(collar + 0.01), X(0.0), Y(0.57), 1.5, trim);
+    draw_line(X(0.12), Y(collar + 0.01), X(0.0), Y(0.57), 1.5, trim);
+    // rank patch / insignia (left chest)
+    draw_rectangle(X(-0.31), Y(0.51), s * 0.055, s * 0.035, memorialize(Color { a: 0.7, ..AMBER }, desat));
+    draw_rectangle(X(-0.31), Y(0.56), s * 0.055, s * 0.012, memorialize(Color { a: 0.35, ..AMBER }, desat));
+    // Package 10a / 3e returning-veteran collar pip (`deployments > 1`)
+    if wear.veteran_mark {
+        let pip_col = memorialize(Color { r: 0.76, g: 0.67, b: 0.46, a: 0.95 }, desat);
+        let pip_rim = memorialize(RIBBON_METAL, desat);
+        draw_rectangle(X(0.225), Y(0.495), s * 0.070, s * 0.030, pip_rim);
+        draw_circle(X(0.245), Y(0.510), (s * 0.011).max(1.2), pip_col);
+        draw_circle(X(0.275), Y(0.510), (s * 0.011).max(1.2), pip_col);
+    }
 
     // neck
     draw_rectangle(X(-0.105), Y(0.14), s * 0.21, s * 0.22, shade(skin, 0.82));
-    draw_ellipse(X(0.0), Y(0.17), s * 0.11, s * 0.05, 0.0, Color { a: 0.18, ..BLACK });
+    draw_ellipse(X(0.0), Y(0.17), s * 0.11, s * 0.05, 0.0, Color { a: 0.18 + wear_f * 0.08, ..BLACK });
 
     // long hair behind head
     if look.hair == 2 || look.hair == 4 {
@@ -266,14 +380,34 @@ pub fn portrait(ui: &Ui, r: Rect, look: Look, time: f32, bg: bool) {
     // jaw / chin
     draw_ellipse(X(0.0), Y(0.155), s * jaw_w, s * (chin - 0.14), 0.0, skin);
     draw_ellipse(X(0.0), Y(0.225), s * (jaw_w * 0.65), s * 0.075, 0.0, skin);
-    // cheek shading
-    draw_ellipse(X(-face_w * 0.62), Y(0.075), s * 0.09, s * 0.17, -0.2, Color { a: 0.10, ..skin_d });
-    draw_ellipse(X(face_w * 0.66), Y(0.075), s * 0.10, s * 0.18, 0.2, Color { a: 0.16, ..skin_d });
+    // cheek shading (deepens with mission stage)
+    draw_ellipse(X(-face_w * 0.62), Y(0.075), s * 0.09, s * 0.17, -0.2, Color { a: 0.10 + wear_f * 0.14, ..skin_d });
+    draw_ellipse(X(face_w * 0.66), Y(0.075), s * 0.10, s * 0.18, 0.2, Color { a: 0.16 + wear_f * 0.16, ..skin_d });
     // forehead highlight
-    draw_ellipse(X(-face_w * 0.18), Y(-0.19), s * 0.16, s * 0.14, -0.2, Color { a: 0.18, ..skin_l });
-    // under-eye soft shadow
-    draw_ellipse(X(-0.11), Y(0.005), s * 0.075, s * 0.03, 0.0, Color { a: 0.12, ..skin_d });
-    draw_ellipse(X(0.11), Y(0.005), s * 0.075, s * 0.03, 0.0, Color { a: 0.12, ..skin_d });
+    draw_ellipse(X(-face_w * 0.18), Y(-0.19), s * 0.16, s * 0.14, -0.2, Color { a: 0.18 * (1.0 - wear_f * 0.35), ..skin_l });
+
+    // under-eye shadow (stages 0..=5 + shell_shocked orbital rings)
+    let eye_bag_a = (0.12 + wear_f * 0.28 + if wear.shell_shocked { 0.14 } else { 0.0 }).clamp(0.12, 0.54);
+    draw_ellipse(X(-0.11), Y(0.006), s * 0.078, s * (0.030 + wear_f * 0.012), 0.0, Color { a: eye_bag_a, ..skin_d });
+    draw_ellipse(X(0.11), Y(0.006), s * 0.078, s * (0.030 + wear_f * 0.012), 0.0, Color { a: eye_bag_a, ..skin_d });
+    if stage >= 2 || wear.shell_shocked {
+        let hollow_c = memorialize(Color { r: 0.12, g: 0.10, b: 0.13, a: 0.08 + wear_f * 0.16 }, desat);
+        draw_ellipse(X(-0.108), Y(0.018), s * 0.064, s * 0.020, 0.08, hollow_c);
+        draw_ellipse(X(0.108), Y(0.018), s * 0.064, s * 0.020, -0.08, hollow_c);
+    }
+
+    // progressive field grime & soot smudges (stages 1..=5)
+    if stage >= 1 {
+        let grime_a = (stage as f32 * 0.032).min(0.17);
+        let grime = memorialize(Color { r: 0.14, g: 0.12, b: 0.10, a: grime_a }, desat);
+        draw_ellipse(X(-0.135), Y(0.085), s * 0.065, s * 0.030, -0.25, grime);
+        draw_ellipse(X(0.125), Y(-0.125), s * 0.075, s * 0.028, 0.18, grime);
+        if stage >= 3 {
+            draw_ellipse(X(0.110), Y(0.145), s * 0.070, s * 0.034, -0.15, grime);
+            draw_line(X(-0.075), Y(0.125), X(-0.095), Y(0.195), (s * 0.008).max(0.9), Color { a: 0.18 + wear_f * 0.14, ..skin_d });
+            draw_line(X(0.075), Y(0.125), X(0.095), Y(0.195), (s * 0.008).max(0.9), Color { a: 0.18 + wear_f * 0.14, ..skin_d });
+        }
+    }
 
     // hair top
     let cap_y = -0.15;
@@ -316,22 +450,32 @@ pub fn portrait(ui: &Ui, r: Rect, look: Look, time: f32, bg: bool) {
     // hairline shadow
     draw_ellipse(X(0.0), Y(cap_y - 0.02), s * face_w * 0.95, s * 0.05, 0.0, Color { a: 0.16, ..BLACK });
 
-    // brows
+    // brows (furrow inward slightly at stages 3..=5)
     let brow_y = -0.085 + look.brow as f32 * 0.012;
     let brow_t = if fem { 0.012 } else { 0.018 };
-    draw_line(X(-0.185), Y(brow_y + 0.008), X(-0.055), Y(brow_y - 0.006), s * brow_t, shade(hair_c, 0.65));
-    draw_line(X(0.055), Y(brow_y - 0.006), X(0.185), Y(brow_y + 0.008), s * brow_t, shade(hair_c, 0.65));
+    let furrow = wear_f * 0.008;
+    draw_line(X(-0.185), Y(brow_y + 0.008 - furrow * 0.4), X(-0.055), Y(brow_y - 0.006 + furrow), s * brow_t, shade(hair_c, 0.65));
+    draw_line(X(0.055), Y(brow_y - 0.006 + furrow), X(0.185), Y(brow_y + 0.008 - furrow * 0.4), s * brow_t, shade(hair_c, 0.65));
+    if stage >= 3 {
+        draw_line(X(-0.018), Y(brow_y - 0.016), X(-0.016), Y(brow_y + 0.014), 1.0, Color { a: 0.28, ..skin_d });
+        draw_line(X(0.018), Y(brow_y - 0.016), X(0.016), Y(brow_y + 0.014), 1.0, Color { a: 0.28, ..skin_d });
+    }
 
-    // eyes
+    // eyes (stage 4..=5 & shell_shocked widen the sclera slightly and contract the pupil into the thousand-yard stare)
     let ey = -0.025 + look.eyes as f32 * 0.006;
+    let stare = stage >= 4 || wear.shell_shocked;
+    let eye_h = if stage == 5 || wear.shell_shocked { 0.036 } else if stage == 4 { 0.033 } else { 0.031 };
+    let pupil_r = if stage == 5 || wear.shell_shocked { 0.0075 } else if stage == 4 { 0.0095 } else { 0.012 };
+    let sclera = memorialize(Color { r: 0.93 - wear_f * 0.05, g: 0.92 - wear_f * 0.06, b: 0.88 - wear_f * 0.05, a: 1.0 }, desat);
     for side in [-1.0f32, 1.0] {
         let ex = side * 0.108;
-        draw_ellipse(X(ex), Y(ey), s * 0.060, s * 0.031, 0.0, Color { r: 0.93, g: 0.92, b: 0.88, a: 1.0 });
-        let iris = EYES[(look.eye_color as usize).min(4)];
-        draw_circle(X(ex), Y(ey), s * 0.026, iris);
-        draw_circle(X(ex), Y(ey), s * 0.012, Color { r: 0.03, g: 0.03, b: 0.03, a: 1.0 });
-        draw_circle(X(ex - 0.008), Y(ey - 0.009), s * 0.006, Color { a: 0.9, ..WHITE });
-        draw_line(X(ex - 0.060), Y(ey - 0.034), X(ex + 0.060), Y(ey - 0.030), s * 0.011, skin_d);
+        draw_ellipse(X(ex), Y(ey), s * 0.060, s * eye_h, 0.0, sclera);
+        let iris = memorialize(EYES[(look.eye_color as usize).min(4)], desat);
+        draw_circle(X(ex), Y(ey), s * if stare { 0.023 } else { 0.026 }, iris);
+        draw_circle(X(ex), Y(ey), s * pupil_r, Color { r: 0.03, g: 0.03, b: 0.03, a: 1.0 });
+        let catch_a = if stage == 5 { 0.35 } else { 0.90 - wear_f * 0.25 };
+        draw_circle(X(ex - 0.008), Y(ey - 0.009), s * 0.006, Color { a: catch_a, ..WHITE });
+        draw_line(X(ex - 0.060), Y(ey - eye_h - 0.003), X(ex + 0.060), Y(ey - eye_h + 0.001), s * 0.011, skin_d);
         if fem {
             draw_line(X(ex + side * 0.058), Y(ey - 0.030), X(ex + side * 0.075), Y(ey - 0.046), 1.2, shade(hair_c, 0.7));
         }
@@ -345,12 +489,14 @@ pub fn portrait(ui: &Ui, r: Rect, look: Look, time: f32, bg: bool) {
     draw_circle(X(-0.034 - nx), Y(0.105), s * 0.012, Color { a: 0.35, ..skin_d });
     draw_circle(X(0.034 + nx), Y(0.105), s * 0.012, Color { a: 0.35, ..skin_d });
 
-    // mouth
+    // mouth (tightens slightly at higher wear stages)
     let my = 0.195 + look.jaw as f32 * 0.006;
-    let lip = tint(skin, Color { r: 0.55, g: 0.20, b: 0.18, a: 1.0 }, if fem { 0.35 } else { 0.18 });
-    draw_ellipse(X(0.0), Y(my), s * (0.070 + if fem { 0.008 } else { 0.0 }), s * 0.020, 0.0, lip);
-    draw_ellipse(X(0.0), Y(my + 0.012), s * 0.060, s * 0.014, 0.0, shade(lip, 0.85));
-    draw_line(X(-0.062), Y(my + 0.001), X(0.062), Y(my + 0.001), 1.1, Color { a: 0.55, ..shade(lip, 0.55) });
+    let lip_base = tint(weathered_skin, Color { r: 0.55, g: 0.20, b: 0.18, a: 1.0 }, if fem { 0.35 } else { 0.18 });
+    let lip = memorialize(lip_base, desat);
+    let lip_h = (0.020 - wear_f * 0.004).max(0.013);
+    draw_ellipse(X(0.0), Y(my), s * (0.070 + if fem { 0.008 } else { 0.0 }), s * lip_h, 0.0, lip);
+    draw_ellipse(X(0.0), Y(my + 0.012), s * 0.060, s * (lip_h * 0.7), 0.0, shade(lip, 0.85));
+    draw_line(X(-0.062), Y(my + 0.001), X(0.062), Y(my + 0.001), 1.1, Color { a: 0.55 + wear_f * 0.18, ..shade(lip, 0.55) });
     draw_ellipse(X(0.0), Y(my + 0.030), s * 0.045, s * 0.010, 0.0, Color { a: 0.16, ..skin_d });
 
     // facial hair
@@ -368,10 +514,27 @@ pub fn portrait(ui: &Ui, r: Rect, look: Look, time: f32, bg: bool) {
         }
     }
 
-    // key light + cool rim
-    draw_ellipse(X(-face_w * 0.42), Y(-0.13), s * 0.13, s * 0.19, -0.25, Color { a: 0.055, ..WHITE });
-    draw_line(X(face_w * 0.90), Y(-0.22), X(face_w * 0.82), Y(0.20), 2.2, Color { a: 0.22, ..CYAN });
-    draw_line(X(face_w * 0.86), Y(-0.20), X(face_w * 0.78), Y(0.17), 0.8, Color { a: 0.55, ..CYAN });
+    // wound scars (`0..=4` deterministic diagonal brow/cheek/jaw/nose scars)
+    let scar_ridge = memorialize(tint(weathered_skin, Color { r: 0.94, g: 0.82, b: 0.78, a: 0.82 }, 0.42), desat);
+    let scar_seam = memorialize(Color { r: 0.42, g: 0.20, b: 0.20, a: 0.68 }, desat);
+    let scar_coords: [(f32, f32, f32, f32); 4] = [
+        (-0.165, 0.045, -0.095, 0.135),  // left cheekbone slash
+        (0.115, brow_y - 0.032, 0.150, brow_y + 0.034), // right eyebrow cut
+        (-0.045, 0.215, 0.020, 0.255),   // chin nick
+        (-0.038, 0.038, 0.042, 0.062),   // bridge of nose scar
+    ];
+    let scar_w = (s * 0.012).max(1.1);
+    for &(x0, y0, x1, y1) in scar_coords.iter().take(wear.scars.min(4) as usize) {
+        draw_line(X(x0) + 0.7, Y(y0) + 0.7, X(x1) + 0.7, Y(y1) + 0.7, scar_w, scar_ridge);
+        draw_line(X(x0), Y(y0), X(x1), Y(y1), (scar_w * 0.65).max(0.9), scar_seam);
+    }
+
+    // key light + cool rim (desaturated on memorial wall)
+    let rim = memorialize(CYAN, desat);
+    draw_ellipse(X(-face_w * 0.42), Y(-0.13), s * 0.13, s * 0.19, -0.25, Color { a: 0.055 * (1.0 - wear_f * 0.3), ..WHITE });
+    draw_line(X(face_w * 0.90), Y(-0.22), X(face_w * 0.82), Y(0.20), 2.2, Color { a: 0.22, ..rim });
+    draw_line(X(face_w * 0.86), Y(-0.20), X(face_w * 0.78), Y(0.17), 0.8, Color { a: 0.55, ..rim });
+
     // subtle grain
     let mut seed = (look.face as u32 * 9176 + look.skin as u32 * 313 + look.nose as u32 * 71) | 1;
     for _ in 0..70 {
@@ -381,6 +544,149 @@ pub fn portrait(ui: &Ui, r: Rect, look: Look, time: f32, bg: bool) {
         let gy = (seed >> 8 & 0xffff) as f32 / 65535.0;
         let px = X(-face_w + gx * face_w * 2.0);
         let py = Y(-0.30 + gy * 0.52);
-        draw_circle(px, py, 0.55, Color { a: 0.035, ..WHITE });
+        draw_circle(px, py, 0.55, Color { a: 0.035 + wear_f * 0.015, ..WHITE });
+    }
+}
+
+/// Square close-up portrait at `(x, y)` of size `size` with derived 6-stage `PortraitWear` (`Package 3e`).
+pub fn portrait_worn(x: f32, y: f32, size: f32, look: &Look, wear: PortraitWear) {
+    let r = Rect::new(x, y, size, size);
+    draw_portrait_face(r, *look, wear);
+}
+
+/// Framed dossier portrait card with optional `ID FILE` / `MEMORIAL` background and derived `PortraitWear`.
+pub fn portrait_card(ui: &Ui, r: Rect, look: Look, time: f32, bg: bool, wear: PortraitWear) {
+    let desat = wear.memorial_desaturated;
+    let s = (r.h * 0.60).min(r.w * 0.92);
+    let cx = r.x + r.w * 0.5;
+    let cy = r.y + r.h * 0.48;
+    if bg {
+        let top = memorialize(Color { r: 0.020, g: 0.055, b: 0.070, a: 1.0 }, desat);
+        let bot = memorialize(Color { r: 0.010, g: 0.018, b: 0.026, a: 1.0 }, desat);
+        let accent = memorialize(CYAN, desat);
+        grad_v(r, top, bot);
+        for i in 0..3 {
+            let rr = s * (0.34 + i as f32 * 0.08);
+            draw_circle_lines(cx, cy - s * 0.02, rr, 1.0, Color { a: 0.10 - i as f32 * 0.02, ..accent });
+        }
+        draw_line(r.x + 12.0, r.y + r.h - 18.0, r.x + r.w - 12.0, r.y + r.h - 18.0, 1.0, Color { a: 0.2, ..accent });
+        ui.label(r.x + 10.0, r.y + 18.0, 7.5, Color { a: 0.65, ..accent }, if desat { "MEMORIAL" } else { "ID FILE" });
+        let code = format!("{:02X}{:02X}-{:02X}", look.face * 31 + look.skin, look.nose * 17 + look.jaw, look.hair * 13 + look.brow);
+        ui.text(r.x + r.w - 58.0, r.y + 18.0, 7.5, Color { a: 0.45, ..accent }, &code);
+        if !desat {
+            let sy = r.y + ((time * 0.10) % 1.0) * r.h;
+            draw_rectangle(r.x, sy, r.w, 2.0, Color { a: 0.035, ..accent });
+        }
+        draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, Color { a: 0.35, ..accent });
+    }
+    draw_portrait_face(r, look, wear);
+}
+
+/// A procedural, lit portrait painted from the soldier's own parameters (default stage 0 wear).
+pub fn portrait(ui: &Ui, r: Rect, look: Look, time: f32, bg: bool) {
+    if bg {
+        portrait_card(ui, r, look, time, true, PortraitWear::default());
+    } else if (r.w - r.h).abs() < 0.5 {
+        portrait_worn(r.x, r.y, r.w, &look, PortraitWear::default());
+    } else {
+        portrait_card(ui, r, look, time, false, PortraitWear::default());
+    }
+}
+
+// ---------------------------------------------------------------- PACKAGE 3f: CLOTH-AND-METAL RIBBON BARS
+const fn hex_rgb(hex: u32) -> Color {
+    Color {
+        r: ((hex >> 16) & 0xFF) as f32 / 255.0,
+        g: ((hex >> 8) & 0xFF) as f32 / 255.0,
+        b: (hex & 0xFF) as f32 / 255.0,
+        a: 1.0,
+    }
+}
+
+/// Exact settled tenth-session cloth base colour and vertical stripe specs (`(colour, start_mm, width_mm)` over `35.0 mm`)
+/// from `source_assets/ribbons/ribbons.json`.
+pub fn ribbon_cloth_spec(kind: RibbonKind) -> (Color, &'static [(Color, f32, f32)]) {
+    const RIFLE_S: [(Color, f32, f32); 2] = [(hex_rgb(0xb5a27a), 3.0, 1.5), (hex_rgb(0xb5a27a), 30.5, 1.5)];
+    const SHOTGUN_S: [(Color, f32, f32); 1] = [(hex_rgb(0x1c1c1c), 13.0, 9.0)];
+    const KNIFE_S: [(Color, f32, f32); 1] = [(hex_rgb(0x7d1f1f), 16.75, 1.5)];
+    const EXPLOSIVES_S: [(Color, f32, f32); 2] = [(hex_rgb(0xb8571c), 8.5, 4.0), (hex_rgb(0xb8571c), 22.5, 4.0)];
+    const MEDIC_S: [(Color, f32, f32); 1] = [(hex_rgb(0x6e1b1b), 14.0, 7.0)];
+    const SCOUT_S: [(Color, f32, f32); 3] = [
+        (hex_rgb(0x3d4a36), 13.75, 1.5),
+        (hex_rgb(0x3d4a36), 16.75, 1.5),
+        (hex_rgb(0x3d4a36), 19.75, 1.5),
+    ];
+    const OVERWATCH_S: [(Color, f32, f32); 2] = [(hex_rgb(0xb9bcc0), 0.0, 2.0), (hex_rgb(0xb9bcc0), 33.0, 2.0)];
+    const REACH_S: [(Color, f32, f32); 1] = [(hex_rgb(0x9a7b2e), 16.75, 1.5)];
+    const SURVIVOR_S: [(Color, f32, f32); 2] = [(hex_rgb(0x8fa3b0), 0.0, 5.0), (hex_rgb(0x8fa3b0), 30.0, 5.0)];
+    const CREATURES_S: [(Color, f32, f32); 2] = [(hex_rgb(0xb27a1e), 11.5, 2.0), (hex_rgb(0xb27a1e), 21.5, 2.0)];
+    const CHARMED_S: [(Color, f32, f32); 1] = [(hex_rgb(0xc9c9c4), 9.0, 2.0)];
+
+    match kind {
+        RibbonKind::Rifle => (hex_rgb(0x3d4a36), &RIFLE_S),
+        RibbonKind::Shotgun => (hex_rgb(0x7a3b22), &SHOTGUN_S),
+        RibbonKind::Knife => (hex_rgb(0x6d7378), &KNIFE_S),
+        RibbonKind::Explosives => (hex_rgb(0x1c1c1c), &EXPLOSIVES_S),
+        RibbonKind::Medic => (hex_rgb(0xcfc8b6), &MEDIC_S),
+        RibbonKind::Scout => (hex_rgb(0xa8946a), &SCOUT_S),
+        RibbonKind::Overwatch => (hex_rgb(0x26324a), &OVERWATCH_S),
+        RibbonKind::Reach => (hex_rgb(0x3b2a4f), &REACH_S),
+        RibbonKind::Survivor => (hex_rgb(0x3a3a3a), &SURVIVOR_S),
+        RibbonKind::Creatures => (hex_rgb(0x45303a), &CREATURES_S),
+        RibbonKind::Charmed => (hex_rgb(0x1f4a3a), &CHARMED_S),
+    }
+}
+
+/// Renders one settled tenth-session `35:10` woven cloth-and-metal ribbon bar:
+/// - `level == 0`: recessed empty mount on `#23272a`
+/// - `level == 1`: bare woven cloth bar
+/// - `level == 2..=4`: `1`, `2`, or `3` dull-metal `#7d776c` studs
+/// - `level >= 5`: `3` dull-metal `#7d776c` studs inside a thin `#7d776c` square frame
+pub fn draw_ribbon_bar(x: f32, y: f32, w: f32, h: f32, kind: RibbonKind, level: u8) {
+    if level == 0 {
+        draw_rectangle(x, y, w, h, Color { r: 0.08, g: 0.09, b: 0.10, a: 0.75 });
+        draw_rectangle_lines(x, y, w, h, 1.0, Color { r: 0.20, g: 0.23, b: 0.25, a: 0.75 });
+        return;
+    }
+
+    let (base_col, stripes) = ribbon_cloth_spec(kind);
+    draw_rectangle(x, y, w, h, base_col);
+    for &(col, start_mm, width_mm) in stripes {
+        let sx = x + (start_mm / 35.0) * w;
+        let sw = ((width_mm / 35.0) * w).max(1.0);
+        draw_rectangle(sx, y, sw, h, col);
+    }
+
+    // Subtle horizontal woven grosgrain cloth ribbing
+    let mut ry = y + 2.0;
+    while ry < y + h - 0.5 {
+        draw_rectangle(x, ry, w, 1.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.13 });
+        ry += 2.0;
+    }
+    draw_rectangle(x, y, w, 1.0, Color { r: 1.0, g: 1.0, b: 1.0, a: 0.08 });
+
+    // Thin square dull-metal `#7d776c` frame at level 5 (or dark cloth seam at levels 1..=4)
+    if level >= 5 {
+        let ft = (h * (0.6 / 10.0)).clamp(1.2, 2.4);
+        draw_rectangle_lines(x, y, w, h, ft, RIBBON_METAL);
+        draw_rectangle_lines(x + ft, y + ft, (w - 2.0 * ft).max(1.0), (h - 2.0 * ft).max(1.0), 0.7, Color { a: 0.28, ..BLACK });
+    } else {
+        draw_rectangle_lines(x, y, w, h, 1.0, Color { r: 0.05, g: 0.05, b: 0.06, a: 0.70 });
+    }
+
+    // Dull-metal `#7d776c` circular studs (`2.2 mm` diameter on `10 mm` height, `6.0 mm` spacing)
+    let studs_mm: &[f32] = match level {
+        1 => &[],
+        2 => &[17.5],
+        3 => &[14.5, 20.5],
+        _ => &[11.5, 17.5, 23.5],
+    };
+    let stud_r = ((h * (2.2 / 10.0)) * 0.5).clamp(1.5, 4.0);
+    let cy = y + h * 0.5;
+    for &mm in studs_mm {
+        let cx = x + (mm / 35.0) * w;
+        draw_circle(cx + 0.5, cy + 0.5, stud_r + 0.5, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.45 });
+        draw_circle(cx, cy, stud_r, RIBBON_METAL);
+        draw_circle(cx - stud_r * 0.25, cy - stud_r * 0.25, (stud_r * 0.35).max(0.6), Color { r: 0.72, g: 0.70, b: 0.64, a: 0.55 });
     }
 }
