@@ -15,9 +15,48 @@ pub const RULE_SQUARE_M: f32 = 1.65;
 pub enum Phase { Player, Alien, Victory, Defeat }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Side { Player, Alien }
+pub enum Side { Player, Alien, Wild, Civilian }
 
-/// Per-unit status block for species abilities and field conditions (Package 1c).
+/// Non-lethal choking stun added at turn start when standing in a Bloat cloud (to settle).
+pub const CHOKE_STUN_PER_TURN: i32 = 6;
+/// Radius in squares blanketed by a Bloat's choking gas burst (to settle).
+pub const BLOAT_BURST_RADIUS: f32 = 2.5;
+/// Minimum smoke and choke density added near the rim of a Bloat burst (to settle).
+pub const BLOAT_CLOUD_MIN: u8 = 10;
+/// Peak smoke and choke density added at the centre of a Bloat burst (to settle).
+pub const BLOAT_CLOUD_PEAK: u8 = 15;
+/// Accuracy penalty applied to a Lash indirect shot spotted through a Kite (to settle).
+pub const LASH_SPOTTED_PENALTY: i32 = -15;
+/// Maximum distance in squares for a Lash indirect shot spotted through a Kite (to settle).
+pub const LASH_SPOTTED_MAX_RANGE: i32 = RANGE_RIFLE + 4;
+/// Footstep proximity radius in squares that unburies a lurking Gorger with zero dice (to settle).
+pub const GORGER_SENSE_RADIUS: i32 = 2;
+/// Time-unit cost of activating a HANDHELD RADAR or HANDHELD SONAR sweep (to settle).
+pub const RADAR_SCAN_TU: i32 = 15;
+/// Detection radius in squares of a HANDHELD RADAR or HANDHELD SONAR sweep (to settle).
+pub const RADAR_SCAN_RADIUS: i32 = 9;
+/// Starting hit points of a Maul's Registrar control spike (to settle).
+pub const MAUL_SPIKE_HP: u8 = 18;
+/// Minimum spike damage dealt by any rear-arc hit on a spiked Maul (to settle).
+pub const MAUL_SPIKE_MIN_REAR_HIT: u8 = 6;
+/// Maximum range in squares of a Maul's magma blast (to settle).
+pub const MAUL_MAGMA_RANGE: i32 = 7;
+/// Heat explosion power of a Maul's magma blast (to settle).
+pub const MAUL_MAGMA_POWER: i32 = 44;
+/// Time-unit cost of a Maul's magma blast (to settle).
+pub const MAUL_MAGMA_TU: i32 = 28;
+/// Corpse-scent radius in squares within which an unengaged Maul walks to feed (to settle).
+pub const MAUL_FEED_RADIUS: i32 = 3;
+/// Half-turn starting time units of a newly calved Cinder (to settle).
+pub const CINDER_BIRTH_TU: f32 = 38.0;
+/// Bonus max_hp and current hp gained per corpse meal eaten by a Cinder (to settle).
+pub const CINDER_GROWTH_HP: i32 = 8;
+/// Bonus natural melee power gained per corpse meal eaten by a Cinder (to settle).
+pub const CINDER_GROWTH_MELEE: i32 = 6;
+/// Minimum Tile.fire level left behind as a Cinder rolls or fights (to settle).
+pub const CINDER_TRAIL_FIRE: u8 = 3;
+
+/// Per-unit status block for species abilities and field conditions (Packages 1c & 4).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CreatureStatus {
     pub dazed: u8,
@@ -28,6 +67,10 @@ pub struct CreatureStatus {
     pub fullness: u8,
     pub work_turns: u8,
     pub spike_intact: bool,
+    pub spike_hp: u8,
+    pub growth: u8,
+    pub burst_done: bool,
+    pub consumed: bool,
 }
 
 impl CreatureStatus {
@@ -38,8 +81,12 @@ impl CreatureStatus {
 }
 
 pub fn initial_creature_status(underwater: bool, alien_kind: usize) -> CreatureStatus {
+    let is_maul = !underwater && alien_kind == 3;
+    let is_gorger = !underwater && alien_kind == 7;
     CreatureStatus {
-        spike_intact: !underwater && alien_kind == 3,
+        buried: is_gorger,
+        spike_intact: is_maul,
+        spike_hp: if is_maul { MAUL_SPIKE_HP } else { 0 },
         ..CreatureStatus::default()
     }
 }
@@ -148,6 +195,31 @@ pub struct Tile {
     pub explored: bool,
 }
 
+impl Tile {
+    /// Ordinary smoke density in `0..=15` (lower nibble of `Tile::smoke`).
+    pub const fn smoke_density(&self) -> u8 {
+        self.smoke & 0x0F
+    }
+    /// Bloat choking-cloud density in `0..=15` (upper nibble of `Tile::smoke`).
+    /// Ordinary smoke grenades and fire smoke keep `choke() == 0`.
+    pub const fn choke(&self) -> u8 {
+        self.smoke >> 4
+    }
+    pub fn set_smoke_density(&mut self, smoke: u8) {
+        self.smoke = (self.smoke & 0xF0) | smoke.min(15);
+    }
+    pub fn set_choke(&mut self, choke: u8) {
+        self.smoke = (self.smoke & 0x0F) | (choke.min(15) << 4);
+    }
+    pub fn set_smoke_and_choke(&mut self, smoke: u8, choke: u8) {
+        self.smoke = smoke.min(15) | (choke.min(15) << 4);
+    }
+    /// Total sight-blocking cloud density (`smoke_density + choke`, `0..=30`; `>= 18` blocks sight/LOF).
+    pub const fn cloud_density(&self) -> i32 {
+        (self.smoke & 0x0F) as i32 + (self.smoke >> 4) as i32
+    }
+}
+
 #[derive(Clone)]
 pub struct Unit {
     pub side: Side,
@@ -195,6 +267,7 @@ pub struct Unit {
     pub smoke_grenades: u8,
     pub medkits: u8,
     pub has_knife: bool,
+    pub has_scanner: bool,
     pub wounds: i32,
     pub soldier_idx: usize,
     pub kills: u32,
@@ -232,10 +305,26 @@ impl Unit {
     pub fn is_stun_knockout(&self) -> bool {
         self.hp > 0 && self.stun >= self.max_hp
     }
-    /// True when this unit belongs to the enemy alien roster (`orig_side == Side::Alien`, invariant
-    /// under symmetric Reach `Take` in either direction).
+    /// True when this unit is a deployed Joint Task Force HEARTH soldier (`orig_side == Side::Player`).
+    /// Only Hearth soldiers map back to `Game.soldiers[self.soldier_idx]`.
+    pub fn is_hearth_soldier(&self) -> bool {
+        self.orig_side == Side::Player
+    }
+    /// True when this unit is a civilian bystander (`orig_side == Side::Civilian`).
+    pub fn is_civilian(&self) -> bool {
+        self.orig_side == Side::Civilian
+    }
+    /// True when this unit is a non-human alien or wild species (`Side::Alien` or `Side::Wild` origin).
+    pub fn is_alien_species(&self) -> bool {
+        matches!(self.orig_side, Side::Alien | Side::Wild)
+    }
+    /// True when this unit belongs to a non-Hearth alien/wild creature roster (invariant under Reach `Take`).
     pub fn is_alien_roster(&self) -> bool {
-        self.orig_side == Side::Alien
+        self.is_alien_species()
+    }
+    /// True when `Side::Player` targeting, melee, Reach, and HUD hover treat this unit as a hostile (`Side::Alien` or `Side::Wild`).
+    pub fn is_player_hostile(&self) -> bool {
+        matches!(self.side, Side::Alien | Side::Wild)
     }
 }
 
@@ -948,6 +1037,12 @@ pub enum ShotEvent {
     FriendlyMorale { victim: usize, harm: Harm, loss: i32 },
     /// A unit died or was knocked out. `credited`: the killer got the kill (only when on the other side).
     Died { unit: usize, killer: Option<usize>, stunned: bool, credited: bool },
+    /// A land Bloat burst once into a choking smoke cloud covering `tiles_clouded` tiles.
+    BloatBurst { unit: usize, at: (i32, i32), tiles_clouded: u32 },
+    /// A land Maul's Registrar control spike shattered, flipping the Maul permanently to `Side::Wild`.
+    SpikeBroken { unit: usize },
+    /// A slain full Maul calved a living `Side::Wild` Cinder at `at`.
+    CinderSpawned { parent: usize, cinder: usize, at: (i32, i32) },
 }
 
 /// Kind of friendly-fire or stray incident (R11). Nothing reads these yet.
@@ -1009,6 +1104,8 @@ pub enum TurnEvent {
     MoraleRecovered { unit: usize, before: i32, after: i32 },
     /// A unit died from wound bleed or fire burn at turn start.
     Died { unit: usize },
+    /// Standing in a Bloat choking cloud added non-lethal `stun_added` stun (knocking out if `stun_total >= max_hp`).
+    Choked { unit: usize, at: (i32, i32), stun_added: i32, stun_total: i32, knocked_out: bool },
     /// A unit with `morale < 50` failed its `"panic hold"` roll (`hold_odds = morale * 2`).
     Panicked { unit: usize, kind: PanicKind },
 }
@@ -1121,6 +1218,19 @@ pub enum ExplosionEvent {
         killer: Option<usize>,
         stunned: bool,
         credited: bool,
+    },
+    BloatBurst {
+        unit: usize,
+        at: (i32, i32),
+        tiles_clouded: u32,
+    },
+    SpikeBroken {
+        unit: usize,
+    },
+    CinderSpawned {
+        parent: usize,
+        cinder: usize,
+        at: (i32, i32),
     },
 }
 
@@ -1349,7 +1459,7 @@ impl Battle {
             biome: spec.biome, weather, weather_desc, sun_dir, sun_col, ambient, fog_col, time: 0.0, alien_timer: 0.0, alien_step: 0, end_timer: 0.0,
             shots_fired: 0, hits: 0, reaction_shots: 0, pending_reaction: None, lmb_press: -10.0, rmb_press: -10.0, input_armed: false, hud_health: false, hud_ammo: false, hud_objective: false,
             selftest: false, target_alien: None, show_help: false, last_click: 0.0,
-            move_tiles: Vec::new(), screen_flash: 0.0, victory_applied: bool::default(),
+            move_tiles: Vec::new(), screen_flash: 0.0, victory_applied: false,
             end_turn_clicked: false, fire_clicked: false, reload_clicked: false,
             kneel_clicked: false, grenade_clicked: false, smoke_clicked: false, medkit_clicked: false, melee_clicked: false,
             inventory_open: false, inventory_selected_slot: 0, inventory_clicked: false,
@@ -1394,7 +1504,9 @@ impl Battle {
                 weapon, ammo: if s.ammo <= 0 { data.clip_size(&data.weapons[weapon]) } else { s.ammo },
                 spare: s.spare, kneeling: false, alive: true, path: Vec::new(), anim_phase: b.fx.unit() * 6.28,
                 muzzle: 0.0, hit_flash: 0.0, death_t: 0.0, name: s.name.clone(), rank: s.rank, look: s.look,
-                alien_kind: 0, grenades: s.grenades, smoke_grenades: s.smoke_grenades, medkits: s.medkits, has_knife: s.has_knife, wounds: s.wounds,
+                alien_kind: 0, grenades: s.grenades, smoke_grenades: s.smoke_grenades, medkits: s.medkits, has_knife: s.has_knife,
+                has_scanner: data.item(if spec.underwater { 1 } else { 0 }, 25).name != "RESERVED",
+                wounds: s.wounds,
                 soldier_idx: ci, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false,
                 mind_controlled: false, overwatch: false, status: CreatureStatus::default(),
                 vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
@@ -1408,8 +1520,9 @@ impl Battle {
             if ai >= aspa.len() { break; }
             let (x, y) = aspa[ai];
             let ak = alien_def(data, b.underwater, *kind, spec.tier);
+            let init_side = if !b.underwater && *kind == 10 { Side::Wild } else { Side::Alien };
             let mut u = Unit {
-                side: Side::Alien, orig_side: Side::Alien, x: x as f32, y: y as f32, facing: facing_angle(-1.0, 0.0),
+                side: init_side, orig_side: init_side, x: x as f32, y: y as f32, facing: facing_angle(-1.0, 0.0),
                 hp: ak.hp, max_hp: ak.hp, tu: ak.tu as f32, max_tu: ak.tu as f32,
                 acc: ak.acc, throwing: ak.acc, reactions: ak.reactions, armor: 0,
                 armor_class: ak.armor_class, armor_cur: ak.armor_locs,
@@ -1422,7 +1535,7 @@ impl Battle {
                 ammo: 99, spare: 0, kneeling: false, alive: true, path: Vec::new(),
                 anim_phase: b.fx.unit() * 6.28, muzzle: 0.0, hit_flash: 0.0, death_t: 0.0,
                 name: ak.name.to_string(), rank: 0, look: Look::random(&mut look_rng), alien_kind: *kind as usize,
-                grenades: 0, smoke_grenades: 0, medkits: 0, has_knife: false, wounds: 0, soldier_idx: 0, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false,
+                grenades: 0, smoke_grenades: 0, medkits: 0, has_knife: false, has_scanner: false, wounds: 0, soldier_idx: 0, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false,
                 mind_controlled: false, overwatch: false, status: initial_creature_status(b.underwater, *kind as usize),
                 vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
             };
@@ -1462,14 +1575,74 @@ impl Battle {
             let head = b.weather_desc.rsplit_once(" // ").map(|(h, _)| h.to_string()).unwrap_or_default();
             b.weather_desc = format!("{} // {}", head, name);
         }
+        let scanner_item = if b.underwater { "HANDHELD SONAR" } else { "HANDHELD RADAR" };
+        let owned_scanners = g
+            .bases
+            .iter()
+            .map(|base| base.item_count(scanner_item).max(0))
+            .sum::<i32>() as usize;
+        b.assign_owned_scanners(owned_scanners);
         b.dbg_view = g.dbg_view;
         b
+    }
+
+    /// Issues handheld radar/sonar scanners to up to `owned_count` deployed Hearth soldiers
+    /// matching actual `HANDHELD RADAR` / `HANDHELD SONAR` inventory in base stores.
+    pub fn assign_owned_scanners(&mut self, owned_count: usize) {
+        let mut issued = 0usize;
+        for u in &mut self.units {
+            if u.is_hearth_soldier() {
+                u.has_scanner = issued < owned_count;
+                issued += 1;
+            }
+        }
     }
 
     pub(super) fn player_units(&self) -> impl Iterator<Item = &Unit> { self.units.iter().filter(|u| u.side == Side::Player) }
     pub(super) fn alien_units(&self) -> impl Iterator<Item = &Unit> { self.units.iter().filter(|u| u.side == Side::Alien) }
     pub fn alive_players(&self) -> usize { self.player_units().filter(|u| u.alive).count() }
+    /// Living Registrar-controlled hostiles (`Side::Alien`). Battle ends in `Phase::Victory` once zero
+    /// `Side::Alien` units remain alive; living `Side::Wild` Cinders / broken-spike Mauls and
+    /// `Side::Civilian` bystanders do not block victory (default rule, to settle with the owner).
     pub fn alive_aliens(&self) -> usize { self.alien_units().filter(|u| u.alive).count() }
+    pub fn alive_wild(&self) -> usize { self.units.iter().filter(|u| u.alive && u.side == Side::Wild).count() }
+    pub fn alive_hostiles(&self) -> usize { self.units.iter().filter(|u| u.alive && u.is_player_hostile()).count() }
+    pub fn has_wild_turn_units(&self) -> bool {
+        self.units.iter().any(|u| (u.alive && u.side == Side::Wild) || (u.mind_controlled && u.orig_side == Side::Wild))
+    }
+    /// True for creatures that can never be captured alive for freeing (land Maul `3` and Cinder `10`).
+    pub fn is_non_capturable_species(&self, u: &Unit) -> bool {
+        !self.underwater && u.is_alien_species() && matches!(u.alien_kind, 3 | 10)
+    }
+
+    /// True iff `target` is a living, unburied unit marked by a Kite, standing in clear air
+    /// (`smoke == 0 && choke == 0`), AND at least one living `Side::Alien` land Kite currently has
+    /// unobstructed `los` to `target`. Killing the Kite or popping smoke/choke ends the spot immediately.
+    pub fn is_spotted_by_kite(&self, target: usize) -> bool {
+        if self.underwater || target >= self.units.len() {
+            return false;
+        }
+        let t = &self.units[target];
+        if !t.alive || t.status.buried || !t.status.marked_by_kite {
+            return false;
+        }
+        let (tx, ty) = (t.x.round() as i32, t.y.round() as i32);
+        if !in_bounds(tx, ty) {
+            return false;
+        }
+        let tt = &self.tiles[tile_idx(tx, ty)];
+        if tt.smoke_density() > 0 || tt.choke() > 0 {
+            return false;
+        }
+        self.units.iter().any(|k| {
+            k.alive
+                && !k.status.buried
+                && k.side == Side::Alien
+                && k.is_alien_species()
+                && k.alien_kind == 1
+                && self.los(k.x.round() as i32, k.y.round() as i32, tx, ty)
+        })
+    }
 
     pub(crate) fn compute_visibility(&mut self) {
         for t in self.tiles.iter_mut() { t.visible = false; }
@@ -1504,7 +1677,7 @@ impl Battle {
             let mut c = LineCell::default();
             if obstacle_blocks(t.obstacle) { c.blocks = true; }
             if t.h >= 2 { c.blocks = true; }
-            c.smoke = t.smoke as i32;
+            c.smoke = t.cloud_density();
             // Order within one square (obstacle, friend, smoke) is the lead's choice: to settle with the owner.
             match t.obstacle {
                 0 | 2 | 4 | 10 | 12 | 13 => {}
@@ -1513,9 +1686,14 @@ impl Battle {
                 _ => { c.light += 1; c.things[0] = Some(CoverKind::Crystal); }
             }
             if let Some(side) = shooter_side {
-                if let Some(u) = self.unit_at(x, y) { if self.units[u].side == side { c.heavy += 1; c.things[1] = Some(CoverKind::Friend(u)); } }
+                if let Some(u) = self.unit_at(x, y) {
+                    if self.units[u].side == side && !self.units[u].status.buried {
+                        c.heavy += 1;
+                        c.things[1] = Some(CoverKind::Friend(u));
+                    }
+                }
             }
-            if t.smoke > 0 { c.light += 1; c.things[2] = Some(CoverKind::Smoke); }
+            if c.smoke > 0 { c.light += 1; c.things[2] = Some(CoverKind::Smoke); }
             c
         })
     }
@@ -1529,10 +1707,20 @@ impl Battle {
     /// `shot_odds` and the cover things behind its `cover` part, in order from the shooter outward.
     pub(super) fn shot_detail(&self, data: &GameData, shooter: usize, target: usize, mode: ShotMode) -> (ShotOdds, Vec<CoverThing>) {
         let (s, t) = (&self.units[shooter], &self.units[target]);
+        if t.status.buried || s.status.buried {
+            return (ShotOdds { percent: 0, blocked: true, base: 0, height: 0, range: 0, cover: 0 }, Vec::new());
+        }
         let (sx, sy) = (s.x.round() as i32, s.y.round() as i32);
         let (tx, ty) = (t.x.round() as i32, t.y.round() as i32);
         let line = self.line_of_fire(sx, sy, tx, ty, Some(s.side));
-        let blocked = line.blocked;
+        let squares = (((tx - sx).pow(2) + (ty - sy).pow(2)) as f32).sqrt().round() as i32;
+        let lash_spotted = line.blocked
+            && !self.underwater
+            && s.is_alien_species()
+            && s.alien_kind == 2
+            && squares <= LASH_SPOTTED_MAX_RANGE
+            && self.is_spotted_by_kite(target);
+        let blocked = line.blocked && !lash_spotted;
         let base = self.aim_odds(data, shooter, mode);
         if self.mode_accuracy(data, shooter, mode) <= 0 {
             // No such mode on this weapon. A weak shooter (base 0) still gets the other parts.
@@ -1540,10 +1728,13 @@ impl Battle {
         }
         let (sh, th) = (tile_at(self, sx, sy).h, tile_at(self, tx, ty).h);
         let height = if sh > th { 10 } else if sh < th { -10 } else { 0 };
-        let squares = (((tx - sx).pow(2) + (ty - sy).pow(2)) as f32).sqrt().round() as i32;
         let range = range_penalty_for_weapon(&data.weapons[s.weapon], squares);
-        let cover = cover_penalty(line.light, line.heavy);
-        (ShotOdds { percent: combine_odds(base, height, range, cover), blocked, base, height, range, cover }, line.cover)
+        let (cover, cover_things) = if lash_spotted {
+            (LASH_SPOTTED_PENALTY, Vec::new())
+        } else {
+            (cover_penalty(line.light, line.heavy), line.cover)
+        };
+        (ShotOdds { percent: combine_odds(base, height, range, cover), blocked, base, height, range, cover }, cover_things)
     }
 
     /// The weapon's accuracy for this fire mode. 0 or less means the weapon has no such mode.
@@ -1876,6 +2067,140 @@ impl Battle {
         }
     }
 
+    /// Blankets tiles within `BLOAT_BURST_RADIUS` (`2.5`) of `unit_idx` with `+10..=15` smoke and
+    /// `+10..=15` choking gas once (`status.burst_done = true` prevents recursive double-bursts).
+    pub(super) fn resolve_bloat_burst(&mut self, unit_idx: usize, ev: &mut Vec<ShotEvent>) -> u32 {
+        if self.underwater || unit_idx >= self.units.len() || self.units[unit_idx].status.burst_done {
+            return 0;
+        }
+        self.units[unit_idx].status.burst_done = true;
+        let (bx, by) = (self.units[unit_idx].x.round() as i32, self.units[unit_idx].y.round() as i32);
+        let mut clouded = 0u32;
+        for dy in -3..=3 {
+            for dx in -3..=3 {
+                let (x, y) = (bx + dx, by + dy);
+                if !in_bounds(x, y) {
+                    continue;
+                }
+                let dist = ((dx * dx + dy * dy) as f32).sqrt();
+                if dist > BLOAT_BURST_RADIUS {
+                    continue;
+                }
+                let idx = tile_idx(x, y);
+                if (dx != 0 || dy != 0) && matches!(self.tiles[idx].obstacle, 4 | 10 | 12 | 13) {
+                    continue;
+                }
+                let falloff = (1.0 - dist / (BLOAT_BURST_RADIUS + 0.5)).clamp(0.0, 1.0);
+                let amt = (BLOAT_CLOUD_MIN as f32 + (BLOAT_CLOUD_PEAK - BLOAT_CLOUD_MIN) as f32 * falloff).round() as u8;
+                let s = (self.tiles[idx].smoke_density() + amt).min(15);
+                let c = (self.tiles[idx].choke() + amt).min(15);
+                self.tiles[idx].set_smoke_and_choke(s, c);
+                clouded += 1;
+            }
+        }
+        ev.push(ShotEvent::BloatBurst { unit: unit_idx, at: (bx, by), tiles_clouded: clouded });
+        clouded
+    }
+
+    /// Spawns `1` (`fullness >= 1`) or `2` (`fullness >= 3`) living `Side::Wild` Cinders (`alien_kind = 10`)
+    /// on or adjacent to a lethally slain land Maul (`tu = CINDER_BIRTH_TU = 38.0`). Draws zero dice and zero `fx`.
+    pub(super) fn spawn_cinders_from_maul(&mut self, maul_idx: usize, ev: &mut Vec<ShotEvent>) -> usize {
+        if self.underwater || maul_idx >= self.units.len() {
+            return 0;
+        }
+        let fullness = self.units[maul_idx].status.fullness;
+        if fullness == 0 {
+            return 0;
+        }
+        let want = if fullness >= 3 { 2usize } else { 1usize };
+        let (mx, my) = (self.units[maul_idx].x.round() as i32, self.units[maul_idx].y.round() as i32);
+        let look = self.units[maul_idx].look;
+        let facing = self.units[maul_idx].facing;
+        let hp = 34 + (self.mission.tier as i32) * 4;
+        let offsets: [(i32, i32); 25] = [
+            (0, 0), (-1, 0), (1, 0), (0, -1), (0, 1),
+            (-1, -1), (1, -1), (-1, 1), (1, 1),
+            (-2, 0), (2, 0), (0, -2), (0, 2),
+            (-2, -1), (-2, 1), (2, -1), (2, 1),
+            (-1, -2), (1, -2), (-1, 2), (1, 2),
+            (-2, -2), (2, -2), (-2, 2), (2, 2),
+        ];
+        let mut spawned = 0usize;
+        for (dx, dy) in offsets {
+            if spawned >= want {
+                break;
+            }
+            let (sx, sy) = (mx + dx, my + dy);
+            if !in_bounds(sx, sy) {
+                continue;
+            }
+            let tidx = tile_idx(sx, sy);
+            if self.tiles[tidx].obstacle != 0 || self.tiles[tidx].h >= 3 || self.unit_at(sx, sy).is_some() {
+                continue;
+            }
+            self.tiles[tidx].fire = self.tiles[tidx].fire.max(CINDER_TRAIL_FIRE);
+            let cinder_idx = self.units.len();
+            self.units.push(Unit {
+                side: Side::Wild,
+                orig_side: Side::Wild,
+                x: sx as f32,
+                y: sy as f32,
+                facing,
+                hp,
+                max_hp: hp,
+                tu: CINDER_BIRTH_TU,
+                max_tu: 76.0,
+                acc: 62,
+                throwing: 62,
+                reactions: 58,
+                armor: 20,
+                armor_class: 6,
+                armor_cur: [22, 20, 20, 18, 12],
+                morale: 100,
+                bravery_mod: 3,
+                psi_strength: 80,
+                psi_skill: 0,
+                stun: 0,
+                weapon: 30, // fixed index of "NATURAL WEAPON"
+                ammo: 99,
+                spare: 0,
+                kneeling: false,
+                alive: true,
+                path: Vec::new(),
+                anim_phase: 0.0,
+                muzzle: 0.0,
+                hit_flash: 0.0,
+                death_t: 0.0,
+                name: "Cinder".to_string(),
+                rank: 0,
+                look,
+                alien_kind: 10,
+                grenades: 0,
+                smoke_grenades: 0,
+                medkits: 0,
+                has_knife: false,
+                has_scanner: false,
+                wounds: 0,
+                soldier_idx: 0,
+                kills: 0,
+                kills_by_kind: [0; 12],
+                times_panicked: 0,
+                shot_flash: 0.0,
+                moved_this_turn: 0.0,
+                reaction_used: false,
+                mind_controlled: false,
+                overwatch: false,
+                status: initial_creature_status(false, 10),
+                vis_pos: None,
+                vis_facing: None,
+                vis_reactions: Vec::new(),
+            });
+            ev.push(ShotEvent::CinderSpawned { parent: maul_idx, cinder: cinder_idx, at: (sx, sy) });
+            spawned += 1;
+        }
+        spawned
+    }
+
     /// Rule part of a death: the unit is out, its side loses morale. The killer gets the kill and the
     /// morale gain only when it is on the other side (R9: a kill by a stray counts like any kill).
     /// No sound, no picture, no end check.
@@ -1886,6 +2211,7 @@ impl Battle {
         let loss = self.unit_death_loss(victim_idx);
         self.units[victim_idx].alive = false;
         self.units[victim_idx].overwatch = false;
+        self.units[victim_idx].status.buried = false;
         self.units[victim_idx].path.clear();
         self.units[victim_idx].vis_pos = None;
         self.units[victim_idx].vis_facing = None;
@@ -1898,7 +2224,7 @@ impl Battle {
                 let lead = self.team_leadership(self.units[k].side);
                 self.units[k].morale = (self.units[k].morale + (20 * lead / 100)).min(100);
                 self.units[k].kills = self.units[k].kills.saturating_add(1);
-                if self.units[victim_idx].is_alien_roster() {
+                if self.units[victim_idx].is_alien_species() {
                     let ak = self.units[victim_idx].alien_kind;
                     if ak < self.units[k].kills_by_kind.len() {
                         self.units[k].kills_by_kind[ak] = self.units[k].kills_by_kind[ak].saturating_add(1);
@@ -1908,6 +2234,17 @@ impl Battle {
             }
         }
         ev.push(ShotEvent::Died { unit: victim_idx, killer: killer_idx, stunned, credited });
+        if !self.underwater && !stunned && self.units[victim_idx].is_alien_species() {
+            match self.units[victim_idx].alien_kind {
+                9 if !self.units[victim_idx].status.burst_done => {
+                    self.resolve_bloat_burst(victim_idx, ev);
+                }
+                3 if self.units[victim_idx].status.fullness >= 1 => {
+                    self.spawn_cinders_from_maul(victim_idx, ev);
+                }
+                _ => {}
+            }
+        }
     }
 
     /// True when `unit_idx` stands in daylight or in steadying artificial/fire light (Q70 hook for
@@ -1956,7 +2293,7 @@ impl Battle {
         if !self.underwater {
             let cone_cos = FLASH_OUTER_DEG.to_radians().cos();
             for (j, other) in self.units.iter().enumerate() {
-                if j == unit_idx || !other.alive || other.side != Side::Player || other.is_alien_roster() {
+                if j == unit_idx || !other.alive || other.side != Side::Player || !other.is_hearth_soldier() {
                     continue;
                 }
                 let (dx, dy) = (u.x - other.x, u.y - other.y);
@@ -2050,22 +2387,25 @@ impl Battle {
         }
     }
 
-    /// Pure tile-only fire-to-smoke decay and smoke diffusion (once per round at Player turn start).
+    /// Pure tile-only fire-to-smoke decay and independent smoke + choking-cloud diffusion
+    /// (once per round at Player turn start; ordinary fire/grenade smoke keeps `choke == 0`).
     pub(super) fn tick_fire_and_smoke_tiles(&mut self) {
         for y in 0..TH {
             for x in 0..TW {
                 let idx = tile_idx(x, y);
                 if self.tiles[idx].fire > 0 {
-                    self.tiles[idx].smoke = (self.tiles[idx].smoke + 3).min(15);
+                    let s = (self.tiles[idx].smoke_density() + 3).min(15);
+                    self.tiles[idx].set_smoke_density(s);
                     self.tiles[idx].fire = self.tiles[idx].fire.saturating_sub(1);
                 }
             }
         }
         let mut next_smoke = [0u8; (TW * TH) as usize];
+        let mut next_choke = [0u8; (TW * TH) as usize];
         for y in 0..TH {
             for x in 0..TW {
                 let idx = tile_idx(x, y);
-                let s = self.tiles[idx].smoke;
+                let s = self.tiles[idx].smoke_density();
                 if s > 0 {
                     let decayed = s.saturating_sub(1);
                     next_smoke[idx] = next_smoke[idx].max(decayed);
@@ -2081,33 +2421,58 @@ impl Battle {
                         }
                     }
                 }
+                let c = self.tiles[idx].choke();
+                if c > 0 {
+                    let decayed = c.saturating_sub(1);
+                    next_choke[idx] = next_choke[idx].max(decayed);
+                    if c > 3 {
+                        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                            let (nx, ny) = (x + dx, y + dy);
+                            if in_bounds(nx, ny) {
+                                let nidx = tile_idx(nx, ny);
+                                if self.tiles[nidx].obstacle != 4 {
+                                    next_choke[nidx] = (next_choke[nidx] + 1).min(15);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-        for (i, s) in next_smoke.iter().enumerate() {
-            self.tiles[i].smoke = *s;
+        for i in 0..(TW * TH) as usize {
+            self.tiles[i].set_smoke_and_choke(next_smoke[i], next_choke[i]);
         }
     }
 
     /// Pure window-free turn-start resolution for `side`:
-    /// 1. Wound bleed (`1` HP per wound; `hp <= 0` kills via `kill_unit`).
-    /// 2. Deduplicated fire tile burn (at most once per unit per turn).
-    /// 3. `+15` morale recovery (clamped to `100`).
-    /// 4. Package 3b fear hook (`unit_in_steadying_light`) and Package 3f bond hook.
-    /// 5. Panic check (`morale < 50`, `"panic hold"` odds `morale * 2`).
+    /// 1. Expired Reach mind control restores `u.side = u.orig_side` (`Player`, `Alien`, or `Wild`).
+    /// 2. Wound bleed (`1` HP per wound; `hp <= 0` kills via `kill_unit`).
+    /// 3. Deduplicated fire tile burn (skipping molten Maul/Cinder species) and Bloat choking stun.
+    /// 4. `+15` morale recovery (clamped to `100`).
+    /// 5. Package 1c/4 creature/status hook, Package 3b fear hook, & Package 3f bond hook.
+    /// 6. Panic check (`morale < 50`, `"panic hold"` odds `morale * 2`).
     pub fn resolve_turn_start(&mut self, side: Side) -> Vec<TurnEvent> {
         let mut events = Vec::new();
         self.withdraw_armed = false;
-        if side == Side::Player {
-            self.turn += 1;
-            self.phase = Phase::Player;
-        } else {
-            self.phase = Phase::Alien;
-            self.alien_timer = 0.0;
-            self.alien_step = 0;
+        match side {
+            Side::Player => {
+                self.turn += 1;
+                self.phase = Phase::Player;
+            }
+            Side::Alien => {
+                self.phase = Phase::Alien;
+                self.alien_timer = 0.0;
+                self.alien_step = 0;
+            }
+            Side::Wild | Side::Civilian => {
+                self.phase = Phase::Alien;
+                self.alien_timer = 0.0;
+            }
         }
-        for i in 0..self.units.len() {
+        let initial_len = self.units.len();
+        for i in 0..initial_len {
             if self.units[i].mind_controlled && self.units[i].orig_side == side {
-                self.units[i].side = side;
+                self.units[i].side = self.units[i].orig_side;
                 self.units[i].mind_controlled = false;
                 self.units[i].overwatch = false;
                 if self.units[i].alive {
@@ -2118,7 +2483,7 @@ impl Battle {
         }
         if side == Side::Alien {
             for u in &mut self.units {
-                if u.side == Side::Player || !u.is_alien_roster() {
+                if u.side != Side::Alien || u.is_hearth_soldier() {
                     u.status.marked_by_kite = false;
                 }
             }
@@ -2126,7 +2491,7 @@ impl Battle {
 
         // Refill TU and clear own-side overwatch for living units of `side` (opposing side keeps
         // its overwatch state and remaining TU for reaction fire).
-        for i in 0..self.units.len() {
+        for i in 0..initial_len {
             if self.units[i].alive && self.units[i].side == side {
                 self.units[i].tu = self.units[i].max_tu;
                 self.units[i].moved_this_turn = 0.0;
@@ -2136,7 +2501,7 @@ impl Battle {
         }
 
         // 1. Wound bleed (deterministic unit index order).
-        for i in 0..self.units.len() {
+        for i in 0..initial_len {
             if !self.units[i].alive || self.units[i].side != side {
                 continue;
             }
@@ -2153,9 +2518,15 @@ impl Battle {
             }
         }
 
-        // 2. Deduplicated fire tile burn (visited once per unit index of `side`).
-        for i in 0..self.units.len() {
-            if !self.units[i].alive || self.units[i].side != side {
+        // 2. Deduplicated fire tile burn (skipping buried units & molten Maul/Cinder species).
+        for i in 0..initial_len {
+            if !self.units[i].alive || self.units[i].side != side || self.units[i].status.buried {
+                continue;
+            }
+            let molten_immune = !self.underwater
+                && self.units[i].is_alien_species()
+                && matches!(self.units[i].alien_kind, 3 | 10);
+            if molten_immune {
                 continue;
             }
             let (ux, uy) = (self.units[i].x.round() as i32, self.units[i].y.round() as i32);
@@ -2178,12 +2549,40 @@ impl Battle {
             }
         }
 
+        // 2b. Bloat choking-cloud non-lethal stun (`choke > 0`; ordinary smoke keeps `choke == 0`).
+        for i in 0..initial_len {
+            if !self.units[i].alive || self.units[i].side != side || self.units[i].status.buried {
+                continue;
+            }
+            let (ux, uy) = (self.units[i].x.round() as i32, self.units[i].y.round() as i32);
+            if in_bounds(ux, uy) {
+                let choke = self.tiles[tile_idx(ux, uy)].choke();
+                if choke > 0 {
+                    let stun_added = CHOKE_STUN_PER_TURN + (choke as i32 / 5);
+                    self.units[i].stun += stun_added;
+                    let stun_total = self.units[i].stun;
+                    let knocked_out = self.units[i].is_stun_knockout();
+                    events.push(TurnEvent::Choked {
+                        unit: i,
+                        at: (ux, uy),
+                        stun_added,
+                        stun_total,
+                        knocked_out,
+                    });
+                    if knocked_out {
+                        let mut shot_ev = Vec::new();
+                        self.kill_unit(i, None, &mut shot_ev);
+                    }
+                }
+            }
+        }
+
         if side == Side::Player {
             self.tick_fire_and_smoke_tiles();
         }
 
         // 3. +15 morale recovery (clamped to 100).
-        for i in 0..self.units.len() {
+        for i in 0..initial_len {
             if !self.units[i].alive || self.units[i].side != side {
                 continue;
             }
@@ -2194,7 +2593,7 @@ impl Battle {
         }
 
         // 4. Package 1c creature/status hook, Package 3b fear hook (with steadying-light check), & Package 3f bond hook.
-        for i in 0..self.units.len() {
+        for i in 0..initial_len {
             if !self.units[i].alive || self.units[i].side != side {
                 continue;
             }
@@ -2205,7 +2604,7 @@ impl Battle {
         }
 
         // 5. Panic check (`morale < 50`).
-        for i in 0..self.units.len() {
+        for i in 0..initial_len {
             if !self.units[i].alive || self.units[i].side != side {
                 continue;
             }
@@ -2237,6 +2636,21 @@ impl Battle {
                     let (ux, uy) = self.units[unit].draw_xy();
                     let p = world_pos(ux, uy, tile_at(self, at.0, at.1).h) + vec3(0.0, 1.2, 0.0);
                     self.effects.push(Effect::Text { p, text: format!("BURN -{}", damage), color: Color::new(1.0, 0.45, 0.1, 1.0), t: 0.0, life: 0.8 });
+                }
+                TurnEvent::Choked { unit, at, stun_added, knocked_out, .. } => {
+                    let (ux, uy) = self.units[unit].draw_xy();
+                    let p = world_pos(ux, uy, tile_at(self, at.0, at.1).h) + vec3(0.0, 1.28, 0.0);
+                    self.effects.push(Effect::Text {
+                        p,
+                        text: format!("CHOKE +{}", stun_added),
+                        color: Color::new(0.76, 0.86, 0.25, 1.0),
+                        t: 0.0,
+                        life: 0.85,
+                    });
+                    if knocked_out {
+                        any_died = true;
+                        self.play_shot(g, &[ShotEvent::Died { unit, killer: None, stunned: true, credited: false }]);
+                    }
                 }
                 TurnEvent::MoraleRecovered { .. } => {}
                 TurnEvent::Died { unit } => {
@@ -2488,7 +2902,7 @@ mod odds_tests {
             psi_strength: 0, psi_skill: 0, stun: 0, weapon, ammo: 30, spare: 0, kneeling: false, alive: true,
             path: Vec::new(), anim_phase: 0.0, muzzle: 0.0, hit_flash: 0.0, death_t: 0.0, name: format!("U{}{}", x, y),
             rank: 0, look: Look::random(&mut Rng::new(1)), alien_kind: 0, grenades: 0, smoke_grenades: 0, medkits: 0,
-            has_knife: false, wounds: 0, soldier_idx: 0, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false, mind_controlled: false,
+            has_knife: false, has_scanner: false, wounds: 0, soldier_idx: 0, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false, mind_controlled: false,
             overwatch: false, status: CreatureStatus::default(), vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
         }
     }
@@ -3930,14 +4344,17 @@ mod odds_tests {
         assert!(b.units[0].status.marked_by_kite);
         assert!(!b.can_overwatch(&data, 0));
 
-        // Alien turn start: clears `marked_by_kite = false` on player units and runs all species hooks with ZERO dice draws!
+        // Alien turn start: clears `marked_by_kite = false` on player units and runs all species turn hooks with ZERO dice draws!
         let dice_before = b.dice.log().len();
         b.resolve_turn_start(Side::Alien);
         assert!(!b.units[0].status.marked_by_kite, "Side::Alien turn start must clear marked_by_kite");
-        for idx in 1..b.units.len() {
-            assert!(!b.apply_creature_ai_hook(&data, idx));
-        }
-        assert_eq!(b.dice.log().len(), dice_before, "Package 1c creature hooks must draw zero dice");
+        assert_eq!(b.dice.log().len(), dice_before, "Package 1c creature turn hooks must draw zero dice");
+        // Tender (`alien_kind == 0`) AI hook stays a zero-dice fall-through, and Kite (`1`) marks visible soldier with zero dice.
+        assert!(!b.apply_creature_ai_hook(&data, 1));
+        assert_eq!(b.dice.log().len(), dice_before, "Tender AI hook must draw zero dice");
+        assert!(!b.apply_creature_ai_hook(&data, 2));
+        assert!(b.units[0].status.marked_by_kite, "Kite AI hook must mark visible player target");
+        assert_eq!(b.dice.log().len(), dice_before, "Kite mark hook must draw zero dice");
         assert!(b.units[1 + 3].status.spike_intact, "Maul spike_intact must persist across turns");
 
         // Player turn 2 start:
@@ -4369,14 +4786,603 @@ mod odds_tests {
         };
         let rep = crate::bench::run_bench(&cfg);
         assert_eq!(rep.hearth_wins, 6);
-        assert_eq!(rep.total_turns, 28);
-        assert_eq!(rep.shots_fired, 296);
-        assert_eq!(rep.aimed_hits, 66);
-        assert_eq!(rep.stray_rounds, 212);
-        assert_eq!(rep.overwatch_reaction_shots, 58);
-        assert_eq!(rep.total_logged_rolls, 1071);
+        assert_eq!(rep.total_turns, 33);
+        assert_eq!(rep.shots_fired, 347);
+        assert_eq!(rep.aimed_hits, 89);
+        assert_eq!(rep.stray_rounds, 221);
+        assert_eq!(rep.overwatch_reaction_shots, 33);
+        assert_eq!(rep.cinders_spawned, 2);
+        assert_eq!(rep.wild_remaining, 1);
+        assert_eq!(rep.maul_spikes_broken, 6);
+        assert_eq!(rep.corpses_eaten, 6);
+        assert_eq!(rep.radar_reveals, 2);
+        assert_eq!(rep.total_logged_rolls, 1121);
         assert!(rep.spine_or_nacre_recovered > 0);
         assert!(rep.glow_or_brine_recovered > 0);
+
+        let sea_cfg = crate::bench::BenchConfig { underwater: true, ..cfg };
+        let sea_rep = crate::bench::run_bench(&sea_cfg);
+        assert_eq!(sea_rep.hearth_wins, 6);
+        assert_eq!(sea_rep.total_turns, 39);
+        assert_eq!(sea_rep.shots_fired, 499);
+        assert_eq!(sea_rep.aimed_hits, 120);
+        assert_eq!(sea_rep.stray_rounds, 357);
+        assert_eq!(sea_rep.overwatch_reaction_shots, 83);
+        assert_eq!(sea_rep.total_logged_rolls, 1678);
     }
 
+    #[test]
+    pub(super) fn package_4a_wild_and_civilian_roster_safety_victory_overwatch_and_reach_expiry() {
+        let data = GameData::load();
+        let w = rifle(&data);
+
+        // Build a 1-soldier Hearth squad (`soldiers[0]`) plus:
+        // - unit 1: dead `Side::Wild` Cinder with `soldier_idx = 0`
+        // - unit 2: dead `Side::Civilian` bystander with `soldier_idx = 0`
+        // - unit 3: living `Side::Civilian` bystander with `soldier_idx = 0`
+        // - unit 4: living `Side::Wild` Cinder (temporarily Reach-taken onto `Side::Player`, `orig_side = Side::Wild`)
+        // - unit 5: living `Side::Alien` Tender (`orig_side = Side::Alien`)
+        let mut setup_dice = Dice::from_seed(7001);
+        let mut next_id = 1usize;
+        let mut s0 = crate::make_soldier_with_dice(&mut setup_dice, &mut next_id, &data);
+        s0.hp = 40;
+        s0.stats.health = 40;
+        let mut soldiers = vec![s0];
+
+        let mut p0 = unit(Side::Player, 4, 12, w);
+        p0.soldier_idx = 0;
+        p0.hp = 37;
+        p0.max_hp = 40;
+        p0.psi_skill = 60;
+        p0.psi_strength = 80;
+
+        let mut wild_dead = unit(Side::Wild, 8, 12, 30);
+        wild_dead.alien_kind = 10;
+        wild_dead.soldier_idx = 0;
+        wild_dead.hp = 0;
+        wild_dead.alive = false;
+
+        let mut civ_dead = unit(Side::Civilian, 9, 12, w);
+        civ_dead.soldier_idx = 0;
+        civ_dead.hp = 0;
+        civ_dead.alive = false;
+
+        let mut civ_live = unit(Side::Civilian, 10, 12, w);
+        civ_live.soldier_idx = 0;
+        civ_live.hp = 25;
+
+        let mut wild_taken = unit(Side::Wild, 12, 12, 30);
+        wild_taken.alien_kind = 10;
+        wild_taken.side = Side::Player;
+        wild_taken.orig_side = Side::Wild;
+        wild_taken.mind_controlled = true;
+        wild_taken.soldier_idx = 0;
+
+        let mut alien = unit(Side::Alien, 16, 12, w);
+        alien.alien_kind = 0;
+        alien.hp = 1;
+
+        let mut b = open_battle(7002, vec![p0, wild_dead, civ_dead, civ_live, wild_taken, alien]);
+        assert!(b.units[0].is_hearth_soldier());
+        assert!(!b.units[1].is_hearth_soldier() && b.units[1].is_alien_species());
+        assert!(!b.units[2].is_hearth_soldier() && b.units[2].is_civilian() && !b.units[2].is_alien_species());
+        assert!(!b.units[4].is_hearth_soldier() && b.units[4].is_alien_species());
+
+        // Reach targeting refuses Side::Civilian (`InvalidTarget`) while allowing Side::Wild once back on Wild side.
+        let civ_reach = b.resolve_reach(&data, 0, 3, ReachAction::Read);
+        assert!(matches!(civ_reach.as_slice(), [ReachEvent::Refused { reason: ReachRefusal::InvalidTarget, .. }]));
+
+        // Reach mind_controlled expiry in `resolve_turn_start(Side::Wild)` restores `Wild -> Wild`.
+        let wev = b.resolve_turn_start(Side::Wild);
+        assert!(wev.iter().any(|e| matches!(e, TurnEvent::MindControlEnded { unit: 4, .. })));
+        assert_eq!(b.units[4].side, Side::Wild);
+        assert!(!b.units[4].mind_controlled);
+
+        // Overwatch matrix: Player & Alien react to Wild, neither reacts to Civilian, and Wild/Civilian cannot overwatch.
+        assert!(opposes_for_overwatch(Side::Player, Side::Alien));
+        assert!(opposes_for_overwatch(Side::Player, Side::Wild));
+        assert!(!opposes_for_overwatch(Side::Player, Side::Civilian));
+        assert!(opposes_for_overwatch(Side::Alien, Side::Player));
+        assert!(opposes_for_overwatch(Side::Alien, Side::Wild));
+        assert!(!opposes_for_overwatch(Side::Alien, Side::Civilian));
+        assert!(!b.can_overwatch(&data, 3));
+        assert!(!b.can_overwatch(&data, 4));
+
+        // Wild AI hunts the nearest living non-Wild unit (unit 3 Civilian is 2 tiles away at (10,12)).
+        b.units[4].tu = 76.0;
+        let wout = b.resolve_wild_unit_step(&data, 4);
+        assert!(wout.handled);
+        assert!(!wout.moves.is_empty() || !wout.shots.is_empty());
+        assert!(b.units[4].x < 12.0, "Wild Cinder must stalk toward nearest non-Wild unit at (10,12)");
+
+        // Killing the last `Side::Alien` unit triggers `Phase::Victory` even while `Side::Wild` and `Side::Civilian` live.
+        let mut kev = Vec::new();
+        b.units[5].hp = 0;
+        b.kill_unit(5, Some(0), &mut kev);
+        b.check_end();
+        assert_eq!(b.phase, Phase::Victory);
+        assert!(b.units[4].alive && b.units[4].side == Side::Wild);
+
+        // Post-battle resolution touches ONLY `soldiers[0]` for unit 0 (never corrupting `soldiers[0]` from dead civ/wild).
+        let post = b.resolve_post_battle_outcome(&mut soldiers);
+        assert!(post.victory);
+        assert_eq!(post.kia, 0);
+        assert_eq!(post.lost, 0);
+        assert_eq!(post.deployed_survivors, vec![0]);
+        assert!(!soldiers[0].dead);
+        assert_eq!(soldiers[0].hp, 37);
+        assert_eq!(soldiers[0].missions, 1);
+
+        // Withdraw also ignores non-Hearth civilians and wild units.
+        b.phase = Phase::Player;
+        b.withdrawn = false;
+        let wsum = b.resolve_withdraw();
+        assert_eq!(wsum.boarded, vec![0]);
+        assert!(wsum.left_behind.is_empty());
+        assert!(wsum.taken.is_empty());
+    }
+
+    #[test]
+    pub(super) fn package_4b1_bloat_death_and_ai_burst_choking_cloud_sight_stun_knockout_and_no_reburst() {
+        let data = GameData::load();
+        let w = rifle(&data);
+
+        // 1. Stun-KO on a Bloat does NOT burst; lethal death bursts ONCE with smoke + choke (`10..=15`) in radius 2.5.
+        let p = unit(Side::Player, 4, 12, w);
+        let mut bloat_stun = unit(Side::Alien, 8, 6, w);
+        bloat_stun.alien_kind = 9;
+        bloat_stun.hp = 10;
+        bloat_stun.max_hp = 60;
+        bloat_stun.stun = 60;
+
+        let mut bloat_kill = unit(Side::Alien, 12, 12, w);
+        bloat_kill.alien_kind = 9;
+        bloat_kill.hp = 1;
+
+        let mut victim = unit(Side::Player, 13, 12, w);
+        victim.max_hp = 14;
+        victim.hp = 14;
+
+        let mut bloat_ai = unit(Side::Alien, 13, 15, w);
+        bloat_ai.alien_kind = 9;
+        bloat_ai.tu = 64.0;
+
+        let mut b = open_battle(7101, vec![p, bloat_stun, bloat_kill, victim, bloat_ai]);
+
+        let mut sev_stun = Vec::new();
+        b.kill_unit(1, Some(0), &mut sev_stun);
+        assert!(!sev_stun.iter().any(|e| matches!(e, ShotEvent::BloatBurst { .. })), "stun-KO Bloat must not burst");
+        assert_eq!(b.tiles[tile_idx(8, 6)].choke(), 0);
+
+        let mut sev_kill = Vec::new();
+        b.units[2].hp = 0;
+        b.kill_unit(2, Some(0), &mut sev_kill);
+        assert_eq!(sev_kill.iter().filter(|e| matches!(e, ShotEvent::BloatBurst { .. })).count(), 1);
+        assert!(b.units[2].status.burst_done);
+        let center = &b.tiles[tile_idx(12, 12)];
+        assert_eq!(center.smoke_density(), BLOAT_CLOUD_PEAK);
+        assert_eq!(center.choke(), BLOAT_CLOUD_PEAK);
+        let adj = &b.tiles[tile_idx(13, 12)];
+        assert!((BLOAT_CLOUD_MIN..=BLOAT_CLOUD_PEAK).contains(&adj.smoke_density()));
+        assert!((BLOAT_CLOUD_MIN..=BLOAT_CLOUD_PEAK).contains(&adj.choke()));
+
+        // Calling resolve_bloat_burst again is an idempotent no-op (`burst_done == true`).
+        assert_eq!(b.resolve_bloat_burst(2, &mut sev_kill), 0);
+
+        // 2. Sight & LOF: `smoke + choke >= 18` blocks LOF between `(4, 12)` and `(16, 12)` through `(12, 12)`.
+        assert!(!b.los(4, 12, 16, 12), "dense Bloat cloud (smoke+choke >= 18) must block LOS");
+
+        // Ordinary smoke grenade explosion keeps `choke == 0` on clean tiles.
+        let _ = b.resolve_explosion(&data, 5, 5, 48, 5, Some(0));
+        assert!(b.tiles[tile_idx(5, 5)].smoke_density() > 0);
+        assert_eq!(b.tiles[tile_idx(5, 5)].choke(), 0);
+
+        // 3. Bloat AI approaches victim at `(13, 12)` and triggers adjacent suicide burst!
+        let ai_out = b.resolve_creature_ai_step(&data, 4);
+        assert!(ai_out.handled);
+        assert!(!b.units[4].alive);
+        assert!(b.units[4].status.burst_done);
+        assert!(ai_out.shots.iter().any(|e| matches!(e, ShotEvent::BloatBurst { .. })));
+
+        // 4. Turn-start choking stun (`TurnEvent::Choked`) accumulates non-lethally and knocks out at `stun >= max_hp`.
+        let tev1 = b.resolve_turn_start(Side::Player);
+        assert!(tev1.iter().any(|e| matches!(e, TurnEvent::Choked { unit: 3, knocked_out: false, .. })));
+        assert!(b.units[3].alive && b.units[3].stun >= CHOKE_STUN_PER_TURN);
+        let tev2 = b.resolve_turn_start(Side::Player);
+        assert!(tev2.iter().any(|e| matches!(e, TurnEvent::Choked { unit: 3, knocked_out: true, .. })));
+        assert!(!b.units[3].alive && b.units[3].is_stun_knockout(), "choked soldier must be knocked unconscious, not killed");
+        assert_eq!(b.units[3].hp, 14);
+    }
+
+    #[test]
+    pub(super) fn package_4b2_kite_zero_dice_mark_non_lethal_daze_and_lash_indirect_spotted_shot() {
+        let data = GameData::load();
+        let arc_cutter = data.weapons.iter().position(|w| w.name == "ARC CUTTER").expect("ARC CUTTER");
+
+        // Soldier at `(6, 12)`, blocking wall at `(10, 12)` between soldier and Lash at `(14, 12)`,
+        // Kite at `(6, 7)` with clear north-south LOS to soldier `(6, 12)`.
+        let mut p = unit(Side::Player, 6, 12, rifle(&data));
+        p.hp = 200;
+        p.max_hp = 200;
+        p.max_tu = 60.0;
+        p.tu = 60.0;
+        p.overwatch = true;
+
+        let mut kite = unit(Side::Alien, 6, 7, arc_cutter);
+        kite.alien_kind = 1;
+        kite.acc = 100;
+
+        let mut lash = unit(Side::Alien, 14, 12, arc_cutter);
+        lash.alien_kind = 2;
+        lash.acc = 95;
+        lash.tu = 60.0;
+        lash.max_tu = 60.0;
+
+        let mut b = open_battle(7201, vec![p, kite, lash]);
+        b.tiles[tile_idx(10, 12)].obstacle = 4;
+        b.tiles[tile_idx(10, 12)].obstacle_hp = 80;
+
+        // Before Kite marks soldier, Lash is blocked by the solid wall at `(10, 12)`.
+        assert!(!b.los(14, 12, 6, 12));
+        assert!(b.shot_odds(&data, 2, 0, ShotMode::Aimed).blocked);
+
+        // Kite AI hook marks the soldier with ZERO dice rolls!
+        let rolls_before = b.dice.log().len();
+        assert!(!b.apply_creature_ai_hook(&data, 1));
+        assert_eq!(b.dice.log().len(), rolls_before);
+        assert!(b.units[0].status.marked_by_kite);
+        assert!(b.is_spotted_by_kite(0));
+
+        // Now Lash has an unblocked spotted shot with `cover == LASH_SPOTTED_PENALTY (-15)`.
+        let lash_odds = b.shot_odds(&data, 2, 0, ShotMode::Aimed);
+        assert!(!lash_odds.blocked);
+        assert_eq!(lash_odds.cover, LASH_SPOTTED_PENALTY);
+        assert!(lash_odds.percent > 0);
+
+        // Lash AI fires the indirect spotted shot through the wall!
+        let lash_out = b.resolve_creature_ai_step(&data, 2);
+        assert!(lash_out.handled);
+        assert!(lash_out.shots.iter().any(|e| matches!(e, ShotEvent::Fired { shooter: 2, target: 0, .. })));
+
+        // Kite hit inflicts 0 HP damage and sets `status.dazed >= 1` + clears `overwatch`.
+        let mut kev = Vec::new();
+        let wdef = data.weapons[arc_cutter].clone();
+        let hp_before = b.units[0].hp;
+        b.hit_unit(&data, 0, 1, &wdef, HitVia::Aimed, &mut kev);
+        assert_eq!(b.units[0].hp, hp_before, "Kite daze pulse must deal 0 lethal HP damage");
+        assert_eq!(b.units[0].status.dazed, 1);
+        assert!(!b.units[0].overwatch);
+
+        // Popping smoke on the soldier's tile immediately breaks `is_spotted_by_kite` and blocks Lash!
+        b.tiles[tile_idx(6, 12)].set_smoke_density(4);
+        assert!(!b.is_spotted_by_kite(0));
+        assert!(b.shot_odds(&data, 2, 0, ShotMode::Snap).blocked);
+
+        // Clearing smoke restores spot; killing the Kite immediately breaks `is_spotted_by_kite` again!
+        b.tiles[tile_idx(6, 12)].set_smoke_density(0);
+        assert!(b.is_spotted_by_kite(0));
+        let mut die_ev = Vec::new();
+        b.units[1].hp = 0;
+        b.kill_unit(1, Some(0), &mut die_ev);
+        assert!(!b.is_spotted_by_kite(0));
+        b.units[2].tu = 60.0;
+        let refused = b.resolve_shot(&data, 2, 0, ShotMode::Snap);
+        assert!(matches!(refused.as_slice(), [ShotEvent::Refused { reason: Refusal::NoLineOfFire, .. }]));
+    }
+
+    #[test]
+    pub(super) fn package_4b3_gorger_buried_immunity_zero_dice_footstep_blast_and_radar_scan() {
+        let data = GameData::load();
+        let w = rifle(&data);
+
+        // Only land Gorger (`(false, 7)`) starts buried; Tender (`0`) and sea Wreath (`(true, 7)`) do NOT.
+        assert!(initial_creature_status(false, 7).buried);
+        assert!(!initial_creature_status(false, 0).buried);
+        assert!(!initial_creature_status(true, 7).buried);
+
+        let mut p = unit(Side::Player, 4, 12, w);
+        p.has_scanner = true;
+        p.psi_skill = 50;
+        p.psi_strength = 70;
+        p.has_knife = true;
+
+        let mut g_near = unit(Side::Alien, 11, 12, 30);
+        g_near.alien_kind = 7;
+        g_near.status = initial_creature_status(false, 7);
+
+        let mut g_far = unit(Side::Alien, 20, 12, 30);
+        g_far.alien_kind = 7;
+        g_far.status = initial_creature_status(false, 7);
+
+        let mut b = open_battle(7301, vec![p, g_near, g_far]);
+        b.compute_visibility();
+
+        // 1. While buried, ranged shot, melee, and Reach all refuse targeting the Gorger.
+        assert!(b.shot_odds(&data, 0, 1, ShotMode::Snap).blocked);
+        assert!(matches!(b.resolve_shot(&data, 0, 1, ShotMode::Snap).as_slice(), [ShotEvent::Refused { reason: Refusal::NoLineOfFire, .. }]));
+        assert!(matches!(b.resolve_reach(&data, 0, 1, ReachAction::Read).as_slice(), [ReachEvent::Refused { reason: ReachRefusal::NoLineOfSight, .. }]));
+
+        // 2. `resolve_radar_scan` costs 15 TU, draws ZERO dice, unburies `g_near` (dist 7 <= 9), and leaves `g_far` (dist 16 > 9) buried.
+        let rolls_before = b.dice.log().len();
+        let tu_before = b.units[0].tu;
+        let revealed = b.resolve_radar_scan(0).expect("scanner must succeed");
+        assert_eq!(b.dice.log().len(), rolls_before, "resolve_radar_scan must draw zero dice");
+        assert!((b.units[0].tu - (tu_before - RADAR_SCAN_TU as f32)).abs() < 1e-5);
+        assert_eq!(revealed, vec![1]);
+        assert!(!b.units[1].status.buried);
+        assert!(b.tiles[tile_idx(11, 12)].visible && b.tiles[tile_idx(11, 12)].explored);
+        assert!(b.units[2].status.buried);
+
+        // 3. Re-bury `g_near` at `(8, 12)` and step soldier from `(4, 12)` to `(6, 12)` (dist 2 <= GORGER_SENSE_RADIUS): unburies with ZERO dice!
+        b.units[1].x = 8.0;
+        b.units[1].y = 12.0;
+        b.units[1].status.buried = true;
+        let rolls_move = b.dice.log().len();
+        let _ = b.resolve_move(&data, 0, &[(5, 12), (6, 12)]);
+        assert_eq!(b.dice.log().len(), rolls_move, "footstep proximity unbury must draw zero dice");
+        assert!(!b.units[1].status.buried, "stepping within 2 squares must unbury Gorger");
+
+        // 4. Blast within 1 square of buried `g_far` at `(20, 12)` unburies it!
+        let _ = b.resolve_explosion(&data, 19, 12, 50, 2, Some(0));
+        assert!(!b.units[2].status.buried, "explosion within 1 square must unbury Gorger");
+
+        // 5. Gorger killing a Hearth soldier in melee increments `status.fullness`.
+        b.units[0].x = 7.0;
+        b.units[0].y = 12.0;
+        b.units[0].hp = 1;
+        b.units[0].armor_cur = [0; 5];
+        b.units[1].acc = 120;
+        b.units[1].tu = 70.0;
+        let mev = b.resolve_melee(&data, 1, 0);
+        assert!(mev.iter().any(|e| matches!(e, ShotEvent::Died { unit: 0, .. })));
+        assert_eq!(b.units[1].status.fullness, 1);
+    }
+
+    #[test]
+    pub(super) fn package_4b4_maul_rear_and_blast_spike_break_corpse_eating_magma_blast_and_non_capturable() {
+        let data = GameData::load();
+        let pistol = rifle(&data);
+
+        // Soldier at `(6, 12)` stands directly behind Maul at `(10, 12)` facing East (`+x`, away from soldier -> rear arc `loc == 3`).
+        let mut p = unit(Side::Player, 6, 12, pistol);
+        p.acc = 120;
+        p.tu = 80.0;
+
+        let mut maul = unit(Side::Alien, 10, 12, 30);
+        maul.alien_kind = 3;
+        maul.hp = 200;
+        maul.max_hp = 200;
+        maul.armor_cur = [120, 120, 120, 120, 120]; // stops rifle HP damage, testing min-6 rear-arc spike chip!
+        maul.facing = facing_angle(1.0, 0.0);
+        maul.status = initial_creature_status(false, 3);
+        assert!(maul.status.spike_intact);
+        assert_eq!(maul.status.spike_hp, MAUL_SPIKE_HP);
+
+        // Stun-unconscious Hearth soldier at `(11, 12)` (`soldier_idx = 1`) to test Maul feeding turning KO into KIA.
+        let mut ko_soldier = unit(Side::Player, 11, 12, pistol);
+        ko_soldier.soldier_idx = 1;
+        ko_soldier.hp = 15;
+        ko_soldier.max_hp = 30;
+        ko_soldier.stun = 30;
+        ko_soldier.alive = false;
+
+        let mut b = open_battle(7401, vec![p, maul, ko_soldier]);
+        let wdef = data.weapons[pistol].clone();
+
+        // Front hit leaves spike_hp untouched (`18`).
+        b.units[1].facing = facing_angle(-1.0, 0.0);
+        let mut fev = Vec::new();
+        b.hit_unit(&data, 1, 0, &wdef, HitVia::Aimed, &mut fev);
+        assert_eq!(b.units[1].status.spike_hp, MAUL_SPIKE_HP);
+        assert!(b.units[1].status.spike_intact);
+
+        // Turn Maul away (`facing +x` -> rear arc `loc == 3`): 3 rear-arc hits deal min `6` spike damage each (`18 -> 12 -> 6 -> 0`)!
+        b.units[1].facing = facing_angle(1.0, 0.0);
+        let mut rev = Vec::new();
+        for expected in [12u8, 6u8, 0u8] {
+            b.hit_unit(&data, 1, 0, &wdef, HitVia::Aimed, &mut rev);
+            assert_eq!(b.units[1].status.spike_hp, expected);
+        }
+        assert!(rev.iter().any(|e| matches!(e, ShotEvent::SpikeBroken { unit: 1 })));
+        assert!(!b.units[1].status.spike_intact);
+        assert_eq!(b.units[1].side, Side::Wild);
+        assert_eq!(b.units[1].orig_side, Side::Wild);
+
+        // Maul feeds on adjacent stun-KO soldier (`unit 2`): `fullness == 1`, `consumed == true`, `hp == 0` (KIA).
+        b.units[1].tu = 52.0;
+        assert!(b.resolve_eat_corpse(1, 2));
+        assert_eq!(b.units[1].status.fullness, 1);
+        assert!(b.units[2].status.consumed);
+        assert_eq!(b.units[2].hp, 0);
+
+        // Maul magma blast at `(6, 12)` (`dist = 4 <= MAUL_MAGMA_RANGE = 7`) spends 28 TU and ignites fire (`dtype = 1`).
+        let blast_ev = b.resolve_maul_magma_blast(&data, 1, 6, 12);
+        assert!(!blast_ev.is_empty());
+        assert!(b.tiles[tile_idx(6, 12)].fire > 0);
+
+        // Even if stun-KO'd on Victory, Maul is excluded from `live_captured` and yields corpse + Slag salvage instead;
+        // meanwhile the devoured KO soldier (`unit 2`) is recorded as KIA (`dead = true`), NOT a survivor.
+        b.units[1].hp = 20;
+        b.units[1].stun = 250;
+        b.units[1].alive = false;
+        b.phase = Phase::Victory;
+
+        let mut s_dice = Dice::from_seed(7402);
+        let mut nid = 1usize;
+        let s0 = crate::make_soldier_with_dice(&mut s_dice, &mut nid, &data);
+        let s1 = crate::make_soldier_with_dice(&mut s_dice, &mut nid, &data);
+        let mut roster = vec![s0, s1];
+        let post = b.resolve_post_battle_outcome(&mut roster);
+        assert!(post.live_captured.is_empty(), "Maul can never be captured alive");
+        assert_eq!(post.kills, 1);
+        assert_eq!(post.loot.corpses_by_kind[3], 1);
+        assert_eq!(post.loot.slag, 2); // empty 1 + fullness 1 = 2 Slag
+        assert_eq!(post.kia, 1);
+        assert!(roster[1].dead);
+        assert_eq!(post.deployed_survivors, vec![0]);
+    }
+
+    #[test]
+    pub(super) fn package_4b5_cinder_birth_from_full_maul_fire_trail_corpse_growth_and_molten_fire_immunity() {
+        let data = GameData::load();
+        let w = rifle(&data);
+
+        // 1. Verify rewritten Cinder `alien_def(false, 10, tier)` stats and `Side::Wild` spawn in `Battle::new_headless`.
+        let ak2 = alien_def(&data, false, 10, 2);
+        assert_eq!(ak2.name, "Cinder");
+        assert_eq!(ak2.hp, 34 + 2 * 4);
+        assert_eq!(ak2.tu, 76);
+        assert_eq!(ak2.acc, 62);
+        assert_eq!(ak2.reactions, 58);
+        assert_eq!(ak2.armor, 20);
+        assert_eq!(ak2.armor_class, 6);
+        assert_eq!(ak2.armor_locs, [22, 20, 20, 18, 12]);
+        assert_eq!(ak2.melee, 46);
+        assert!((ak2.scale - 0.55).abs() < 1e-5);
+
+        let mut s_dice = Dice::from_seed(7501);
+        let mut nid = 1usize;
+        let s0 = crate::make_soldier_with_dice(&mut s_dice, &mut nid, &data);
+        let spec = MissionSpec {
+            name: "CINDER SPAWN CHECK".into(),
+            lat: 0.0,
+            lon: 0.0,
+            underwater: false,
+            raid: false,
+            biome: 0,
+            aliens: vec![0, 10],
+            tier: 2,
+            site: None,
+            reward: 0,
+            final_mission: false,
+            month: Month::May,
+            minute_of_day: 720,
+            kind: MissionKind::Normal,
+            gravity: EARTH_GRAVITY,
+        };
+        let hb = Battle::new_headless(&data, 7501, 1, &[s0], spec, 1);
+        let spawned_cinder = hb.units.iter().find(|u| u.is_alien_species() && u.alien_kind == 10).expect("Cinder");
+        assert_eq!(spawned_cinder.side, Side::Wild);
+        assert_eq!(spawned_cinder.orig_side, Side::Wild);
+
+        // 2. Mid-battle Cinder birth: empty Maul -> 0, fullness 1 -> 1 Cinder, fullness 3 -> 2 Cinders (zero dice).
+        let p = unit(Side::Player, 4, 12, w);
+        let mut m0 = unit(Side::Alien, 10, 10, 30);
+        m0.alien_kind = 3;
+        m0.status.fullness = 0;
+
+        let mut m1 = unit(Side::Alien, 12, 12, 30);
+        m1.alien_kind = 3;
+        m1.status.fullness = 1;
+
+        let mut m3 = unit(Side::Alien, 16, 12, 30);
+        m3.alien_kind = 3;
+        m3.status.fullness = 3;
+
+        let mut dead_tender = unit(Side::Alien, 14, 12, w);
+        dead_tender.alien_kind = 0;
+        dead_tender.hp = 0;
+        dead_tender.alive = false;
+
+        let mut b = open_battle(7502, vec![p, m0, m1, m3, dead_tender]);
+        let rolls_before = b.dice.log().len();
+        let mut ev = Vec::new();
+        b.units[1].hp = 0;
+        b.kill_unit(1, Some(0), &mut ev);
+        assert_eq!(b.units.len(), 5, "empty Maul must spawn 0 Cinders");
+
+        b.units[2].hp = 0;
+        b.kill_unit(2, Some(0), &mut ev);
+        assert_eq!(b.units.len(), 6, "fullness=1 Maul must spawn 1 Cinder");
+
+        b.units[3].hp = 0;
+        b.kill_unit(3, Some(0), &mut ev);
+        assert_eq!(b.units.len(), 8, "fullness=3 Maul must spawn 2 Cinders");
+        assert_eq!(b.dice.log().len(), rolls_before, "Cinder birth must draw zero dice");
+
+        let c_idx = 5usize;
+        assert_eq!(b.units[c_idx].side, Side::Wild);
+        assert_eq!(b.units[c_idx].orig_side, Side::Wild);
+        assert_eq!(b.units[c_idx].alien_kind, 10);
+        assert!((b.units[c_idx].tu - CINDER_BIRTH_TU).abs() < 1e-5);
+
+        // 3. Cinder refuses to eat Maul corpses (`unit 2`), leaves `Tile.fire >= 3` as it rolls,
+        // devours non-Maul corpse (`unit 4` Tender), grows (`fullness=1, growth=1, +8 HP`), and stays immune to self-burn!
+        assert!(!b.can_creature_eat_corpse(c_idx, 2), "Cinder must never eat a Maul corpse");
+        assert!(b.can_creature_eat_corpse(c_idx, 4));
+        let hp_before = b.units[c_idx].max_hp;
+        let _ = b.resolve_move(&data, c_idx, &[(13, 12)]);
+        assert!(b.tiles[tile_idx(13, 12)].fire >= CINDER_TRAIL_FIRE);
+        assert!(b.resolve_eat_corpse(c_idx, 4));
+        assert_eq!(b.units[c_idx].status.fullness, 1);
+        assert_eq!(b.units[c_idx].status.growth, 1);
+        assert_eq!(b.units[c_idx].max_hp, hp_before + CINDER_GROWTH_HP);
+        assert_eq!(b.units[c_idx].alien_kind, 10, "grown Cinder stays a Cinder and never becomes a Maul");
+
+        let wild_tev = b.resolve_turn_start(Side::Wild);
+        assert!(!wild_tev.iter().any(|e| matches!(e, TurnEvent::FireBurned { unit, .. } if *unit == c_idx)), "molten Cinder must not burn in its own fire trail");
+    }
+
+
+    #[test]
+    pub(super) fn carbon_wave7_owned_scanners_explosion_creature_events_and_wild_bleed_birth_isolation() {
+        let data = GameData::load();
+        let w = rifle(&data);
+
+        // 1. Owned scanner allocation limits `has_scanner` to actual base stock (0 -> none, 2 -> first two soldiers).
+        let s0 = unit(Side::Player, 3, 12, w);
+        let s1 = unit(Side::Player, 4, 12, w);
+        let s2 = unit(Side::Player, 5, 12, w);
+        let mut gorger = unit(Side::Alien, 8, 12, w);
+        gorger.alien_kind = 7;
+        gorger.status = initial_creature_status(false, 7);
+        let mut b_scan = open_battle(7701, vec![s0, s1, s2, gorger]);
+        b_scan.assign_owned_scanners(0);
+        assert!(!b_scan.units[0].has_scanner && !b_scan.units[1].has_scanner && !b_scan.units[2].has_scanner);
+        assert_eq!(b_scan.resolve_radar_scan(0), Err(Refusal::Empty));
+        b_scan.assign_owned_scanners(2);
+        assert!(b_scan.units[0].has_scanner && b_scan.units[1].has_scanner && !b_scan.units[2].has_scanner);
+        assert_eq!(b_scan.resolve_radar_scan(2), Err(Refusal::Empty));
+        assert_eq!(b_scan.resolve_radar_scan(1), Ok(vec![3]));
+
+        // 2. Explosion forwards BloatBurst, SpikeBroken, and CinderSpawned into ExplosionEvent.
+        let mut bloat = unit(Side::Alien, 10, 10, w);
+        bloat.alien_kind = 9;
+        bloat.hp = 5;
+        bloat.max_hp = 24;
+        let mut maul_spike = unit(Side::Alien, 11, 10, w);
+        maul_spike.alien_kind = 3;
+        maul_spike.hp = 180;
+        maul_spike.max_hp = 180;
+        maul_spike.status = initial_creature_status(false, 3);
+        maul_spike.status.spike_hp = 4;
+        let mut maul_full = unit(Side::Alien, 10, 11, w);
+        maul_full.alien_kind = 3;
+        maul_full.hp = 4;
+        maul_full.max_hp = 90;
+        maul_full.status = initial_creature_status(false, 3);
+        maul_full.status.fullness = 2;
+        let mut b_exp = open_battle(7702, vec![unit(Side::Player, 2, 2, w), bloat, maul_spike, maul_full]);
+        let ex_ev = b_exp.resolve_explosion(&data, 10, 10, 90, 2, Some(0));
+        assert!(ex_ev.iter().any(|e| matches!(e, ExplosionEvent::BloatBurst { unit: 1, .. })));
+        assert!(ex_ev.iter().any(|e| matches!(e, ExplosionEvent::SpikeBroken { unit: 2 })));
+        assert_eq!(b_exp.units[2].side, Side::Wild);
+        assert!(ex_ev.iter().any(|e| matches!(e, ExplosionEvent::CinderSpawned { parent: 3, .. })));
+
+        // 3. Wild Maul bleeding out at Side::Wild turn start spawns Cinder cleanly without subjecting the newborn Cinder to same-tick choke stun.
+        let mut wild_maul = unit(Side::Wild, 12, 12, w);
+        wild_maul.orig_side = Side::Wild;
+        wild_maul.alien_kind = 3;
+        wild_maul.hp = 2;
+        wild_maul.wounds = 3;
+        wild_maul.status.fullness = 1;
+        let mut b_wild = open_battle(7703, vec![unit(Side::Player, 3, 12, w), wild_maul]);
+        b_wild.tiles[tile_idx(12, 12)].set_choke(12);
+        let tev = b_wild.resolve_turn_start(Side::Wild);
+        assert!(tev.contains(&TurnEvent::Died { unit: 1 }));
+        assert_eq!(b_wild.units.len(), 3, "bleeding full Maul must calve 1 wild Cinder");
+        assert_eq!(b_wild.units[2].alien_kind, 10);
+        assert_eq!(b_wild.units[2].stun, 0, "newborn Cinder must not suffer same-tick turn-start choke stun");
+        assert!((b_wild.units[2].tu - CINDER_BIRTH_TU).abs() < 1e-5);
+    }
 }
