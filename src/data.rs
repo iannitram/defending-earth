@@ -76,8 +76,11 @@ const SURFACE_ITEMS: &[ItemRow] = &[
     (3, "5.56 MAGAZINE", 27, 0, [0, 0, 0], [0, 0, 0], 30, 1),
     (4, "HEAVY RIFLE", 0, 0, [0, 55, 115], [0, 34, 78], 0, 13),
     (5, ".50 MAGAZINE", 62, 0, [0, 0, 0], [0, 0, 0], 10, 2),
+    (6, "SHOTGUN", 0, 0, [0, 74, 92], [0, 26, 48], 0, 5),
+    (7, "SHOTGUN SHELLS", 18, 0, [0, 0, 0], [0, 0, 0], 8, 1),
     (8, "MACHINE GUN", 0, 0, [48, 52, 78], [38, 30, 72], 0, 11),
     (9, "7.62 BELT", 34, 0, [0, 0, 0], [0, 0, 0], 50, 3),
+    (10, "KNIFE", 24, 6, [0, 110, 0], [0, 14, 0], 0, 1),
     (12, "AT LAUNCHER", 0, 0, [0, 50, 108], [0, 42, 74], 0, 7),
     (13, "HE ROCKET", 90, 2, [0, 0, 0], [0, 0, 0], 1, 3),
     (16, "CORED PISTOL", 42, 3, [30, 62, 82], [26, 18, 46], 0, 3),
@@ -123,6 +126,7 @@ const SURFACE_ITEMS: &[ItemRow] = &[
     (71, "LIVE CINDER", 0, 0, [0, 0, 0], [0, 0, 0], 0, 70),
     (72, "SPINE", 0, 0, [0, 0, 0], [0, 0, 0], 0, 3),
     (73, "GLOW", 0, 0, [0, 0, 0], [0, 0, 0], 0, 1),
+    (74, "SLAG", 0, 0, [0, 0, 0], [0, 0, 0], 0, 4),
 ];
 
 /// Underwater item table. Indices are fixed; any index not listed is a RESERVED row.
@@ -234,6 +238,11 @@ fn decode_earth(bytes: &'static [u8]) -> (usize, usize, Vec<u8>, Vec<u8>, Vec<u8
     (w, h, world, biome, coast)
 }
 
+/// True when `wd` is the surface `SHOTGUN` (`SURFACE_ITEMS[6]`, `weapons[32]`).
+pub fn is_shotgun(wd: &WeaponDef) -> bool {
+    wd.game == 0 && wd.item == 6
+}
+
 impl GameData {
     pub fn load() -> Self {
         let surface_items = item_table(SURFACE_ITEMS);
@@ -281,6 +290,9 @@ impl GameData {
         // --- Creature-only natural weapons (never offered to soldiers)
         add("NATURAL WEAPON", "NAT", 0, 28, None, Env::Both, Cat::Melee, [0.75, 0.85, 1.0], u32::MAX, true);
         add("NATURAL WEAPON (DEEP)", "NAT", 1, 29, None, Env::Both, Cat::Melee, [0.75, 0.85, 1.0], u32::MAX, true);
+        // --- Package 2a & 2b close-quarters weapons (appended at end so indices 0..=31 never shift)
+        add("SHOTGUN", "SHG", 0, 6, Some(7), Env::Surface, Cat::Rifle, [1.0, 0.76, 0.38], 0, false);
+        add("KNIFE", "KNF", 0, 10, None, Env::Surface, Cat::Melee, [0.82, 0.88, 0.96], 0, true);
         Self { surface_items, water_items, weapons, world, biome, coast, world_w: w, world_h: h, albedo_png, data_png }
     }
 
@@ -475,6 +487,13 @@ pub struct Soldier {
     pub smoke_grenades: u8,
     pub medkits: u8,
     pub tu: i32,
+    pub has_knife: bool,
+    pub unfed_days: u8,
+}
+
+/// Starting battle morale after `unfed_days` consecutive days without a Mess Hall meal (`100` when fed; `-5/day` down to `80`).
+pub fn starting_battle_morale(unfed_days: u8) -> i32 {
+    (100 - 5 * (unfed_days.min(4) as i32)).clamp(50, 100)
 }
 
 // Post-mission medical bay rest tuning constants (Package 1a; exact numbers to settle with the owner).
@@ -768,6 +787,9 @@ pub enum FacilityType {
     PsiWing,
     SigintStation,
     Hangar,
+    MessHall,
+    ScrubRoom,
+    RefugeeQuarters,
 }
 
 #[derive(Clone)]
@@ -787,27 +809,33 @@ pub struct FacilityDef {
     pub craft_cap: i32,
     pub radar_range: i32,
     pub defense_val: i32,
+    pub mess_cap: i32,
+    pub scrub_cap: i32,
+    pub refugee_cap: i32,
     pub desc: &'static str,
 }
 
-pub const FACILITY_CATALOG: [FacilityDef; 17] = [
-    FacilityDef { ftype: FacilityType::Entry, name_surface: "ENTRY SHAFT", name_water: "MOON POOL", cost: 250_000, build_days: 2, upkeep: 5_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 0, desc: "Shaft and lock to the outside. Every other module must connect back to it." },
-    FacilityDef { ftype: FacilityType::Barracks, name_surface: "BARRACKS", name_water: "BERTHING", cost: 350_000, build_days: 14, upkeep: 8_000, size: 1, living_cap: 48, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 0, desc: "Bunks, mess and showers for 48 people: soldiers, scientists and engineers." },
-    FacilityDef { ftype: FacilityType::Laboratory, name_surface: "RESEARCH LAB", name_water: "WET LAB", cost: 700_000, build_days: 28, upkeep: 28_000, size: 1, living_cap: 0, lab_cap: 40, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 0, desc: "Bench space for 40 scientists working on recovered material." },
-    FacilityDef { ftype: FacilityType::Workshop, name_surface: "MACHINE SHOP", name_water: "MACHINE SHOP", cost: 750_000, build_days: 28, upkeep: 32_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 40, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 0, desc: "Floor space and tooling for 40 engineers building craft and kit." },
-    FacilityDef { ftype: FacilityType::SearchSensor, name_surface: "SEARCH RADAR", name_water: "SEARCH SONAR", cost: 450_000, build_days: 14, upkeep: 9_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 750, defense_val: 0, desc: "Rotating search set. Picks up contacts out to 750 nm." },
-    FacilityDef { ftype: FacilityType::LongRangeSensor, name_surface: "LONG-RANGE RADAR", name_water: "TOWED ARRAY", cost: 850_000, build_days: 21, upkeep: 17_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 1500, defense_val: 0, desc: "Large fixed array. Picks up contacts out to 1,500 nm." },
-    FacilityDef { ftype: FacilityType::MissileBattery, name_surface: "SAM BATTERY", name_water: "TORPEDO BATTERY", cost: 250_000, build_days: 14, upkeep: 6_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 450, desc: "Issue point-defence battery. The first answer to an attack on the base." },
-    FacilityDef { ftype: FacilityType::SupplyBay, name_surface: "SUPPLY BAY", name_water: "SUPPLY BAY", cost: 200_000, build_days: 7, upkeep: 4_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 60, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 0, desc: "Racked storage for 60 units of kit and recovered material." },
-    FacilityDef { ftype: FacilityType::Holding, name_surface: "HOLDING BLOCK", name_water: "HOLDING TANK", cost: 450_000, build_days: 21, upkeep: 14_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 8, craft_cap: 0, radar_range: 0, defense_val: 0, desc: "Sealed cells for up to 8 live captives awaiting study." },
-    FacilityDef { ftype: FacilityType::AdaptedBattery, name_surface: "CORED BATTERY", name_water: "CAV BATTERY", cost: 450_000, build_days: 21, upkeep: 9_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 650, desc: "Point defence rebuilt around recovered cores. Fast and accurate." },
-    FacilityDef { ftype: FacilityType::CapturedBattery, name_surface: "ARC BATTERY", name_water: "PRESSURE BATTERY", cost: 650_000, build_days: 28, upkeep: 13_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 950, desc: "Enemy tools on a human mount. Hits hard, runs hot." },
-    FacilityDef { ftype: FacilityType::DerivedBattery, name_surface: "BREACHER BATTERY", name_water: "BREACHER BATTERY", cost: 900_000, build_days: 35, upkeep: 18_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 1300, desc: "Our own design, built their way. The last line, and the heaviest." },
-    FacilityDef { ftype: FacilityType::DefenceScreen, name_surface: "FARADAY SCREEN", name_water: "BAFFLE SCREEN", cost: 1_100_000, build_days: 35, upkeep: 16_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 350, desc: "Grounded mesh over the site. Bleeds off incoming fire and slows the attackers' approach." },
-    FacilityDef { ftype: FacilityType::PsiDamper, name_surface: "REACH DAMPER", name_water: "REACH DAMPER", cost: 1_250_000, build_days: 35, upkeep: 18_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 0, desc: "Keeps the base quiet to whatever they listen with. Scouts pass it by." },
-    FacilityDef { ftype: FacilityType::PsiWing, name_surface: "REACH WING", name_water: "REACH WING", cost: 800_000, build_days: 21, upkeep: 16_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 0, desc: "Testing and training rooms for soldiers who show Reach ability." },
-    FacilityDef { ftype: FacilityType::SigintStation, name_surface: "SIGINT STATION", name_water: "SIGINT STATION", cost: 1_500_000, build_days: 28, upkeep: 32_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 2600, defense_val: 0, desc: "Reads the enemy's traffic: every contact in range, with class, crew and heading." },
-    FacilityDef { ftype: FacilityType::Hangar, name_surface: "HANGAR", name_water: "WET DOCK", cost: 250_000, build_days: 21, upkeep: 22_000, size: 2, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 1, radar_range: 0, defense_val: 0, desc: "2x2 bay for one craft, with fuel, arming and a way out." },
+pub const FACILITY_CATALOG: [FacilityDef; 20] = [
+    FacilityDef { ftype: FacilityType::Entry, name_surface: "ENTRY SHAFT", name_water: "MOON POOL", cost: 250_000, build_days: 2, upkeep: 5_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 0, mess_cap: 0, scrub_cap: 0, refugee_cap: 0, desc: "Shaft and lock to the outside. Every other module must connect back to it." },
+    FacilityDef { ftype: FacilityType::Barracks, name_surface: "BARRACKS", name_water: "BERTHING", cost: 350_000, build_days: 14, upkeep: 8_000, size: 1, living_cap: 48, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 0, mess_cap: 0, scrub_cap: 0, refugee_cap: 0, desc: "Bunks and showers for 48 people: soldiers, scientists and engineers." },
+    FacilityDef { ftype: FacilityType::Laboratory, name_surface: "RESEARCH LAB", name_water: "WET LAB", cost: 700_000, build_days: 28, upkeep: 28_000, size: 1, living_cap: 0, lab_cap: 40, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 0, mess_cap: 0, scrub_cap: 0, refugee_cap: 0, desc: "Bench space for 40 scientists working on recovered material." },
+    FacilityDef { ftype: FacilityType::Workshop, name_surface: "MACHINE SHOP", name_water: "MACHINE SHOP", cost: 750_000, build_days: 28, upkeep: 32_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 40, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 0, mess_cap: 0, scrub_cap: 0, refugee_cap: 0, desc: "Floor space and tooling for 40 engineers building craft and kit." },
+    FacilityDef { ftype: FacilityType::SearchSensor, name_surface: "SEARCH RADAR", name_water: "SEARCH SONAR", cost: 450_000, build_days: 14, upkeep: 9_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 750, defense_val: 0, mess_cap: 0, scrub_cap: 0, refugee_cap: 0, desc: "Rotating search set. Picks up contacts out to 750 nm." },
+    FacilityDef { ftype: FacilityType::LongRangeSensor, name_surface: "LONG-RANGE RADAR", name_water: "TOWED ARRAY", cost: 850_000, build_days: 21, upkeep: 17_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 1500, defense_val: 0, mess_cap: 0, scrub_cap: 0, refugee_cap: 0, desc: "Large fixed array. Picks up contacts out to 1,500 nm." },
+    FacilityDef { ftype: FacilityType::MissileBattery, name_surface: "SAM BATTERY", name_water: "TORPEDO BATTERY", cost: 250_000, build_days: 14, upkeep: 6_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 450, mess_cap: 0, scrub_cap: 0, refugee_cap: 0, desc: "Issue point-defence battery. The first answer to an attack on the base." },
+    FacilityDef { ftype: FacilityType::SupplyBay, name_surface: "SUPPLY BAY", name_water: "SUPPLY BAY", cost: 200_000, build_days: 7, upkeep: 4_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 60, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 0, mess_cap: 0, scrub_cap: 0, refugee_cap: 0, desc: "Racked storage for 60 units of kit and recovered material." },
+    FacilityDef { ftype: FacilityType::Holding, name_surface: "HOLDING BLOCK", name_water: "HOLDING TANK", cost: 450_000, build_days: 21, upkeep: 14_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 8, craft_cap: 0, radar_range: 0, defense_val: 0, mess_cap: 0, scrub_cap: 0, refugee_cap: 0, desc: "Sealed cells for up to 8 live captives awaiting study." },
+    FacilityDef { ftype: FacilityType::AdaptedBattery, name_surface: "CORED BATTERY", name_water: "CAV BATTERY", cost: 450_000, build_days: 21, upkeep: 9_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 650, mess_cap: 0, scrub_cap: 0, refugee_cap: 0, desc: "Point defence rebuilt around recovered cores. Fast and accurate." },
+    FacilityDef { ftype: FacilityType::CapturedBattery, name_surface: "ARC BATTERY", name_water: "PRESSURE BATTERY", cost: 650_000, build_days: 28, upkeep: 13_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 950, mess_cap: 0, scrub_cap: 0, refugee_cap: 0, desc: "Enemy tools on a human mount. Hits hard, runs hot." },
+    FacilityDef { ftype: FacilityType::DerivedBattery, name_surface: "BREACHER BATTERY", name_water: "BREACHER BATTERY", cost: 900_000, build_days: 35, upkeep: 18_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 1300, mess_cap: 0, scrub_cap: 0, refugee_cap: 0, desc: "Our own design, built their way. The last line, and the heaviest." },
+    FacilityDef { ftype: FacilityType::DefenceScreen, name_surface: "FARADAY SCREEN", name_water: "BAFFLE SCREEN", cost: 1_100_000, build_days: 35, upkeep: 16_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 350, mess_cap: 0, scrub_cap: 0, refugee_cap: 0, desc: "Grounded mesh over the site. Bleeds off incoming fire and slows the attackers' approach." },
+    FacilityDef { ftype: FacilityType::PsiDamper, name_surface: "REACH DAMPER", name_water: "REACH DAMPER", cost: 1_250_000, build_days: 35, upkeep: 18_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 0, mess_cap: 0, scrub_cap: 0, refugee_cap: 0, desc: "Keeps the base quiet to whatever they listen with. Scouts pass it by." },
+    FacilityDef { ftype: FacilityType::PsiWing, name_surface: "REACH WING", name_water: "REACH WING", cost: 800_000, build_days: 21, upkeep: 16_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 0, mess_cap: 0, scrub_cap: 0, refugee_cap: 0, desc: "Testing and training rooms for soldiers who show Reach ability." },
+    FacilityDef { ftype: FacilityType::SigintStation, name_surface: "SIGINT STATION", name_water: "SIGINT STATION", cost: 1_500_000, build_days: 28, upkeep: 32_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 2600, defense_val: 0, mess_cap: 0, scrub_cap: 0, refugee_cap: 0, desc: "Reads the enemy's traffic: every contact in range, with class, crew and heading." },
+    FacilityDef { ftype: FacilityType::Hangar, name_surface: "HANGAR", name_water: "WET DOCK", cost: 250_000, build_days: 21, upkeep: 22_000, size: 2, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 1, radar_range: 0, defense_val: 0, mess_cap: 0, scrub_cap: 0, refugee_cap: 0, desc: "2x2 bay for one craft, with fuel, arming and a way out." },
+    FacilityDef { ftype: FacilityType::MessHall, name_surface: "MESS HALL", name_water: "GALLEY", cost: 300_000, build_days: 12, upkeep: 10_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 0, mess_cap: 48, scrub_cap: 0, refugee_cap: 0, desc: "Kitchen and tables for 48 mouths. Feeds soldiers, and refugees once their diet is understood." },
+    FacilityDef { ftype: FacilityType::ScrubRoom, name_surface: "SCRUB ROOM", name_water: "SCRUB BAY", cost: 600_000, build_days: 18, upkeep: 18_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 0, mess_cap: 0, scrub_cap: 15, refugee_cap: 0, desc: "Isolated benches that clean hidden Registrar patterns out of adapted and derived kit." },
+    FacilityDef { ftype: FacilityType::RefugeeQuarters, name_surface: "REFUGEE QUARTERS", name_water: "REFUGEE BERTHS", cost: 400_000, build_days: 16, upkeep: 11_000, size: 1, living_cap: 0, lab_cap: 0, workshop_cap: 0, store_cap: 0, alien_cap: 0, craft_cap: 0, radar_range: 0, defense_val: 0, mess_cap: 0, scrub_cap: 0, refugee_cap: 12, desc: "Quiet quarters fitted for up to 12 freed Tenders, Lashes and Regents." },
 ];
 
 pub fn facility_def(ftype: FacilityType) -> &'static FacilityDef {
@@ -928,7 +956,7 @@ pub struct ResearchTopic {
     pub unlocks: &'static str,
 }
 
-pub const RESEARCH_SURFACE: [ResearchTopic; 20] = [
+pub const RESEARCH_SURFACE: [ResearchTopic; 21] = [
     ResearchTopic { id: "CORED_WEAPONS", name: "CORED WEAPONS", game: 0, points: 140, prereqs: &[], category: "Weapons", description: "A recovered core holds a charge no battery can. Put one behind a barrel and it throws a discharge instead of a bullet.", unlocks: "Cored Pistol, Cored Rifle, Cored Heavy Gun" },
     ResearchTopic { id: "CORED_PISTOL", name: "CORED PISTOL", game: 0, points: 90, prereqs: &["CORED_WEAPONS"], category: "Weapons", description: "A service pistol frame rebuilt around a sealed core. No magazine to change.", unlocks: "Armoury: Cored Pistol" },
     ResearchTopic { id: "CORED_RIFLE", name: "CORED RIFLE", game: 0, points: 180, prereqs: &["CORED_WEAPONS"], category: "Weapons", description: "The service rifle's layout with a core where the magazine well was. Accurate, and it never runs dry.", unlocks: "Armoury: Cored Rifle" },
@@ -949,6 +977,7 @@ pub const RESEARCH_SURFACE: [ResearchTopic; 20] = [
     ResearchTopic { id: "STUDY_LASH", name: "LIVE STUDY: LASH", game: 0, points: 170, prereqs: &[], category: "Live Study", description: "A living Lash, observed until it stops.", unlocks: "Lash file" },
     ResearchTopic { id: "STUDY_MAUL", name: "LIVE STUDY: MAUL", game: 0, points: 190, prereqs: &[], category: "Live Study", description: "A living Maul, observed until it stops.", unlocks: "Maul file" },
     ResearchTopic { id: "STUDY_REGENT", name: "LIVE STUDY: REGENT", game: 0, points: 310, prereqs: &[], category: "Live Study", description: "A living Regent, observed until it stops. Keep the Reach-sensitive staff away.", unlocks: "Regent file" },
+    ResearchTopic { id: "ALIEN_FOOD", name: "REFUGEE RATIONS", game: 0, points: 150, prereqs: &["STUDY_TENDER"], category: "Biology", description: "What a freed creature can eat once cut off from the Registrar's vats. Cured Gorger flesh keeps them alive.", unlocks: "Mess Hall: refugee feeding" },
 ];
 
 pub const RESEARCH_WATER: [ResearchTopic; 20] = [
@@ -985,25 +1014,26 @@ pub struct ProductionBlueprint {
     pub cost: i64,
     pub structure: i32,
     pub power: i32,
+    pub slag: i32,
     pub desc: &'static str,
 }
 
 pub const WORKSHOP_BLUEPRINTS: [ProductionBlueprint; 14] = [
-    ProductionBlueprint { id: "LATTICE_CARRIER", name: "SPINE CARRIER", game: 0, tech_req: "LATTICE_CARRIER", engineer_hours: 700, cost: 20_000, structure: 4, power: 0, desc: "Plate carrier with cut Spine plates." },
-    ProductionBlueprint { id: "SEALED_FRAME", name: "SEALED FRAME", game: 0, tech_req: "SEALED_FRAME", engineer_hours: 1100, cost: 48_000, structure: 6, power: 4, desc: "Powered sealed shell on a Spine frame." },
-    ProductionBlueprint { id: "CORED_PISTOL", name: "CORED PISTOL", game: 0, tech_req: "CORED_PISTOL", engineer_hours: 250, cost: 9_000, structure: 1, power: 0, desc: "Service pistol frame with a sealed core." },
-    ProductionBlueprint { id: "CORED_RIFLE", name: "CORED RIFLE", game: 0, tech_req: "CORED_RIFLE", engineer_hours: 450, cost: 18_000, structure: 2, power: 0, desc: "Service rifle layout with a sealed core." },
-    ProductionBlueprint { id: "CORED_HEAVY_GUN", name: "CORED HEAVY GUN", game: 0, tech_req: "CORED_HEAVY_GUN", engineer_hours: 750, cost: 36_000, structure: 4, power: 0, desc: "Heavy mount for the largest carried core." },
-    ProductionBlueprint { id: "CORED_LANCE", name: "CORED LANCE", game: 0, tech_req: "CORED_LANCE", engineer_hours: 1100, cost: 170_000, structure: 6, power: 0, desc: "Aircraft weapon. Never needs rearming." },
-    ProductionBlueprint { id: "PEREGRINE", name: "PEREGRINE INTERCEPTOR", game: 0, tech_req: "CRAFT_AIRFRAME", engineer_hours: 4200, cost: 1_300_000, structure: 22, power: 14, desc: "Adapted interceptor around a recovered power plant." },
-    ProductionBlueprint { id: "ALBATROSS", name: "ALBATROSS TRANSPORT", game: 0, tech_req: "SEED_LOCATION", engineer_hours: 8500, cost: 2_800_000, structure: 42, power: 32, desc: "Derived long-range transport. Reaches the Moon." },
+    ProductionBlueprint { id: "LATTICE_CARRIER", name: "SPINE CARRIER", game: 0, tech_req: "LATTICE_CARRIER", engineer_hours: 700, cost: 20_000, structure: 4, power: 0, slag: 0, desc: "Plate carrier with cut Spine plates." },
+    ProductionBlueprint { id: "SEALED_FRAME", name: "SEALED FRAME", game: 0, tech_req: "SEALED_FRAME", engineer_hours: 1100, cost: 48_000, structure: 6, power: 4, slag: 0, desc: "Powered sealed shell on a Spine frame." },
+    ProductionBlueprint { id: "CORED_PISTOL", name: "CORED PISTOL", game: 0, tech_req: "CORED_PISTOL", engineer_hours: 250, cost: 9_000, structure: 1, power: 0, slag: 0, desc: "Service pistol frame with a sealed core." },
+    ProductionBlueprint { id: "CORED_RIFLE", name: "CORED RIFLE", game: 0, tech_req: "CORED_RIFLE", engineer_hours: 450, cost: 18_000, structure: 2, power: 0, slag: 0, desc: "Service rifle layout with a sealed core." },
+    ProductionBlueprint { id: "CORED_HEAVY_GUN", name: "CORED HEAVY GUN", game: 0, tech_req: "CORED_HEAVY_GUN", engineer_hours: 750, cost: 36_000, structure: 4, power: 0, slag: 0, desc: "Heavy mount for the largest carried core." },
+    ProductionBlueprint { id: "CORED_LANCE", name: "CORED LANCE", game: 0, tech_req: "CORED_LANCE", engineer_hours: 1100, cost: 170_000, structure: 6, power: 0, slag: 0, desc: "Aircraft weapon. Never needs rearming." },
+    ProductionBlueprint { id: "PEREGRINE", name: "PEREGRINE INTERCEPTOR", game: 0, tech_req: "CRAFT_AIRFRAME", engineer_hours: 4200, cost: 1_300_000, structure: 22, power: 14, slag: 0, desc: "Adapted interceptor around a recovered power plant." },
+    ProductionBlueprint { id: "ALBATROSS", name: "ALBATROSS TRANSPORT", game: 0, tech_req: "SEED_LOCATION", engineer_hours: 8500, cost: 2_800_000, structure: 42, power: 32, slag: 0, desc: "Derived long-range transport. Reaches the Moon." },
     // Underwater
-    ProductionBlueprint { id: "NACRE_DIVE_RIG", name: "NACRE DIVE RIG", game: 1, tech_req: "NACRE_DIVE_RIG", engineer_hours: 750, cost: 22_000, structure: 4, power: 0, desc: "Dive rig with nacre plate." },
-    ProductionBlueprint { id: "DEEP_FRAME", name: "DEEP FRAME", game: 1, tech_req: "DEEP_FRAME", engineer_hours: 1150, cost: 50_000, structure: 6, power: 4, desc: "Powered pressure suit grown in nacre." },
-    ProductionBlueprint { id: "DEEP_FRAME_THRUST", name: "DEEP FRAME THRUST PACK", game: 1, tech_req: "DEEP_FRAME_THRUST", engineer_hours: 1500, cost: 62_000, structure: 8, power: 7, desc: "Deep frame with a guided thrust pack." },
-    ProductionBlueprint { id: "CAV_RIFLE", name: "CAV RIFLE", game: 1, tech_req: "CAV_RIFLE", engineer_hours: 450, cost: 19_000, structure: 2, power: 0, desc: "Dive rifle layout with a cav barrel." },
-    ProductionBlueprint { id: "CORMORANT", name: "CORMORANT ATTACK SUB", game: 1, tech_req: "SEA_HULL", engineer_hours: 4400, cost: 1_400_000, structure: 24, power: 14, desc: "Adapted attack sub around a recovered brine drive." },
-    ProductionBlueprint { id: "EMPEROR", name: "EMPEROR TRANSPORT SUB", game: 1, tech_req: "VERITY_DEEP", engineer_hours: 9200, cost: 2_900_000, structure: 46, power: 36, desc: "Derived deep transport. Rated for Verity Deep." },
+    ProductionBlueprint { id: "NACRE_DIVE_RIG", name: "NACRE DIVE RIG", game: 1, tech_req: "NACRE_DIVE_RIG", engineer_hours: 750, cost: 22_000, structure: 4, power: 0, slag: 0, desc: "Dive rig with nacre plate." },
+    ProductionBlueprint { id: "DEEP_FRAME", name: "DEEP FRAME", game: 1, tech_req: "DEEP_FRAME", engineer_hours: 1150, cost: 50_000, structure: 6, power: 4, slag: 0, desc: "Powered pressure suit grown in nacre." },
+    ProductionBlueprint { id: "DEEP_FRAME_THRUST", name: "DEEP FRAME THRUST PACK", game: 1, tech_req: "DEEP_FRAME_THRUST", engineer_hours: 1500, cost: 62_000, structure: 8, power: 7, slag: 0, desc: "Deep frame with a guided thrust pack." },
+    ProductionBlueprint { id: "CAV_RIFLE", name: "CAV RIFLE", game: 1, tech_req: "CAV_RIFLE", engineer_hours: 450, cost: 19_000, structure: 2, power: 0, slag: 0, desc: "Dive rifle layout with a cav barrel." },
+    ProductionBlueprint { id: "CORMORANT", name: "CORMORANT ATTACK SUB", game: 1, tech_req: "SEA_HULL", engineer_hours: 4400, cost: 1_400_000, structure: 24, power: 14, slag: 0, desc: "Adapted attack sub around a recovered brine drive." },
+    ProductionBlueprint { id: "EMPEROR", name: "EMPEROR TRANSPORT SUB", game: 1, tech_req: "VERITY_DEEP", engineer_hours: 9200, cost: 2_900_000, structure: 46, power: 36, slag: 0, desc: "Derived deep transport. Rated for Verity Deep." },
 ];
 
 // ---------------------------------------------------------------- FUNDING NATIONS & BLOCS
@@ -1334,6 +1364,8 @@ pub struct MonthlyReport {
     pub soldier_salaries: i64,
     pub scientist_salaries: i64,
     pub engineer_salaries: i64,
+    pub food_maint: i64,
+    pub scrub_maint: i64,
     pub total_expenses: i64,
     pub net_balance: i64,
     pub score: i32,
