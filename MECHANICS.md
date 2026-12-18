@@ -28,14 +28,18 @@ built yet are listed in section 26, so nobody mistakes them for working rules.
 
 ## 2. Random numbers
 
-`src/data.rs`, `Rng`.
+`src/dice.rs` `Dice`, `Roll`; `src/data.rs` `Rng`.
 
-* A linear congruential generator: `seed = seed × 214013 + 2531011`, output is
-  15 bits of the result.
-* `rand(n)` returns a whole number from 0 to n **inclusive**.
-* `range(a, b)` returns a to b inclusive.
-* `chance(p)` is `rand(100) < p`. Because `rand(100)` can return 100, a 100%
-  chance still fails about one time in 101.
+* **Three separate streams (built 2026-11-13):** `Game.dice` logs campaign rule
+  rolls, `Battle.dice` (`Dice::for_battle(campaign_seed, battle_number)`) logs
+  tactical rule rolls (`who`, `what`, `odds`, `roll`, `passed`), and `Game.fx` /
+  `Battle.fx` (`Rng`) drive visual-only particles without touching rule dice.
+* **Percent checks (`Dice::check` / `Dice::check_roll`):** draws uniformly on
+  `0..=99` and passes when `roll < odds`. `0%` never passes and `100%` never
+  fails.
+* Plain `Rng` (`seed = seed × 214013 + 2531011`, 15-bit steps; `Dice::generator`
+  seeds child `Rng`s from one logged 30-bit draw) is still used inside legacy
+  campaign helpers and map/weather generation.
 
 ## 3. Field view: time units and movement
 
@@ -88,27 +92,62 @@ A soldier carrying more weight than their Strength is shown as overburdened.
 Start of each HEARTH turn, in order: smoke and fire tick; TU refill; each open
 wound bleeds 1 HP; morale +15; panic check.
 
-## 4. Shooting
+## 4. Shooting, cover, strays and friendly fire
 
-`src/data.rs` `hit_chance`, `tu_cost`, `roll_damage`; `src/tactical.rs` `fire`.
-**Under review for 2.0.**
+`src/data.rs` `hit_chance`, `tu_cost`, `roll_damage`; `src/tactical.rs`
+`Battle::shot_odds`, `line_of_fire`, `walk_line`, `resolve_shot`, `fly_stray`,
+`round_outcome`. **Starting numbers tuned with the test bench.**
 
 Modes: Auto fires 3 rounds; Snap and Aimed fire 1. A mode with accuracy 0 does
-not exist for that weapon.
+not exist for that weapon. A blocked line of fire is refused (`NO LINE OF FIRE.`)
+before spending TU or ammunition.
 
-Hit chance, all whole-number arithmetic:
+Hit chance (`ShotOdds`, identical on screen and when rolled):
 
 1. `acc` = the shooter's firing accuracy. Kneeling: `acc × 115 ÷ 100`.
 2. `health_mod` = `75 + 25 × HP ÷ max HP − 10 × open wounds`, never below 10.
-3. `chance` = `(health_mod × acc ÷ 100) × weapon accuracy for the mode ÷ 100`.
-4. Shooting from higher ground: +10. From lower ground: −10.
-5. Clamp to 5–95.
-6. The shot hits if `rand(100) < chance`. A miss only scatters the tracer.
+3. `base` = `(health_mod × acc ÷ 100) × weapon accuracy for the mode ÷ 100`.
+4. `height` = +10 from higher ground, −10 from lower ground.
+5. `range` = −2 per square past the weapon category's comfortable range
+   (Pistol 8, Rifle 16, Cannon 14, Heavy 14, Launcher 18 squares; straight-line
+   rounded distance; Grenade, Melee and Heal have no range modifier).
+6. `cover` along `walk_line` (skipping shooter square, first square after
+   shooter, and target square): −10 per light cover (any smoke; crystal
+   obstacle), −25 per heavy cover (rock, stone block, living unit of the
+   shooter's own side). Trees, walls, craft hulls, power plants, ground two
+   levels up, or cumulative smoke ≥ 18 block the line completely.
+7. `percent` = `base + height + range + cover`, clamped to **`0..=100`** (no
+   5–95 clamp). `p0` = `base + height + range` clamped to `0..=100` (odds before
+   cover).
 
-Damage roll:
+One roll per round (`0..=99` on `Battle.dice`, `round_outcome`):
 
-* Blast (type 2): `rand(power) + power ÷ 2`, so 50%–150% of power.
-* Everything else: `rand(power × 2)`, so 0%–200% of power.
+* `roll < percent`: **aimed hit** on the target.
+* `percent ≤ roll < p0`: **cover caused the miss**. The `[percent, p0)` band is
+  allocated along the cover list from the shooter outward (10 or 25 points
+  each). Landing in an obstacle's share strikes that rock, block, or crystal;
+  landing in a friendly unit's share hits that friend; landing in smoke passes
+  through as an ordinary stray.
+* `roll ≥ p0` (or smoke share): **stray shot** (`fly_stray`). Walks from the
+  shooter through the scattered aim point out to the weapon's comfortable range
+  (never hitting shooter or intended target): full blockers and ground two
+  levels up stop it; cumulative smoke ≥ 18 stops it harmlessly; otherwise each
+  square rolls on `Battle.dice` to strike a living unit (`50%` standing, `25%`
+  kneeling), rock/stone block (`25%`), or crystal (`10%`).
+
+Damage roll (`roll_damage` on `Battle.dice`, every hit and blast alike):
+
+* **50%–150% of weapon power** (`dice.range(.., lo, hi)` where `lo = power ÷ 2`
+  and `hi = power + power ÷ 2`). Breakable obstacles take the same roll (`40` HP
+  trees, `80` HP walls dropping to low cover at `≤ 40` and clearing at `≤ 0`;
+  craft hulls and power plants do not break from shots).
+
+Friendly fire and incidents:
+
+* Hitting your own side awards no kill credit and no morale bonus. If the
+  friendly victim survives, every other living teammate takes **25%** of the
+  death morale loss when unhurt or **50%** when hurt (`100%` if killed). Every
+  friendly-fire hit and stray enemy kill is recorded in `Battle.incidents`.
 
 ## 5. Taking damage
 
@@ -768,7 +807,6 @@ Canal Authority. The 16 Charter states of LANDFALL are real countries.
 * The weapon panel shows a fallback ammunition label for weapons that use none.
 * The Moon is not drawn; the LANDFALL finale marker sits on Earth, and the
   finale is fought as an ordinary battle.
-* A 100% chance can still fail (section 2).
 
 ## 26. Decided, not yet in the rules
 
@@ -813,10 +851,10 @@ the game yet. The build order is the game systems track in `docs/ROADMAP.md`.
     plus marks from events: scars from wounds, and changes that come with
     earned traits.
 * **The soldier pool.** A page reached from the starting screen where the
-  player makes soldiers once (name, look and one picture). They are mixed at
+  player makes soldiers once (name, look and 3D head slider values — no picture is stored). They are mixed at
   random into the recruits of every later campaign. A "start with me" tick
   guarantees a place in the starting squad. Strength and fear are dealt
-  fresh each campaign and hidden like anyone else's. Pool names and pictures
+  fresh each campaign and hidden like anyone else's. Pool names and slider values
   stay on the player's machine and are never put in the public repository.
 * **Refugees.** Freed Regents, Tenders and Lashes can serve as soldiers.
   Once freed they are clean: no relapse, and no added infection risk.

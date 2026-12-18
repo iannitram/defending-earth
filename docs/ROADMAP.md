@@ -169,7 +169,7 @@ start from there.
 | Soldier portraits | The close-up face at six settled stages of service (1. New, 2. Blooded, 3. Seasoned, 4. Worn, 5. Hard, 6. The stare; face shape never changes, only skin, eyes, grime and light build; decided 2026-11-13, tenth session). On top of the stage come event marks: one scar for each time wounded, and a change for each earned trait. The portrait is a picture of the soldier's 3D head, plus "UNKNOWN" for an unseen strength or fear | 6 stages, plus scars and about one mark per earned trait | 4 |
 | Soldier pool screen | The page reached from the start screen: the list of pool soldiers, the character designer (face sliders, body, hair, voice), boxes to type a name, nickname and short background, the favoured-role choice, the "start with me" tick, the service record (every ribbon and citation ever earned, deployments served, times fallen), and later the optional photo step | 1 screen, with a photo step added later | 4 |
 | The head built from sliders | A 3D head built once from a soldier's slider values when the soldier loads, using MPFB2's CC0 base mesh and shape targets (data only, no GPL add-on code shipped; decided 2026-11-13, tenth session). Driven by 24 face sliders in six groups of four (head shape, brow and eyes, nose, mouth and lips, jaw and chin, cheeks and ears) plus age and weight, plus build, height, skin, hair style and colour | 1 head builder, 26 sliders | 4 |
-| Ribbons | Eleven ribbons (`RIFLE`, `SHOTGUN`, `KNIFE`, `EXPLOSIVES`, `MEDIC`, `SCOUT`, `OVERWATCH`, `REACH`, `SURVIVOR`, `CREATURES`, `CHARMED`), five levels each. Each ribbon is a `35 mm × 10 mm` woven cloth bar: bare cloth at level 1, one/two/three dull-metal studs (`#7d776c`) at levels 2 to 4, and a thin dull-metal frame round the bar at level 5 (decided 2026-11-13, tenth session). A higher level replaces the lower one on the `RIBBON BOARD` | 11 ribbons times 5 levels, 55 designs | 4 |
+| Ribbons | Eleven ribbons (`RIFLE`, `SHOTGUN`, `KNIFE`, `EXPLOSIVES`, `MEDIC`, `SCOUT`, `OVERWATCH`, `REACH`, `SURVIVOR`, `CREATURES`, `CHARMED`), five levels each. Each ribbon is a `35 mm × 10 mm` woven cloth bar: bare cloth at level 1, one/two/three dull-metal studs (`#7d776c`) at levels 2 to 4, and three dull-metal studs inside a thin dull-metal frame round the bar at level 5 (decided 2026-11-13, tenth session). A higher level replaces the lower one on the `RIBBON BOARD` | 11 ribbons times 5 levels, 55 designs | 4 |
 | The dress uniform and ribbon board | Plain present-day dark grey-green service dress jacket (`#39413a`), pale grey-green shirt and dark tie, no flag or real insignia, with the `RIBBON BOARD` on the left chest. Shown as a head-and-chest picture on the soldier's file, on the pool page's service record, and desaturated on a near-black backdrop (`#17191a`) for the fallen on the memorial wall (decided 2026-11-13, tenth session) | 1 uniform, 1 board, 3 uses | 4 |
 | The book of citations | Screen named `BOOK OF CITATIONS`, listing each hidden `CITATION` once one of the player's soldiers earns it, with how it was earned (names decided 2026-11-13, tenth session) | 1 screen | 4 |
 | Soldier armour | Every armour, in its design step, worn and damaged. The first step looks present-day. Three refugee harnesses wait until the Regent, Tender and Lash bodies are judged and accepted (decided 2026-11-13, tenth session) | 6 today, then 9 | 4 and 6 |
@@ -544,7 +544,7 @@ C08). Verdicts: `source_assets/blender/creatures/VERDICTS.md`.
 | G4 | Glow | Fable | G3 |
 | G5 | Night, overcast and storm skies | Fable | G4 |
 | K1 | Two-metre squares: rule code | Opus | G5 (all five touch `src/`, one at a time) |
-| D1 | Documents for the decisions | Sonnet | K1 |
+| D1 | Documents for the decisions (`ROADMAP`, `CODE_MAP`, `ART_BIBLE`, `NAMES`, `STATUS`, `LORE`, `MECHANICS`) | Sonnet | Done in Wave 1 (2026-12-17) |
 | C09 | The taker | Fable | nothing |
 | C10 | The builder | Fable | nothing |
 | R1 | Ribbons | Fable | nothing |
@@ -696,8 +696,7 @@ pass** and **65,535 vertices per drawcall buffer** (`MB_MAX = 60_000`):
 
 - **Step A — `K1` Drawing-Only `2.0 m` Squares (Wave 2, zero rule drift):**
   - Set `pub const TILE: f32 = 2.0;` in `src/tactical.rs` (board becomes
-    `52 m × 52 m`; verify `shadow_begin` radius `34.0 m` -> `38.0 m` so map
-    corners stay inside the `4096²` shadow map).
+    `52 m × 52 m`; scale `shadow_begin` radius proportionally `34.0 m` -> `42.0 m` (`21.0 * TILE`) so `52 m × 52 m` corners and low-sun shadows stay inside the `4096²` shadow map).
   - Add `pub const RULE_SQUARE_M: f32 = 1.65;` for `stray_miss_squares`
     (`src/tactical.rs:614–618`), rescale the procedural box soldier in
     `draw_soldier` to **`1.80 m`**, and add a unit test asserting
@@ -744,9 +743,9 @@ pass** and **65,535 vertices per drawcall buffer** (`MB_MAX = 60_000`):
 
 | Wave | `Neon` Lane (Systems / Hygiene / Checks) | `Hydrogen` Lane (Graphics / Blender / Docs) | `Carbon` Gate & Checkpoints |
 |---|---|---|---|
-| **Wave 1** *(done 2026-12-17)* | Codebase line-count audit & `CODE_MAP.md` sync | `DESIGN_AUDIT.md`, `ROADMAP.md` (Working draft 5), `HANDOFF.md` | PR review, fix, and merge to `main` |
+| **Wave 1** *(done 2026-12-17)* | Codebase audit, `CODE_MAP.md`, `D1` companion docs (`ART_BIBLE.md`, `NAMES.md`, `STATUS.md`, `LORE.md` tail), `MECHANICS.md` & `mechanics.json` sync | `DESIGN_AUDIT.md`, `ROADMAP.md` (Working draft 5), `HANDOFF.md` | Carbon PR #2 review, 6-point fix, and merge to `main` |
 | **Wave 2** *(next)* | 1. Fix 3 compiler warnings (`src/sky.rs` `lightlab` dead-code items, `Cargo.toml` `serde` warning). 2. `K1_two_metre_squares` (`TILE = 2.0`, `RULE_SQUARE_M = 1.65`, `1.80 m` box soldier, `scale_sheet.json` test). 3. Folder job `P1_mpfb_fetch` | 1. `G3_fire` (`--fx fire`, `<= 6` merged fire lamps) & `G4_glow` (`--fx glow`, `<= 8` yellow-green pool lamps + 24-lamp priority arbitration). 2. Parallel folder jobs: `C09_taker`, `C10_builder`, `R1_ribbons` | Zero warnings; `cargo test`; `--self-test /tmp/selftest.json` unchanged; owner screenshot rounds for `K1`, `G3`, `G4` |
-| **Wave 3** | 1. Split `src/tactical.rs` into simulation (`src/tactical.rs`) and rendering (`src/tactical_draw.rs`). 2. Package 0 Slices 2 & 3 (8-dir `reachable`, discrete `resolve_move`, symmetric `OVERWATCH`, pure morale/fear/bond hooks). 3. `S1_size_checks` | 1. `G5_skies` (3 Poly Haven 2k EXRs -> `photo_states.json` -> `src/gfx.rs` with `state_look_hand` fallback). 2. Dependent chain after `P1`: `H1_soldier_kit` & `H2_head` -> `H3_portraits` -> `R2_dress_uniform`. 3. Remaining `D1` doc sync (`ART_BIBLE.md`, `NAMES.md`, `STATUS.md`, `LORE.md` tail) | Zero warnings; self-test check; `check_sizes.py` exit 0; owner check on `H2` slider sheet (Q39) and Phase 3 sky shots |
+| **Wave 3** | 1. Split `src/tactical.rs` into simulation (`src/tactical.rs`) and rendering (`src/tactical_draw.rs`). 2. Package 0 Slices 2 & 3 (8-dir `reachable`, discrete `resolve_move`, symmetric `OVERWATCH`, pure morale/fear/bond hooks). 3. `S1_size_checks` | 1. `G5_skies` (3 Poly Haven 2k EXRs -> `photo_states.json` -> `src/gfx.rs` with `state_look_hand` fallback). 2. Dependent chain after `P1`: `H1_soldier_kit` & `H2_head` -> `H3_portraits` -> `R2_dress_uniform`. | Zero warnings; self-test check; `check_sizes.py` exit 0; owner check on `H2` slider sheet (Q39) and Phase 3 sky shots |
 | **Wave 4** | Package 0 Slices 4 & 5 (`dt`-free AI, per-creature dispatch, 1-roll Reach, pure `BlastEvent`s + friendly-blast `incidents`, `BattleOutcome`), Decision G child `Dice` streams, `SaveEnvelope` (`IRON MAN MODE`, `FIXED DICE`), `--bench` & `--agent-play` | Phase 4 `.dem` exporter & `src/model.rs` loader, 4-slot baked atlas + `BonePalette` GPU skinning in `src/gfx.rs`, proven on 1 walking `H1` soldier and 1 single-building map-recipe benchmark (`< 12 ms`, `< 60,000` verts) | 1,000-battle `--bench` dice calibration (`|z| <= 3.0`); atomic save/reload & `FIXED DICE` cursor tests; 60 fps model gate |
 | **Wave 5** | Package `1` (`1a`, `1a-2`, `1b` Trestle `RESERVED`, `1c` hooks & `Wild`/`Civilian` sides), Step B `2.0 m` rule migration + multi-square deduplication (after Q64), Package `10a` (`pool.json`, typing, arrival), Package `2` (`SHOTGUN`, `KNIFE`, `SLAG`, loot) | Creature texture pass & `VERDICTS.md` second-pass fixes (after Q65, Q66), Phase 6 weapon/item models, `Screen::Pool` & debrief `ROLL LOG` / Moment-of-the-Battle UI | Multi-square unit tests; pool privacy audit (off in debug modes); bench loot economy check |
 | **Wave 6** | Package `3` (`3a`–`3g` strengths, fears with light-steadying Q70, earned traits, `3f` 11 ribbons + citations + ribbon history + shielding + bonds) & Package `4` (Bloat, Kite, Gorger + radar, Maul + spike, Cinder, Brooder + pools, Lathe) | Package `10b` in-game 3D slider head builder + 6 portrait stages + `R1`/`R2` ribbon board & dress uniform rendering + creature rigs and motions | Bench zero-fire coverage report across all traits, fears, ribbons, and 10 creatures; portrait & motion judging |
@@ -1002,7 +1001,7 @@ package 0:
    new-campaign page, saves, `IRON MAN MODE` and `FIXED DICE`.
 2. Battle rules, built in window-free slices (`&GameData` + `Battle.dice` -> plain events):
    - **Slice 1: shooting and damage. Built and committed on `main` (2026-11-13,
-     20 unit tests in `odds_tests`).** `resolve_shot` returns `Vec<ShotEvent>`
+     19 unit tests in `odds_tests`).** `resolve_shot` returns `Vec<ShotEvent>`
      with zero window/audio state; `play_shot` plays tracers, sound, debris, and
      log lines. Covers cover-band hits (`round_outcome`), strays (`fly_stray`),
      breakable scenery (`strike_scenery`, `damage_obstacle`), friendly-fire
@@ -1013,8 +1012,7 @@ package 0:
      search matching `path_to`; adds `resolve_move(&GameData, mover, path) ->
      Vec<MoveEvent>` resolving tile-by-tile TU deduction, visibility, and
      reaction shots immediately (`update_units(dt)` becomes pure visual
-     playback); adds `overwatch: bool` so reaction shots fire only for units
-     placed on `OVERWATCH` (symmetric for soldiers, refugees, and aliens).
+     playback); unifies `Unit.facing` (`atan2` vs `(sin, cos)` 90° mismatch), fixes `opportunity_fire` early-`break` and duplicate-shot bugs, and adds `overwatch: bool` so reaction shots fire only for units placed on `OVERWATCH` (symmetric for soldiers, refugees, and aliens).
    - **Slice 3: morale, panic, fear hooks, and bond proximity hooks.** Cuts
      `start_player_turn`, `start_alien_turn`, `tick_smoke_and_fire`, and
      `check_unit_panic` free of `&mut Game` (`Vec<TurnEvent>`), running wound
@@ -1029,8 +1027,7 @@ package 0:
      creature's own natural weapon row.
    - **Slice 5: symmetric 1-roll Reach, pure `BlastEvent`s, and `BattleOutcome`.**
      Unifies player and alien Reach into `resolve_reach` (one shared roll),
-     extracts `resolve_explosion` logging friendly blast hits to
-     `Battle.incidents`, and replaces `finalize`'s 7 loose return values with
+     routes ground-targeted `Cannon`/`Launcher` shots through LOF + scatter/hit checks instead of raw `explode`, extracts `resolve_explosion` logging friendly blast hits to `Battle.incidents`, and replaces `finalize`'s 7 loose return values with
      one serializable `BattleOutcome` struct.
 3. **Campaign state extraction & Decision G child `Dice` streams.**
    Extracts `CampaignState` and `CampaignCommand` out of `Game` / `base.rs` UI
@@ -1072,8 +1069,7 @@ No art needed. Can be done alongside graphics phase 3.
   the player's soldiers". Today that can never happen. A knocked-out
   soldier is counted as dead, the squad cannot withdraw, and the enemy
   never takes anyone.
-- Adds: a soldier can be unconscious without being dead. They can be woken
-  or carried.
+- Adds: a soldier can be unconscious without being dead (unifying the `stun >= max_hp` vs `stun >= hp` check across `hit_unit`, `kill_unit`, and `finalize`). They can be woken or carried. Also fixes `monthly_tick`'s `SEPARATE TERMS` `last_delta` ordering bug and consumes studied captives from `captured_aliens` when study kills them.
 - Adds: a withdraw action. The squad leaves, and anyone not aboard is left
   on the field.
 - Adds: the enemy can take a soldier, by Reach or by carrying them off.
@@ -1269,7 +1265,7 @@ session (2026-11-13). Pairs with graphics phase 4 for the ribbon designs.
   `RIFLE`, `SHOTGUN`, `KNIFE`, `EXPLOSIVES`, `MEDIC`, `SCOUT`, `OVERWATCH`,
   `REACH`, `SURVIVOR`, `CREATURES`, and `CHARMED` (`35 mm × 10 mm` woven cloth
   bar: bare cloth at level 1, 1/2/3 dull-metal `#7d776c` studs at levels 2–4,
-  thin dull-metal frame at level 5). `CHARMED` grows from stray kills, low-odds
+  three dull-metal studs inside a thin dull-metal frame at level 5). `CHARMED` grows from stray kills, low-odds
   hits, and surviving high-odds enemy shots; what it grants in play remains Q61.
 - **Five levels each.** A higher level replaces the lower one on the
   ribbon board on the dress uniform.
