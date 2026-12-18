@@ -82,21 +82,31 @@ fn nav(g: &mut Game, r: Rect) {
         let stores_cap = b.stores_cap();
         let craft_cap = b.craft_cap();
 
+        let alive_soldiers = g.soldiers.iter().filter(|s| !s.dead).count() as i32;
+        let mess_cap = b.mess_capacity();
+        let scrub_cap = b.scrub_capacity();
+        let ref_cap = b.refugee_capacity();
         let metrics = [
             ("LIVING", format!("{}/{}", living_used, living_cap), living_used <= living_cap),
+            ("MESS", format!("{}/{}", alive_soldiers, mess_cap), alive_soldiers <= mess_cap),
             ("LABS", format!("{}/{}", b.scientists, lab_cap), b.scientists <= lab_cap),
             ("WORKSHOP", format!("{}/{}", b.engineers, work_cap), b.engineers <= work_cap),
+            ("SCRUB", format!("{} PTS", scrub_cap), true),
+            ("REFUGEES", format!("{} BEDS", ref_cap), true),
+            ("MEALS", format!("{}", b.meals), b.meals > 0),
+            ("GORGER", format!("{}", b.gorger_meat), true),
+            ("INFECTION", format!("{}%", b.infection), b.infection < crate::INFECTION_LOW_RISK_MIN),
             ("STORES", format!("{} CAP", stores_cap), true),
             ("HANGARS", format!("{}/{}", b.craft.len(), craft_cap), b.craft.len() <= craft_cap as usize),
             ("RADAR", format!("{} NM", b.radar_range()), true),
             ("DEFENSE", format!("{} PTS", b.defense_rating()), true),
         ];
 
-        let mut py = my + 24.0;
+        let mut py = my + 21.0;
         for (label, val, ok) in metrics {
-            g.ui.text(r.x + 8.0, py, 8.5, DIM, label);
-            g.ui.bold(r.x + r.w - g.ui.bwidth(8.5, &val) - 10.0, py, 8.5, if ok { TEXT } else { ui::RED }, &val);
-            py += 17.0;
+            g.ui.text(r.x + 8.0, py, 8.0, DIM, label);
+            g.ui.bold(r.x + r.w - g.ui.bwidth(8.0, &val) - 10.0, py, 8.0, if ok { TEXT } else { ui::RED }, &val);
+            py += 14.0;
         }
 
         let upkeep = b.monthly_upkeep();
@@ -476,7 +486,7 @@ fn draw_soldiers(g: &mut Game, c: Rect) {
 
     let w_wt = g.data.item(wsel.game, wsel.item).weight as i32;
     let arm_wt = ARMORS[s.armor as usize % ARMORS.len()].weight;
-    let total_wt = w_wt + arm_wt + (gren as i32 * 3) + (smoke as i32 * 2) + (med as i32 * 5) + (s.spare * 2);
+    let total_wt = w_wt + arm_wt + (gren as i32 * 3) + (smoke as i32 * 2) + (med as i32 * 5) + (s.spare * 2) + if s.has_knife { 1 } else { 0 };
     let max_str = s.stats.strength;
     let encumbered = total_wt > max_str;
 
@@ -501,6 +511,12 @@ fn draw_soldiers(g: &mut Game, c: Rect) {
     if button(&g.ui, Rect::new(d.x + 284.0, ky + 2.0, 20.0, 18.0), "-", Btn::Ghost, med > 0) { g.audio.play_equip(); g.soldiers[idx].medkits = med.saturating_sub(1); }
     g.ui.bold(d.x + 308.0, ky + 14.0, 9.5, TEXT, &format!("{}", med));
     if button(&g.ui, Rect::new(d.x + 320.0, ky + 2.0, 20.0, 18.0), "+", Btn::Ghost, med < 3) { g.audio.play_equip(); g.soldiers[idx].medkits = (med + 1).min(3); }
+
+    let has_knf = g.soldiers[idx].has_knife;
+    if button(&g.ui, Rect::new(d.x + 346.0, ky + 1.0, 96.0, 20.0), if has_knf { "KNIFE: ISSUED" } else { "KNIFE: NONE" }, if has_knf { Btn::Primary } else { Btn::Ghost }, true) {
+        g.audio.play_equip();
+        g.soldiers[idx].has_knife = !has_knf;
+    }
 
     // Role Presets
     let pry = ky + 26.0;
@@ -535,7 +551,7 @@ fn draw_soldiers(g: &mut Game, c: Rect) {
     let mut wy = pry + 24.0;
     g.ui.label(d.x + 14.0, wy + 8.0, 8.5, DIM, "REARM WEAPON:");
     wy += 16.0;
-    for &wi in avail.iter().take(8) {
+    for &wi in avail.iter().take(16) {
         let wdef = &g.data.weapons[wi];
         let r = Rect::new(wx, wy, 84.0, 22.0);
         let sel = wi == s.weapon;
@@ -570,6 +586,7 @@ fn draw_soldiers(g: &mut Game, c: Rect) {
 }
 
 // ---------------------------------------------------------------- 1: BASE FACILITIES (6x6 GRID)
+#[allow(clippy::too_many_arguments)]
 fn draw_facility_blueprint_tile(
     fr: Rect,
     ftype: FacilityType,
@@ -577,6 +594,7 @@ fn draw_facility_blueprint_tile(
     is_sel: bool,
     hover: bool,
     days_left: i32,
+    disabled_days: i32,
     build_days: i32,
     upkeep: i64,
     time: f32,
@@ -596,6 +614,9 @@ fn draw_facility_blueprint_tile(
         FacilityType::PsiWing => (Color::new(0.28, 0.48, 0.75, 1.0), Color::new(0.50, 0.75, 0.98, 1.0)),
         FacilityType::SigintStation => (Color::new(0.18, 0.70, 0.58, 1.0), Color::new(0.40, 0.95, 0.80, 1.0)),
         FacilityType::Hangar => (Color::new(0.25, 0.42, 0.52, 1.0), Color::new(0.45, 0.70, 0.85, 1.0)),
+        FacilityType::MessHall => (Color::new(0.62, 0.48, 0.16, 1.0), Color::new(0.95, 0.78, 0.30, 1.0)),
+        FacilityType::ScrubRoom => (Color::new(0.16, 0.62, 0.48, 1.0), Color::new(0.35, 0.95, 0.75, 1.0)),
+        FacilityType::RefugeeQuarters => (Color::new(0.42, 0.32, 0.62, 1.0), Color::new(0.72, 0.60, 0.95, 1.0)),
     };
 
     let bg_a = if is_sel { 0.50 } else if hover { 0.38 } else { 0.24 };
@@ -813,6 +834,25 @@ fn draw_facility_blueprint_tile(
             draw_circle(cx - 10.5, cy + 16.0, 2.2, Color::new(1.0, 0.6, 0.2, 0.9));
             draw_circle(cx + 10.5, cy + 16.0, 2.2, Color::new(1.0, 0.6, 0.2, 0.9));
         }
+        FacilityType::MessHall => {
+            draw_rectangle(cx - 12.0, cy - 5.0, 24.0, 10.0, Color::new(0.85, 0.65, 0.25, 0.85));
+            for tx in [-9.0f32, 0.0, 9.0] {
+                draw_circle(cx + tx, cy - 9.0, 2.0, AMBER);
+                draw_circle(cx + tx, cy + 9.0, 2.0, AMBER);
+            }
+        }
+        FacilityType::ScrubRoom => {
+            draw_circle_lines(cx, cy, 11.0, 1.5, ui::GREEN);
+            let sweep = (time * 2.5).sin() * 8.0;
+            draw_line(cx - 9.0, cy + sweep * 0.5, cx + 9.0, cy + sweep * 0.5, 1.5, CYAN);
+            draw_circle(cx, cy, 3.0, ui::GREEN);
+        }
+        FacilityType::RefugeeQuarters => {
+            for bx_off in [-8.0f32, 8.0] {
+                draw_rectangle(cx + bx_off - 5.0, cy - 8.0, 10.0, 16.0, Color::new(0.55, 0.45, 0.80, 0.8));
+                draw_circle(cx + bx_off, cy - 4.0, 2.0, CYAN);
+            }
+        }
     }
 
     // Header & status text
@@ -820,6 +860,9 @@ fn draw_facility_blueprint_tile(
     if days_left > 0 {
         ui.bold(fr.x + 5.0, fr.bottom() - 14.0, 7.5, AMBER, &format!("BUILD ({}d)", days_left));
         bar(Rect::new(fr.x + 5.0, fr.bottom() - 6.0, fr.w - 10.0, 3.5), (build_days - days_left) as f32, build_days as f32, AMBER, Color { a: 0.3, ..BLACK });
+    } else if disabled_days > 0 {
+        ui.bold(fr.x + 5.0, fr.bottom() - 14.0, 7.5, ui::RED, &format!("DARK ({}d)", disabled_days));
+        ui.text(fr.x + 5.0, fr.bottom() - 5.0, 7.0, DIM, "SABOTAGED");
     } else {
         ui.text(fr.x + 5.0, fr.bottom() - 14.0, 7.5, ui::GREEN, "ONLINE");
         ui.text(fr.x + 5.0, fr.bottom() - 5.0, 7.0, DIM, &format!("-${}k/mo", upkeep / 1000));
@@ -907,7 +950,7 @@ fn draw_facilities(g: &mut Game, c: Rect) {
                     let fname = if b.water { fdef.name_water } else { fdef.name_surface };
 
                     if g.base_architecture_mode {
-                        draw_facility_blueprint_tile(fr, fac.ftype, b.water, is_sel, hover, fac.days_left, fdef.build_days, fdef.upkeep, g.elapsed, &g.ui, fname);
+                        draw_facility_blueprint_tile(fr, fac.ftype, b.water, is_sel, hover, fac.days_left, fac.disabled_days, fdef.build_days, fdef.upkeep, g.elapsed, &g.ui, fname);
                     } else {
                         let theme_col = match fac.ftype {
                             FacilityType::Entry => AMBER,
@@ -919,7 +962,10 @@ fn draw_facilities(g: &mut Game, c: Rect) {
                             FacilityType::SupplyBay => Color::new(0.4, 0.4, 0.5, 1.0),
                             FacilityType::Holding => Color::new(0.6, 0.2, 0.7, 1.0),
                             FacilityType::Hangar => Color::new(0.3, 0.5, 0.6, 1.0),
-                            _ => CYAN_DIM,
+                            FacilityType::MessHall => Color::new(0.8, 0.65, 0.2, 1.0),
+                            FacilityType::ScrubRoom => Color::new(0.2, 0.75, 0.55, 1.0),
+                            FacilityType::RefugeeQuarters => Color::new(0.55, 0.42, 0.80, 1.0),
+                            FacilityType::DefenceScreen | FacilityType::PsiDamper | FacilityType::PsiWing | FacilityType::SigintStation => CYAN_DIM,
                         };
                         draw_rectangle(fr.x, fr.y, fr.w, fr.h, Color { a: if is_sel { 0.45 } else if hover { 0.35 } else { 0.22 }, ..theme_col });
                         draw_rectangle_lines(fr.x, fr.y, fr.w, fr.h, if is_sel { 2.0 } else { 1.0 }, if is_sel { ui::WHITE } else { theme_col });
@@ -927,6 +973,9 @@ fn draw_facilities(g: &mut Game, c: Rect) {
                         if fac.days_left > 0 {
                             g.ui.bold(fr.x + 6.0, fr.y + 32.0, 8.5, AMBER, &format!("BUILD ({}d)", fac.days_left));
                             bar(Rect::new(fr.x + 6.0, fr.y + fr.h - 10.0, fr.w - 12.0, 4.0), (fdef.build_days - fac.days_left) as f32, fdef.build_days as f32, AMBER, Color { a: 0.3, ..BLACK });
+                        } else if fac.disabled_days > 0 {
+                            g.ui.bold(fr.x + 6.0, fr.y + 32.0, 8.0, ui::RED, &format!("DARK ({}d)", fac.disabled_days));
+                            g.ui.text(fr.x + 6.0, fr.y + fr.h - 8.0, 7.5, DIM, "SABOTAGED");
                         } else {
                             g.ui.text(fr.x + 6.0, fr.y + 32.0, 8.0, ui::GREEN, "ONLINE");
                             g.ui.text(fr.x + 6.0, fr.y + fr.h - 8.0, 7.5, DIM, &format!("-${}k/mo", fdef.upkeep / 1000));
@@ -971,19 +1020,20 @@ fn draw_facilities(g: &mut Game, c: Rect) {
             g.ui.label(info_panel.x + 12.0, info_panel.y + 24.0, 11.0, CYAN, &format!("CONSTRUCTION CATALOG // CELL ({}, {})", cx + 1, cy + 1));
             let mut fy = info_panel.y + 44.0;
 
+            let row_h = ((info_panel.h - 56.0) / 19.0).clamp(26.0, 36.0);
             for fdef in &FACILITY_CATALOG {
                 if fdef.ftype == FacilityType::Entry { continue; }
                 let name = if b.water { fdef.name_water } else { fdef.name_surface };
-                let r = Rect::new(info_panel.x + 10.0, fy, info_panel.w - 20.0, 36.0);
+                let r = Rect::new(info_panel.x + 10.0, fy, info_panel.w - 20.0, row_h - 2.0);
                 let hover = r.contains(vec2(mouse_position().0, mouse_position().1));
                 draw_rectangle(r.x, r.y, r.w, r.h, if hover { Color { a: 0.18, ..PANEL_2 } } else { Color { a: 0.08, ..PANEL } });
                 draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, Color { a: 0.3, ..CYAN_DIM });
 
-                g.ui.bold(r.x + 8.0, r.y + 15.0, 9.5, TEXT, name);
-                g.ui.text(r.x + 8.0, r.y + 27.0, 8.0, DIM, &format!("${}  //  {}d  //  {}x{}", crate::fmt_money(fdef.cost), fdef.build_days, fdef.size, fdef.size));
+                g.ui.bold(r.x + 8.0, r.y + 12.0, 9.0, TEXT, name);
+                g.ui.text(r.x + 8.0, r.y + r.h - 4.0, 7.5, DIM, &format!("${}  //  {}d  //  {}x{}", crate::fmt_money(fdef.cost), fdef.build_days, fdef.size, fdef.size));
 
                 let can_afford = g.funds >= fdef.cost;
-                if button(&g.ui, Rect::new(r.x + r.w - 68.0, r.y + 6.0, 60.0, 24.0), "BUILD", Btn::Normal, can_afford) {
+                if button(&g.ui, Rect::new(r.x + r.w - 68.0, r.y + 3.0, 60.0, r.h - 6.0), "BUILD", Btn::Normal, can_afford) {
                     if let Some(base_mut) = g.bases.get_mut(g.selected_base) {
                         match base_mut.can_build(fdef.ftype, cx, cy) {
                             Ok(()) => {
@@ -996,8 +1046,8 @@ fn draw_facilities(g: &mut Game, c: Rect) {
                         }
                     }
                 }
-                fy += 40.0;
-                if fy > info_panel.y + info_panel.h - 50.0 { break; }
+                fy += row_h;
+                if fy > info_panel.y + info_panel.h - 24.0 { break; }
             }
         }
     } else if let Some((cx, cy)) = g.selected_facility_cell {
@@ -1008,8 +1058,14 @@ fn draw_facilities(g: &mut Game, c: Rect) {
 
             g.ui.label(info_panel.x + 12.0, info_panel.y + 24.0, 11.0, CYAN, "FACILITY INTELLIGENCE");
             g.ui.bold(info_panel.x + 12.0, info_panel.y + 50.0, 16.0, TEXT, fname);
-            let status_str = if fac.days_left > 0 { format!("UNDER CONSTRUCTION: {} DAYS REMAINING", fac.days_left) } else { "OPERATIONAL STATUS: ONLINE".to_string() };
-            g.ui.text(info_panel.x + 12.0, info_panel.y + 70.0, 10.0, if fac.days_left > 0 { AMBER } else { ui::GREEN }, &status_str);
+            let (status_str, status_col) = if fac.days_left > 0 {
+                (format!("UNDER CONSTRUCTION: {} DAYS REMAINING", fac.days_left), AMBER)
+            } else if fac.disabled_days > 0 {
+                (format!("SABOTAGED // DARK FOR {} MORE DAYS", fac.disabled_days), ui::RED)
+            } else {
+                ("OPERATIONAL STATUS: ONLINE".to_string(), ui::GREEN)
+            };
+            g.ui.text(info_panel.x + 12.0, info_panel.y + 70.0, 10.0, status_col, &status_str);
 
             let mut dy = info_panel.y + 100.0;
             for line in wrap(&g.ui, fdef.desc, 9.5, info_panel.w - 24.0) {
@@ -1025,6 +1081,9 @@ fn draw_facilities(g: &mut Game, c: Rect) {
                 ("LIVING CAPACITY", format!("+{}", fdef.living_cap)),
                 ("LAB CAPACITY", format!("+{}", fdef.lab_cap)),
                 ("WORKSHOP CAPACITY", format!("+{}", fdef.workshop_cap)),
+                ("MESS CAPACITY", format!("+{}", fdef.mess_cap)),
+                ("SCRUB CAPACITY", format!("+{}", fdef.scrub_cap)),
+                ("REFUGEE BERTHS", format!("+{}", fdef.refugee_cap)),
                 ("RADAR DETECTION", format!("{} NM", fdef.radar_range)),
                 ("BASE DEFENSE POWER", format!("{} PTS", fdef.defense_val)),
             ];
@@ -1102,11 +1161,12 @@ fn draw_research(g: &mut Game, c: Rect) {
         g.ui.label(r.x + 10.0, r.y + 30.0, 8.5, AMBER, t.category);
         g.ui.text(r.x + 90.0, r.y + 30.0, 8.5, DIM, &format!("{} SCIENTIST-DAYS  //  UNLOCKS: {}", t.points, t.unlocks));
 
-        if button(&g.ui, Rect::new(r.x + r.w - 80.0, r.y + 10.0, 72.0, 24.0), "ASSIGN", Btn::Normal, b.scientists > 0 && b.active_research.is_none()) {
+        if button(&g.ui, Rect::new(r.x + r.w - 80.0, r.y + 10.0, 72.0, 24.0), "ASSIGN", Btn::Normal, b.scientists > 0 && b.lab_cap() > 0 && b.active_research.is_none()) {
             if let Some(base_mut) = g.bases.get_mut(g.selected_base) {
+                let assigned_sci = base_mut.scientists.min(base_mut.lab_cap()).max(1);
                 base_mut.active_research = Some(ActiveResearch {
                     tech_id: t.id.to_string(),
-                    scientists: base_mut.scientists.min(10),
+                    scientists: assigned_sci,
                     progress: 0,
                     total_points: t.points * 24,
                 });
@@ -1183,6 +1243,51 @@ fn draw_research(g: &mut Game, c: Rect) {
 }
 
 // ---------------------------------------------------------------- 3: WORKSHOP & MANUFACTURING
+pub(crate) fn format_blueprint_cost(bp: &ProductionBlueprint) -> String {
+    if bp.game == 1 {
+        format!("${} // {} NACRE // {} BRINE", crate::fmt_money(bp.cost), bp.structure, bp.power)
+    } else if bp.slag > 0 {
+        format!("${} // {} SPINE // {} GLOW + {} SLAG", crate::fmt_money(bp.cost), bp.structure, bp.power, bp.slag)
+    } else {
+        format!("${} // {} SPINE // {} GLOW", crate::fmt_money(bp.cost), bp.structure, bp.power)
+    }
+}
+
+pub(crate) fn can_afford_blueprint(funds: i64, b: &crate::Base, bp: &ProductionBlueprint) -> bool {
+    funds >= bp.cost
+        && b.engineers > 0
+        && b.workshop_cap() > 0
+        && b.active_production.is_none()
+        && if bp.game == 1 {
+            b.nacre >= bp.structure && b.brine >= bp.power
+        } else {
+            b.lattice >= bp.structure && b.electrolyte >= bp.power && b.slag >= bp.slag
+        }
+}
+
+pub(crate) fn start_blueprint_production(funds: &mut i64, b: &mut crate::Base, bp: &ProductionBlueprint) -> bool {
+    if !can_afford_blueprint(*funds, b, bp) {
+        return false;
+    }
+    *funds -= bp.cost;
+    if bp.game == 1 {
+        b.nacre -= bp.structure;
+        b.brine -= bp.power;
+    } else {
+        b.lattice -= bp.structure;
+        b.electrolyte -= bp.power;
+        b.slag -= bp.slag;
+    }
+    let assigned_eng = b.engineers.min(b.workshop_cap()).max(1);
+    b.active_production = Some(ActiveProduction {
+        blueprint_id: bp.id.to_string(),
+        engineers: assigned_eng,
+        progress: 0,
+        total_hours: bp.engineer_hours,
+    });
+    true
+}
+
 fn draw_workshop(g: &mut Game, c: Rect) {
     let left_w = c.w * 0.55;
     let left = Rect::new(c.x + 10.0, c.y + 10.0, left_w, c.h - 20.0);
@@ -1191,6 +1296,13 @@ fn draw_workshop(g: &mut Game, c: Rect) {
 
     let bsel = g.bases.get(g.selected_base).cloned();
     let Some(b) = bsel else { return; };
+
+    let stock_str = if b.water {
+        format!("NACRE: {}  BRINE: {}", b.nacre, b.brine)
+    } else {
+        format!("SPINE: {}  GLOW: {}  SLAG: {}", b.lattice, b.electrolyte, b.slag)
+    };
+    g.ui.bold(left.right() - g.ui.bwidth(9.0, &stock_str) - 14.0, left.y + 24.0, 9.0, AMBER, &stock_str);
 
     let blueprints: Vec<&ProductionBlueprint> = WORKSHOP_BLUEPRINTS.iter().filter(|bp| {
         (b.water == (bp.game == 1)) &&
@@ -1209,27 +1321,16 @@ fn draw_workshop(g: &mut Game, c: Rect) {
         draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, if sel { CYAN } else { Color { a: 0.3, ..CYAN_DIM } });
 
         g.ui.bold(r.x + 10.0, r.y + 16.0, 10.5, if sel { CYAN } else { TEXT }, bp.name);
-        let mat_str = if bp.game == 1 { format!("${} // {} NACRE // {} BRINE", crate::fmt_money(bp.cost), bp.structure, bp.power) }
-                      else { format!("${} // {} SPINE // {} GLOW", crate::fmt_money(bp.cost), bp.structure, bp.power) };
+        let mat_str = format_blueprint_cost(bp);
         g.ui.text(r.x + 10.0, r.y + 30.0, 8.5, DIM, &format!("{} ENG-HOURS  //  {}", bp.engineer_hours, mat_str));
 
-        let can_build = g.funds >= bp.cost &&
-            (if bp.game == 1 { b.nacre >= bp.structure && b.brine >= bp.power }
-             else { b.lattice >= bp.structure && b.electrolyte >= bp.power }) &&
-            b.engineers > 0 && b.active_production.is_none();
+        let can_build = can_afford_blueprint(g.funds, &b, bp);
 
         if button(&g.ui, Rect::new(r.x + r.w - 80.0, r.y + 10.0, 72.0, 24.0), "BUILD", Btn::Normal, can_build) {
             if let Some(base_mut) = g.bases.get_mut(g.selected_base) {
-                g.funds -= bp.cost;
-                if bp.game == 1 { base_mut.nacre -= bp.structure; base_mut.brine -= bp.power; }
-                else { base_mut.lattice -= bp.structure; base_mut.electrolyte -= bp.power; }
-                base_mut.active_production = Some(ActiveProduction {
-                    blueprint_id: bp.id.to_string(),
-                    engineers: base_mut.engineers.min(10),
-                    progress: 0,
-                    total_hours: bp.engineer_hours,
-                });
-                g.log(format!("MANUFACTURING ORDER INITIATED: {}", bp.name), ui::GREEN);
+                if start_blueprint_production(&mut g.funds, base_mut, bp) {
+                    g.log(format!("MANUFACTURING ORDER INITIATED: {}", bp.name), ui::GREEN);
+                }
             }
         }
         if hover && is_mouse_button_released(MouseButton::Left) { g.selected_blueprint = Some(i); }
@@ -1277,14 +1378,14 @@ fn draw_workshop(g: &mut Game, c: Rect) {
     }
 
     // Material Vault inventory
-    let vy = right.y + right.h - 180.0;
+    let vy = right.y + right.h - 210.0;
     draw_rectangle(right.x + 14.0, vy - 10.0, right.w - 28.0, 1.0, Color { a: 0.35, ..CYAN_DIM });
     g.ui.label(right.x + 14.0, vy + 4.0, 10.5, CYAN, "BASE STORES VAULT // MATERIALS");
 
-    let mats = if b.water {
-        [("NACRE PLATE", b.nacre), ("LIVE BRINE", b.brine), ("SPINE (LAND)", b.lattice), ("GLOW (LAND)", b.electrolyte)]
+    let mats: [(&str, i32); 6] = if b.water {
+        [("NACRE PLATE", b.nacre), ("LIVE BRINE", b.brine), ("SPINE (LAND)", b.lattice), ("GLOW (LAND)", b.electrolyte), ("SLAG (LAND)", b.slag), ("GORGER MEAT", b.gorger_meat)]
     } else {
-        [("SPINE", b.lattice), ("GLOW", b.electrolyte), ("NACRE (SEA)", b.nacre), ("BRINE (SEA)", b.brine)]
+        [("SPINE", b.lattice), ("GLOW", b.electrolyte), ("SLAG", b.slag), ("GORGER MEAT", b.gorger_meat), ("NACRE (SEA)", b.nacre), ("BRINE (SEA)", b.brine)]
     };
 
     let mut my = vy + 24.0;
@@ -1325,6 +1426,9 @@ fn draw_market(g: &mut Game, c: Rect) {
         BuyOption { name: "HIRE ENGINEER", category: "PERSONNEL", cost: 50_000, is_person: 3, craft_type: None, water: None },
         BuyOption { name: "SERVICE RIFLE", category: "SURFACE ARMS", cost: 2_600, is_person: 0, craft_type: None, water: Some(false) },
         BuyOption { name: "5.56 MAGAZINE", category: "AMMO", cost: 300, is_person: 0, craft_type: None, water: Some(false) },
+        BuyOption { name: "SHOTGUN", category: "SURFACE ARMS", cost: 6_500, is_person: 0, craft_type: None, water: Some(false) },
+        BuyOption { name: "SHOTGUN SHELLS", category: "AMMO", cost: 450, is_person: 0, craft_type: None, water: Some(false) },
+        BuyOption { name: "KNIFE", category: "CLOSE QUARTERS", cost: 400, is_person: 0, craft_type: None, water: Some(false) },
         BuyOption { name: "HEAVY RIFLE", category: "SURFACE ARMS", cost: 7_200, is_person: 0, craft_type: None, water: Some(false) },
         BuyOption { name: "DIVE RIFLE", category: "DIVE ARMS", cost: 2_900, is_person: 0, craft_type: None, water: Some(true) },
         BuyOption { name: "RIFLE BOLTS", category: "AMMO", cost: 340, is_person: 0, craft_type: None, water: Some(true) },
@@ -1382,7 +1486,7 @@ fn draw_market(g: &mut Game, c: Rect) {
                         let cname = format!("{}-{}", cdef.name, g.next_id());
                         if let Some(base_mut) = g.bases.get_mut(g.selected_base) {
                             base_mut.craft.push(CraftInstance {
-                                name: cname.clone(), ctype, ready: true, hp: cdef.max_hp, max_hp: cdef.max_hp,
+                                name: cname.clone(), ctype, ready: true, grounded_days: 0, hp: cdef.max_hp, max_hp: cdef.max_hp,
                                 fuel: cdef.max_fuel, max_fuel: cdef.max_fuel, weapons: [None, None], ammo: [0, 0],
                             });
                         }
@@ -1418,6 +1522,7 @@ fn draw_market(g: &mut Game, c: Rect) {
     let mut sellables: Vec<SellEntry> = Vec::new();
     if b.lattice > 0 { sellables.push(SellEntry { name: "SPINE".into(), kind: 0, count: b.lattice, price: 6_000, item_key: "".into() }); }
     if b.electrolyte > 0 { sellables.push(SellEntry { name: "GLOW".into(), kind: 1, count: b.electrolyte, price: 5_500, item_key: "".into() }); }
+    if b.slag > 0 { sellables.push(SellEntry { name: "SLAG".into(), kind: 6, count: b.slag, price: crate::SLAG_SELL_PRICE, item_key: "".into() }); }
     if b.nacre > 0 { sellables.push(SellEntry { name: "NACRE PLATE".into(), kind: 2, count: b.nacre, price: 7_000, item_key: "".into() }); }
     if b.brine > 0 { sellables.push(SellEntry { name: "LIVE BRINE".into(), kind: 3, count: b.brine, price: 6_500, item_key: "".into() }); }
     let captives_count = b.live_captive_count() as i32;
@@ -1425,18 +1530,9 @@ fn draw_market(g: &mut Game, c: Rect) {
 
     for (iname, icount) in &b.items {
         if *icount > 0 {
-            let price = match iname.as_str() {
-                "ARC TORCH" => 160_000,
-                "ARC CUTTER" => 115_000,
-                "CUTTER CELL" => 8_000,
-                "PRESSURE RAM" => 175_000,
-                "PRESSURE BORE" => 130_000,
-                "ALIEN CORPSE" => 18_000,
-                "SERVICE RIFLE" => 1_300,
-                "DIVE RIFLE" => 1_450,
-                // Anything the market sells is bought back at half its price, so stock cannot be flipped for profit.
-                other => catalog.iter().find(|o| o.is_person == 0 && o.name == other).map(|o| o.cost / 2).unwrap_or(700),
-            };
+            let price = crate::salvage_item_sell_price(iname).unwrap_or_else(|| {
+                catalog.iter().find(|o| o.is_person == 0 && o.name == iname).map(|o| o.cost / 2).unwrap_or(700)
+            });
             sellables.push(SellEntry { name: iname.clone(), kind: 5, count: *icount, price, item_key: iname.clone() });
         }
     }
@@ -1465,6 +1561,7 @@ fn draw_market(g: &mut Game, c: Rect) {
                         2 => base_mut.nacre = base_mut.nacre.saturating_sub(1),
                         3 => base_mut.brine = base_mut.brine.saturating_sub(1),
                         4 => { base_mut.sell_one_live_captive(); },
+                        6 => base_mut.slag = base_mut.slag.saturating_sub(1),
                         _ => { base_mut.remove_item(&s.item_key, 1); },
                     }
                 }
@@ -1496,7 +1593,8 @@ fn draw_fleet(g: &mut Game, c: Rect) {
         g.ui.bold(r.x + 10.0, r.y + 16.0, 11.0, if sel { CYAN } else { TEXT }, &craft.name);
         let cdef = craft_def(craft.ctype);
         g.ui.text(r.x + 10.0, r.y + 30.0, 9.0, DIM, &format!("{}  //  {} KNOTS  //  CAP: {} TROOPS", cdef.name, cdef.speed, cdef.soldier_cap));
-        g.ui.text(r.x + 10.0, r.y + 46.0, 8.5, if craft.ready { ui::GREEN } else { AMBER }, if craft.ready { "STATUS: READY FOR DEPLOYMENT" } else { "STATUS: MAINTENANCE / REFUELING" });
+        let (c_col, c_txt) = if craft.grounded_days > 0 { (ui::RED, format!("STATUS: GROUNDED ({} DAYS)", craft.grounded_days)) } else if craft.ready { (ui::GREEN, "STATUS: READY FOR DEPLOYMENT".to_string()) } else { (AMBER, "STATUS: MAINTENANCE / REFUELING".to_string()) };
+        g.ui.text(r.x + 10.0, r.y + 46.0, 8.5, c_col, &c_txt);
 
         g.ui.text(r.x + r.w - 110.0, r.y + 16.0, 8.5, TEXT, &format!("HULL {}/{}", craft.hp, craft.max_hp));
         bar(Rect::new(r.x + r.w - 110.0, r.y + 22.0, 100.0, 4.0), craft.hp as f32, craft.max_hp as f32, ui::GREEN, Color { a: 0.3, ..BLACK });
@@ -1521,6 +1619,7 @@ fn draw_fleet(g: &mut Game, c: Rect) {
                         name: format!("SKUA-{}", cnum),
                         ctype: CraftType::Skua,
                         ready: true,
+                        grounded_days: 0,
                         hp: 125, max_hp: 125,
                         fuel: 850, max_fuel: 850,
                         weapons: [Some(CraftWeaponType::LightTorpedo), None],
@@ -1531,6 +1630,7 @@ fn draw_fleet(g: &mut Game, c: Rect) {
                         name: format!("SWIFT-{}", cnum),
                         ctype: CraftType::Swift,
                         ready: true,
+                        grounded_days: 0,
                         hp: 110, max_hp: 110,
                         fuel: 900, max_fuel: 900,
                         weapons: [Some(CraftWeaponType::ShortRangeMissile), None],
@@ -1663,19 +1763,23 @@ fn draw_finances(g: &mut Game, c: Rect) {
     let sold_sal = g.soldiers.iter().filter(|s| !s.dead).count() as i64 * 20_000;
     let sci_sal = total_sci as i64 * 30_000;
     let eng_sal = total_eng as i64 * 25_000;
-    let total_expenses = fac_maint + craft_maint + sold_sal + sci_sal + eng_sal;
+    let food_maint = g.month_food_spent;
+    let scrub_maint = g.month_scrub_spent;
+    let total_expenses = fac_maint + craft_maint + sold_sal + sci_sal + eng_sal + food_maint + scrub_maint;
     let net = total_funding - total_expenses;
 
-    let mut fy = right.y + 54.0;
+    let mut fy = right.y + 48.0;
     let statement = [
         ("TOTAL ASSEMBLY INCOME", format!("+${}", crate::fmt_money(total_funding)), ui::GREEN),
         ("BASE FACILITIES UPKEEP", format!("-${}", crate::fmt_money(fac_maint)), AMBER),
         ("CRAFT FLEET UPKEEP", format!("-${}", crate::fmt_money(craft_maint)), AMBER),
+        ("MESS & RATIONS", format!("-${}", crate::fmt_money(food_maint)), AMBER),
+        ("SCRUBBING", format!("-${}", crate::fmt_money(scrub_maint)), AMBER),
         ("SOLDIER SALARIES ($20K)", format!("-${}", crate::fmt_money(sold_sal)), DIM),
         ("SCIENTIST SALARIES ($30K)", format!("-${}", crate::fmt_money(sci_sal)), DIM),
         ("ENGINEER SALARIES ($25K)", format!("-${}", crate::fmt_money(eng_sal)), DIM),
         ("TOTAL MONTHLY EXPENSES", format!("-${}", crate::fmt_money(total_expenses)), ui::RED),
-        ("PROJECTED NET BALANCE", format!("{}${ }", if net >= 0 { "+" } else { "-" }, crate::fmt_money(net.abs())), if net >= 0 { ui::GREEN } else { ui::RED }),
+        ("PROJECTED NET BALANCE", format!("{}${}", if net >= 0 { "+" } else { "-" }, crate::fmt_money(net.abs())), if net >= 0 { ui::GREEN } else { ui::RED }),
     ];
 
     for (item, val, col) in statement {
@@ -1733,8 +1837,14 @@ fn draw_launch(g: &mut Game, c: Rect) {
         g.ui.text(br.x + 12.0, br.y + 114.0, 9.0, if site.underwater { CYAN } else { AMBER },
             if site.underwater { "DIVE GEAR ONLY. SURFACE WEAPONS AND ARMOUR STAY BEHIND." } else { "STANDARD GEAR. DIVE GEAR IS NOT USED ON LAND." });
         let ready = g.ready_soldiers();
-        g.ui.text(br.x + 12.0, br.y + 164.0, 10.0, if ready > 0 { ui::GREEN } else { ui::RED }, &format!("{} SOLDIERS READY TO DEPLOY", ready));
-        if button(&g.ui, Rect::new(br.x + br.w - 186.0, br.y + 150.0, 174.0, 34.0), "LAUNCH MISSION", Btn::Primary, ready > 0) {
+        let site_uw = site.underwater || (g.data.is_water(site.lat, site.lon) && g.water_unlocked);
+        let transport_ok = g.has_ready_transport(site_uw);
+        if transport_ok {
+            g.ui.text(br.x + 12.0, br.y + 164.0, 10.0, if ready > 0 { ui::GREEN } else { ui::RED }, &format!("{} SOLDIERS READY TO DEPLOY", ready));
+        } else {
+            g.ui.text(br.x + 12.0, br.y + 164.0, 10.0, ui::RED, "TRANSPORT GROUNDED OR UNAVAILABLE");
+        }
+        if button(&g.ui, Rect::new(br.x + br.w - 186.0, br.y + 150.0, 174.0, 34.0), "LAUNCH MISSION", Btn::Primary, ready > 0 && transport_ok) {
             g.launch_selected_site();
         }
     }
@@ -1758,7 +1868,11 @@ fn draw_launch(g: &mut Game, c: Rect) {
         if y > right.y + right.h - 120.0 { break; }
     }
 
-    let underwater = g.selected_site.and_then(|i| g.sites.get(i)).map(|s| s.underwater).unwrap_or(false);
+    let underwater = g.selected_site
+        .and_then(|i| g.sites.get(i))
+        .map(|s| s.underwater || (g.data.is_water(s.lat, s.lon) && g.water_unlocked))
+        .unwrap_or(false);
+    let transport_ok = g.has_ready_transport(underwater);
     if underwater {
         g.ui.text(right.x + 12.0, right.y + right.h - 108.0, 9.0, ui::RED, "WATER OPERATION: ABOVE-GROUND GEAR");
         g.ui.text(right.x + 12.0, right.y + right.h - 96.0, 9.0, ui::RED, "WILL BE SWAPPED FOR DIVE GEAR ON DEPLOYMENT.");
@@ -1767,7 +1881,7 @@ fn draw_launch(g: &mut Game, c: Rect) {
         for i in 0..g.soldiers.len() { if g.soldiers[i].assigned { g.equip_default(i, underwater); } }
         g.toast("SQUAD EQUIPPED");
     }
-    if button(&g.ui, Rect::new(right.x + 12.0, right.y + right.h - 46.0, right.w - 24.0, 34.0), "LAUNCH MISSION", Btn::Primary, ready > 0 && g.selected_site.is_some()) {
+    if button(&g.ui, Rect::new(right.x + 12.0, right.y + right.h - 46.0, right.w - 24.0, 34.0), "LAUNCH MISSION", Btn::Primary, ready > 0 && g.selected_site.is_some() && transport_ok) {
         g.launch_selected_site();
     }
 }

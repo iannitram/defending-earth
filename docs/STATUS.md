@@ -51,6 +51,11 @@ See `ROADMAP.md`.
 - **Package 1a-2 (`src/data.rs`, `src/main.rs`, `src/tactical.rs`, `src/tactical/actions.rs`, `src/tactical/hud.rs`):** added `MissionKind` (`Normal`, `Signpost`, `Moon`) and `gravity` (`1.0` Earth/sea, `0.166` lunar far side) on `MissionSpec` wired into `Battle::max_throw_range` (`12.0` at `1.0 g`, scaling up to `22.0` in low gravity) and `update_effects` debris fall; added `LostKind` (`LeftBehind`, `Taken`, `Abducted`), `LostSoldier`, `Game.lost_soldiers`, and idempotent `Game.story_flags` (`has_story_flag`, `set_story_flag`); implemented two-press `WITHDRAW [X]` (`Battle::is_in_evac_zone` for Heron/Gannet bay & ramp `x: 2..=8, y: 11..=14`, pure window-free `Battle::resolve_withdraw` -> `WithdrawSummary`, HUD button & key `X` with `Escape`/action disarm) and `PostBattleOutcome` (`resolve_post_battle_outcome` + descending-index removal in `apply_post_battle_outcome_to_roster` so returning survivors update without index-shift corruption while non-boarded/taken/stun-abducted soldiers move to `lost_soldiers` instead of KIA).
 - **Package 1c (`src/tactical.rs`, `src/tactical/actions.rs`):** added `CreatureStatus` (`dazed`, `marked_by_kite`, `melt`, `buried`, `fullness`, `work_turns`, `spike_intact` initialized `true` on land Maul `kind 3`) on `Unit`, pure window-free `Battle::apply_creature_turn_hook` in `resolve_turn_start` (clearing `marked_by_kite` on `Side::Alien` turn start, wearing `1` point per `melt` stack off `armor_cur[0..4]`, halving TU and suppressing overwatch while `dazed > 0`, and dispatching zero-dice species stubs), and `Battle::apply_creature_ai_hook` in `update_ai`. **85 unit tests** passing with **0 compiler warnings**.
 
+**2026-12-18 (Wave 6 — Package 2 weapons/Slag/loot, Package 5a base modules/hunger/infection/sabotage & Graphics Phase 4 `.dem` model container):**
+- **Package 2 (`src/data.rs`, `src/tactical.rs`, `src/tactical/actions.rs`, `src/tactical/hud.rs`, `src/tactical/scene.rs`, `src/fx_lights.rs`, `src/base.rs`, `src/bench.rs`, `src/main.rs`, `MECHANICS.md`, `mechanics.json`):** populated designated free `SURFACE_ITEMS` slots `6` (`SHOTGUN`), `7` (`SHOTGUN SHELLS`, `18` `Kinetic`, clip `8`), `10` (`KNIFE`, `24` `CUT` `dtype = 6`), and `74` (`SLAG`, wt `4`) without shifting fixed indices, and appended `SHOTGUN` (`32`) and `KNIFE` (`33`) at the end of `GameData::load` `weapons` (preserving `0..=31`). Implemented `5`-pellet `SHOTGUN` blasts (`RANGE_SHOTGUN = 5`, `-6%/sq` dropoff beyond `5` squares, `5`-square stray cap, `"N% x5"` HUD/3D odds, remaining pellets continuing downrange past downed targets), sidearm `KNIFE` / `DIVE KNIFE` (`Soldier.has_knife`, `KNIFE [F]` / `KeyCode::F`, `14%` TU adjacent strike spending `0` firearm ammo, armoury `KNIFE: ISSUED/NONE` toggle), and `BattleLoot` (`Tile.pool: u8` live Glow pools wired into `fx_lights`, Maul `1..=4` & Cinder `0..=2` `fullness`-scaled `SLAG` yield, Gorger `+4` `gorger_meat`, `ProductionBlueprint.slag`, `--give-slag <N>`, and species corpse/wreck `SURFACE_ITEMS` `50..=60` / `WATER_ITEMS` `50..=58` recovery & market pricing).
+- **Package 5a (`src/data.rs`, `src/base.rs`, `src/main.rs`, `src/tactical.rs`):** added `MessHall` (`MESS HALL` / `GALLEY`, `mess_cap: 48`, starting `MessHall` at `(1, 3)` in `Base::new`), `ScrubRoom` (`SCRUB ROOM` / `SCRUB BAY`, `scrub_cap: 15`), and `RefugeeQuarters` (`REFUGEE QUARTERS` / `REFUGEE BERTHS`, `refugee_cap: 12`) to `FACILITY_CATALOG`, plus `ALIEN_FOOD` (`REFUGEE RATIONS`, `150` pts, prereq `STUDY_TENDER`) in `RESEARCH_SURFACE`. Added daily human ration feeding & auto-resupply (`STARTING_BASE_MEALS = 240`, `Soldier.unfed_days`, `starting_battle_morale` `-5/day` down to `80`, `2x` slower sickbay recovery when unfed), derived-item `Base.infection` (`+8` per derived Spine/Glow/Slag build, `ScrubRoom` daily scrubbing down to floor `1` once infected), low-risk sabotage (`20..=69`: dark module `disabled_days = 5` gating active lab/workshop capacity, `-25` research progress, or grounded craft `grounded_days = 4` blocking both interception and squad transport deployment), high-risk `"HIGH_INFECTION_RISK"` story flag (`>= 70`), and `MonthlyReport.{food_maint, scrub_maint}`.
+- **Graphics Phase 4 `.dem` model pipeline (`src/model.rs`, `source_assets/blender/export_dem.py`):** shipped self-contained `DEM1` v1 binary loader/validator/writer (`96 B` header, `32 B` static & `40 B` 4-weight skinned vertices, `<= 60,000` vertex cap, `<= 48` bone hierarchy & `24 Hz` `3x4` animation clips, `LOD0`/`LOD1` submeshes, `emit_to_geo` lit/emissive `gfx::Geo` emitter, and `validate_against_scale_sheet` against `source_assets/scale/scale_sheet.json`) paired with dual-mode Blender/standalone `export_dem.py` (`--self-check`, `--write-sample`). **103 unit tests** passing with **0 compiler warnings**.
+
 ## Third lore session (2026-11-13)
 
 - **Held and written down.** The decisions are in `LORE.md` under "Third
@@ -183,7 +188,7 @@ See `ROADMAP.md`.
   `NAMES.md`, `CODE_MAP.md` and `LORE.md` ("Still to decide") have been
   brought in step with the settled decisions through the tenth session
   (battlefield square 2 m, creature looks and footprints, 24 face sliders +
-  age/weight, six portrait stages, 11 ribbon names including `CHARMED`,
+  age/weight, six portrait stages, 11 ribbons names including `CHARMED`,
   weapon flashlight, two flares, and yellow-green Glow).
 
 ## Second lore session (2026-11-13)
@@ -208,9 +213,9 @@ See `ROADMAP.md`.
   of rules work, each matched to a graphics phase. Nothing in it is built
   yet.
 - **Decided but not built yet:**
-  - The SLAG material, and collecting Glow from pools.
-  - MESS HALL, SCRUB ROOM and REFUGEE QUARTERS buildings.
-  - SHOTGUN and KNIFE.
+  - The SLAG material, and collecting Glow from pools (Package 2c/2d built in Wave 6).
+  - MESS HALL, SCRUB ROOM and REFUGEE QUARTERS buildings (Package 5a built in Wave 6; refugee feeding awaits Package 5b).
+  - SHOTGUN and KNIFE (Package 2a/2b built in Wave 6).
   - Removing the Trestle unit (Package 1b built: removed from land spawn pools; fixed-order slots `58`, `69`, and land kind `8` reserved in place).
   - New rules for the Maul, Brooder (the taker), Lathe (the builder), Kite,
     Bloat, Cinder and Gorger.

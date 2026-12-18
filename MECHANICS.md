@@ -57,6 +57,7 @@ up to 8 hostiles. **All TU costs are under review for 2.0.**
 | Stand up | 8 TU |
 | Reload | 15 TU |
 | Fire | weapon's TU% for the mode × the unit's maximum TU ÷ 100 |
+| Sidearm knife (`F` / `KNIFE [F]`) | 14% of maximum TU (adjacent hostile `≤ 1.7` squares with clear line of fire; `24` `CUT` power; spends `0` firearm ammo) |
 | Throw a grenade | 25% of maximum TU; range 12 tiles on Earth/sea (`gravity = 1.0`), scaling up to 22 tiles in lunar low gravity (`MissionKind::Moon`, `gravity = 0.166`) |
 | Trauma kit action | 10 TU |
 | Reach action | 25 TU |
@@ -98,7 +99,7 @@ Start of each side's turn, in order: expired Reach mind control releases (`−30
 `Battle::shot_odds`, `line_of_fire`, `walk_line`, `resolve_shot`, `fly_stray`,
 `round_outcome`. **Starting numbers tuned with the test bench.**
 
-Modes: Auto fires 3 rounds; Snap and Aimed fire 1. A mode with accuracy 0 does
+Modes: Auto fires 3 rounds; Snap and Aimed fire 1 (except `SHOTGUN`, where Snap and Aimed spend 1 shell and fire 5 pellets simultaneously downrange). A mode with accuracy 0 does
 not exist for that weapon. A blocked line of fire is refused (`NO LINE OF FIRE.`)
 before spending TU or ammunition.
 
@@ -109,7 +110,7 @@ Hit chance (`ShotOdds`, identical on screen and when rolled):
 3. `base` = `(health_mod × acc ÷ 100) × weapon accuracy for the mode ÷ 100`.
 4. `height` = +10 from higher ground, −10 from lower ground.
 5. `range` = −2 per square past the weapon category's comfortable range
-   (Pistol 8, Rifle 16, Cannon 14, Heavy 14, Launcher 18 squares; straight-line
+   (Pistol 8, Rifle 16, Cannon 14, Heavy 14, Launcher 18 squares; `SHOTGUN` comfortable range 5 squares at −6 per square beyond 5 and 5-square stray reach; straight-line
    rounded distance; Grenade, Melee and Heal have no range modifier).
 6. `cover` along `walk_line` (skipping shooter square, first square after
    shooter, and target square): −10 per light cover (any smoke; crystal

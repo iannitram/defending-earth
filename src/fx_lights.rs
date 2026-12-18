@@ -1422,7 +1422,8 @@ pub fn build_battle_fx(
     sky_lamp: Option<gfx::SkyLamp>,
     hand_lamps: &[gfx::Lamp],
 ) -> FxSceneOutput {
-    if b.underwater || g.dbg_fx & (FX_FIRE | FX_GLOW) == 0 {
+    let has_live_pools = !b.underwater && b.tiles.iter().any(|t| t.pool > 0);
+    if b.underwater || (g.dbg_fx & (FX_FIRE | FX_GLOW) == 0 && !has_live_pools) {
         return FxSceneOutput {
             lit: Vec::new(),
             glow_fx: Vec::new(),
@@ -1444,7 +1445,27 @@ pub fn build_battle_fx(
     let mut fire_buf = FxBuf::default();
 
     // G4_glow ground pools & wet rims first so rising fire/flare smoke layers cleanly over ground fluid.
-    let (pools, streak) = debug_glow_layout(b, g.dbg_fx);
+    let (mut pools, streak) = debug_glow_layout(b, g.dbg_fx);
+    if has_live_pools {
+        for y in 0..TH {
+            for x in 0..TW {
+                let idx = (y * TW + x) as usize;
+                let amt = b.tiles[idx].pool;
+                if amt > 0 {
+                    let seed = hash2_i32(x, y, 0x610A_BEEF);
+                    let base_y = b.tiles[idx].h as f32 * 0.62;
+                    let width = (0.75 + 0.35 * (amt.min(4) as f32)).min(1.90);
+                    pools.push(GlowPool {
+                        pos: vec3(x as f32 * TILE, base_y, y as f32 * TILE),
+                        width,
+                        seed,
+                        tile_x: x,
+                        tile_y: y,
+                    });
+                }
+            }
+        }
+    }
     let glow_lamps = if pools.is_empty() {
         Vec::new()
     } else {
@@ -1452,7 +1473,7 @@ pub fn build_battle_fx(
             tactical::tile_ground_color(b, x, y)
         });
         build_glow_lamps(&pools, streak.as_ref(), b.time, cam.target)
-    };
+    } ;
 
     // G3_fire scorch, flames, darkening smoke, embers, and merged lamps.
     let fire_squares = debug_fire_squares(b, g.dbg_fx);
@@ -1819,6 +1840,7 @@ mod tests {
                 obstacle_hp: 0,
                 smoke: 0,
                 fire: 0,
+                pool: 0,
                 scorched: false,
                 visible: true,
                 explored: true,
@@ -1896,6 +1918,7 @@ mod tests {
             grenade_clicked: false,
             smoke_clicked: false,
             medkit_clicked: false,
+            melee_clicked: false,
             inventory_open: false,
             inventory_selected_slot: 0,
             inventory_clicked: false,

@@ -31,8 +31,8 @@ pub mod mat {
 /// Builds lit meshes, splitting into chunks so 16-bit indices never wrap.
 pub struct Geo {
     pub chunks: Vec<Mesh>,
-    v: Vec<Vertex>,
-    i: Vec<u16>,
+    pub v: Vec<Vertex>,
+    pub i: Vec<u16>,
 }
 
 impl Default for Geo {

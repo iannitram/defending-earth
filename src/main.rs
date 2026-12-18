@@ -15,7 +15,20 @@ mod gfx;
 mod fx_lights;
 mod bench;
 mod debrief_ui;
+pub mod model;
 pub use fx_lights::{FX_FIRE, FX_GLOW};
+
+// Package 2c/2d & Package 5a named economy, hunger, scrubbing, and infection constants (tuned via `--bench`).
+pub const SLAG_SELL_PRICE: i64 = 22_000;
+pub const STARTING_BASE_MEALS: i32 = 240;
+pub const MEAL_RESUPPLY_BATCH: i32 = 120;
+pub const MEAL_COST_PER_UNIT: i64 = 50;
+pub const SCRUB_COST_PER_POINT: i64 = 400;
+pub const INFECTION_PER_DERIVED_ITEM: i32 = 8;
+pub const INFECTION_FLOOR_ONCE_INFECTED: i32 = 1;
+pub const INFECTION_LOW_RISK_MIN: i32 = 20;
+pub const INFECTION_HIGH_RISK_MIN: i32 = 70;
+pub const LOW_RISK_SABOTAGE_DAILY_ODDS: i32 = 25;
 
 use data::*;
 use dice::{Dice, Roll};
@@ -69,6 +82,7 @@ pub struct BaseFacility {
     pub x: usize,
     pub y: usize,
     pub days_left: i32,
+    pub disabled_days: i32,
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +90,7 @@ pub struct CraftInstance {
     pub name: String,
     pub ctype: CraftType,
     pub ready: bool,
+    pub grounded_days: i32,
     pub hp: i32,
     pub max_hp: i32,
     pub fuel: i32,
@@ -116,8 +131,12 @@ pub struct Base {
     pub active_production: Option<ActiveProduction>,
     pub lattice: i32,
     pub electrolyte: i32,
+    pub slag: i32,
     pub nacre: i32,
     pub brine: i32,
+    pub meals: i32,
+    pub gorger_meat: i32,
+    pub infection: i32,
     pub captured_aliens: Vec<CapturedAlienSpec>,
     pub items: Vec<(String, i32)>,
 }
@@ -157,8 +176,12 @@ impl Base {
             active_production: None,
             lattice: if water { 0 } else { 30 },
             electrolyte: if water { 0 } else { 15 },
+            slag: 0,
             nacre: if water { 30 } else { 0 },
             brine: if water { 15 } else { 0 },
+            meals: STARTING_BASE_MEALS,
+            gorger_meat: 0,
+            infection: 0,
             captured_aliens: Vec::new(),
             items: if water {
                 vec![
@@ -175,6 +198,9 @@ impl Base {
                     ("5.56 MAGAZINE".into(), 30),
                     ("SERVICE PISTOL".into(), 6),
                     ("9MM MAGAZINE".into(), 18),
+                    ("SHOTGUN".into(), 4),
+                    ("SHOTGUN SHELLS".into(), 16),
+                    ("KNIFE".into(), 8),
                     ("HEAVY RIFLE".into(), 3),
                     (".50 MAGAZINE".into(), 10),
                     ("FRAG GRENADE".into(), 16),
@@ -192,12 +218,14 @@ impl Base {
         b.add_facility_direct(FacilityType::Laboratory, 1, 2, 0);
         b.add_facility_direct(FacilityType::Workshop, 3, 2, 0);
         b.add_facility_direct(FacilityType::SearchSensor, 3, 3, 0);
+        b.add_facility_direct(FacilityType::MessHall, 1, 3, 0);
 
         if water {
             b.craft.push(CraftInstance {
                 name: "SKUA-1".into(),
                 ctype: CraftType::Skua,
                 ready: true,
+                grounded_days: 0,
                 hp: 125, max_hp: 125,
                 fuel: 850, max_fuel: 850,
                 weapons: [Some(CraftWeaponType::LightTorpedo), Some(CraftWeaponType::HeavyTorpedo)],
@@ -207,6 +235,7 @@ impl Base {
                 name: "GANNET-1".into(),
                 ctype: CraftType::Gannet,
                 ready: true,
+                grounded_days: 0,
                 hp: 150, max_hp: 150,
                 fuel: 1500, max_fuel: 1500,
                 weapons: [None, None],
@@ -217,6 +246,7 @@ impl Base {
                 name: "SWIFT-1".into(),
                 ctype: CraftType::Swift,
                 ready: true,
+                grounded_days: 0,
                 hp: 110, max_hp: 110,
                 fuel: 900, max_fuel: 900,
                 weapons: [Some(CraftWeaponType::ShortRangeMissile), Some(CraftWeaponType::LongRangeMissile)],
@@ -226,6 +256,7 @@ impl Base {
                 name: "HERON-1".into(),
                 ctype: CraftType::Heron,
                 ready: true,
+                grounded_days: 0,
                 hp: 140, max_hp: 140,
                 fuel: 1600, max_fuel: 1600,
                 weapons: [None, None],
@@ -238,7 +269,7 @@ impl Base {
     pub fn add_facility_direct(&mut self, ftype: FacilityType, x: usize, y: usize, days: i32) {
         let def = facility_def(ftype);
         let idx = self.facilities.len();
-        self.facilities.push(BaseFacility { ftype, x, y, days_left: days });
+        self.facilities.push(BaseFacility { ftype, x, y, days_left: days, disabled_days: 0 });
         for dy in 0..def.size {
             for dx in 0..def.size {
                 if x + dx < 6 && y + dy < 6 {
@@ -249,7 +280,7 @@ impl Base {
     }
 
     pub fn holding_cap(&self) -> usize {
-        self.facilities.iter().filter(|f| f.ftype == FacilityType::Holding && f.days_left == 0).count() * 8
+        self.facilities.iter().filter(|f| f.ftype == FacilityType::Holding && f.days_left == 0 && f.disabled_days == 0).count() * 8
     }
 
     /// Number of unstudied live captives currently occupying holding cells.
@@ -363,28 +394,37 @@ impl Base {
     }
 
     pub fn living_cap(&self) -> i32 {
-        self.facilities.iter().filter(|f| f.days_left == 0).map(|f| facility_def(f.ftype).living_cap).sum()
+        self.facilities.iter().filter(|f| f.days_left == 0 && f.disabled_days == 0).map(|f| facility_def(f.ftype).living_cap).sum()
     }
     pub fn lab_cap(&self) -> i32 {
-        self.facilities.iter().filter(|f| f.days_left == 0).map(|f| facility_def(f.ftype).lab_cap).sum()
+        self.facilities.iter().filter(|f| f.days_left == 0 && f.disabled_days == 0).map(|f| facility_def(f.ftype).lab_cap).sum()
     }
     pub fn workshop_cap(&self) -> i32 {
-        self.facilities.iter().filter(|f| f.days_left == 0).map(|f| facility_def(f.ftype).workshop_cap).sum()
+        self.facilities.iter().filter(|f| f.days_left == 0 && f.disabled_days == 0).map(|f| facility_def(f.ftype).workshop_cap).sum()
     }
     pub fn stores_cap(&self) -> i32 {
-        self.facilities.iter().filter(|f| f.days_left == 0).map(|f| facility_def(f.ftype).store_cap).sum()
+        self.facilities.iter().filter(|f| f.days_left == 0 && f.disabled_days == 0).map(|f| facility_def(f.ftype).store_cap).sum()
     }
     pub fn craft_cap(&self) -> i32 {
-        self.facilities.iter().filter(|f| f.days_left == 0).map(|f| facility_def(f.ftype).craft_cap).sum()
+        self.facilities.iter().filter(|f| f.days_left == 0 && f.disabled_days == 0).map(|f| facility_def(f.ftype).craft_cap).sum()
+    }
+    pub fn mess_capacity(&self) -> i32 {
+        self.facilities.iter().filter(|f| f.days_left == 0 && f.disabled_days == 0).map(|f| facility_def(f.ftype).mess_cap).sum()
+    }
+    pub fn scrub_capacity(&self) -> i32 {
+        self.facilities.iter().filter(|f| f.days_left == 0 && f.disabled_days == 0).map(|f| facility_def(f.ftype).scrub_cap).sum()
+    }
+    pub fn refugee_capacity(&self) -> i32 {
+        self.facilities.iter().filter(|f| f.days_left == 0 && f.disabled_days == 0).map(|f| facility_def(f.ftype).refugee_cap).sum()
     }
     pub fn radar_range(&self) -> i32 {
-        self.facilities.iter().filter(|f| f.days_left == 0).map(|f| facility_def(f.ftype).radar_range).max().unwrap_or(0)
+        self.facilities.iter().filter(|f| f.days_left == 0 && f.disabled_days == 0).map(|f| facility_def(f.ftype).radar_range).max().unwrap_or(0)
     }
     pub fn defense_rating(&self) -> i32 {
-        self.facilities.iter().filter(|f| f.days_left == 0).map(|f| facility_def(f.ftype).defense_val).sum()
+        self.facilities.iter().filter(|f| f.days_left == 0 && f.disabled_days == 0).map(|f| facility_def(f.ftype).defense_val).sum()
     }
     pub fn has_sigint(&self) -> bool {
-        self.facilities.iter().any(|f| f.days_left == 0 && f.ftype == FacilityType::SigintStation)
+        self.facilities.iter().any(|f| f.days_left == 0 && f.disabled_days == 0 && f.ftype == FacilityType::SigintStation)
     }
     pub fn monthly_upkeep(&self) -> i64 {
         self.facilities.iter().map(|f| facility_def(f.ftype).upkeep).sum()
@@ -476,6 +516,9 @@ pub struct Game {
     pub research_scroll: usize,
     pub workshop_scroll: usize,
     pub minutes_accumulator: i32,
+    pub days_elapsed: u32,
+    pub month_food_spent: i64,
+    pub month_scrub_spent: i64,
     pub selected_base: usize,
     pub selected_soldier: usize,
     pub selected_site: Option<usize>,
@@ -538,6 +581,8 @@ pub struct Game {
     pub dbg_lights: u8,
     /// Debug: effects to show in a battle, one bit each (`--fx`): 1 hand flare, 2 sky flare, 4 fire, 8 Glow.
     pub dbg_fx: u8,
+    /// Debug: grant starting Slag on surface bases (`--give-slag <N>`).
+    pub dbg_give_slag: i32,
     /// UI state for the campaign seed bar and debrief `ROLL LOG` viewer.
     pub debrief_ui: debrief_ui::DebriefUiState,
 }
@@ -570,7 +615,7 @@ impl Game {
             base_architecture_mode: true, inspector_gear_tab: 0,
             selected_blueprint: None, selected_tech_topic: None, selected_craft_idx: None,
             craft_weapon_modal: None, finance_scroll: 0, research_scroll: 0, workshop_scroll: 0,
-            minutes_accumulator: 0,
+            minutes_accumulator: 0, days_elapsed: 0, month_food_spent: 0, month_scrub_spent: 0,
             selected_base: 0, selected_soldier: 0, selected_site: None, selected_ufo: None,
             battle: None, dogfight: None, log: Vec::new(), next_id: 1,
             spawn_timer: 40, elapsed: 0.0, toast: None, flash: 0.0,
@@ -586,7 +631,7 @@ impl Game {
             equip_scroll: 0,
             demo: false,
             last_kills: 0, last_lost: 0, last_shots: 0, last_hits: 0, last_mission: String::new(), last_reward: 0,
-            gfx: None, dbg_clock: None, dbg_weather: None, dbg_frametime: false, dbg_biome: None, dbg_site: None, dbg_seed: None, dbg_view: 0, dbg_t: 0.0, dbg_lights: 0, dbg_fx: 0,
+            gfx: None, dbg_clock: None, dbg_weather: None, dbg_frametime: false, dbg_biome: None, dbg_site: None, dbg_seed: None, dbg_view: 0, dbg_t: 0.0, dbg_lights: 0, dbg_fx: 0, dbg_give_slag: 0,
             debrief_ui: debrief_ui::DebriefUiState::default(),
         };
         // Title and demo paths run without a new campaign, so seed from the clock here too.
@@ -647,6 +692,9 @@ impl Game {
         self.spawn_timer = 60;
         self.last_kills = 0; self.last_lost = 0; self.last_shots = 0; self.last_hits = 0; self.last_mission.clear(); self.last_reward = 0;
         self.minutes_accumulator = 0;
+        self.days_elapsed = 0;
+        self.month_food_spent = 0;
+        self.month_scrub_spent = 0;
         self.researched_techs.clear();
         self.last_report = None;
         self.selected_facility_cell = None;
@@ -680,6 +728,7 @@ impl Game {
             // Home base: land base in North America / Europe
             let (lat, lon) = self.find_land(42.0, -96.0);
             self.bases.push(Base::new("HEARTH ALPHA".to_string(), lat, lon, false));
+            apply_give_slag_to_bases(&mut self.bases, self.dbg_give_slag);
             for i in 0..8 {
                 let mut s = self.make_soldier();
                 s.assigned = i < 8;
@@ -834,6 +883,7 @@ impl Game {
             if self.water_missions >= 2 { 5 } else { 3 }
         } else if self.missions_won >= 5 { 2 } else if self.missions_won >= 2 { 1 } else { 0 };
         s.armor = armor;
+        s.has_knife = true;
     }
 
     pub fn ready_soldiers(&self) -> usize {
@@ -858,12 +908,21 @@ impl Game {
         }
     }
 
+    pub fn has_ready_transport(&self, underwater: bool) -> bool {
+        bases_have_ready_transport(&self.bases, underwater)
+    }
+
     pub fn launch_selected_site(&mut self) {
         let Some(i) = self.selected_site else { self.toast("NO TARGET SELECTED"); return; };
         if self.ready_soldiers() == 0 { self.toast("NO READY SOLDIERS — VISIT THE BASE"); return; }
         let site = self.sites[i].clone();
         let biome = self.data.terrain_at(site.lat, site.lon);
         let underwater = site.underwater || (self.data.is_water(site.lat, site.lon) && self.water_unlocked);
+        if !self.has_ready_transport(underwater) {
+            self.toast("NO READY TRANSPORT — CRAFT GROUNDED");
+            self.log("CANNOT DEPLOY SQUAD — NO OPERATIONAL TRANSPORT CRAFT.", ui::RED);
+            return;
+        }
         let final_mission = site.kind == SiteKind::Final;
         let (kind, gravity) = MissionSpec::kind_and_gravity_for(final_mission, underwater);
         let spec = MissionSpec {
@@ -923,7 +982,7 @@ impl Game {
             if is_sub != base.water { continue; }
             for (c_idx, c) in base.craft.iter().enumerate() {
                 let def = craft_def(c.ctype);
-                if def.weapon_mounts > 0 && c.ready && c.hp > 20 && c.fuel > 100 {
+                if def.weapon_mounts > 0 && c.ready && c.grounded_days == 0 && c.hp > 20 && c.fuel > 100 {
                     best_craft = Some((b_idx, c_idx));
                     break;
                 }
@@ -935,7 +994,7 @@ impl Game {
             for (b_idx, base) in self.bases.iter().enumerate() {
                 for (c_idx, c) in base.craft.iter().enumerate() {
                     let def = craft_def(c.ctype);
-                    if def.weapon_mounts > 0 && c.ready && c.hp > 20 && c.fuel > 100 {
+                    if def.weapon_mounts > 0 && c.ready && c.grounded_days == 0 && c.hp > 20 && c.fuel > 100 {
                         best_craft = Some((b_idx, c_idx));
                         break;
                     }
@@ -1047,6 +1106,7 @@ impl Game {
             live_captured,
             deployed_survivors: deployed_survivors.map(|s| s.to_vec()).unwrap_or_default(),
             lost_alive: Vec::new(),
+            loot: tactical::BattleLoot::default(),
         };
         self.finish_battle_with_outcome(outcome, site, reward, final_mission, &mission_name, deployed_survivors.is_some());
     }
@@ -1103,21 +1163,9 @@ impl Game {
             for (name, kind) in lost_logs {
                 self.log_lost_soldier(&name, kind);
             }
-            // Materials and enemy tools brought back go into the active base
+            // Package 2d: real battlefield salvage (Spine/Nacre, Glow/Brine + Glow pools, Maul/Cinder Slag, Gorger meat, species corpses/wrecks)
             if let Some(b) = self.bases.get_mut(self.selected_base) {
-                b.add_item("ALIEN CORPSE", kills as i32);
-                if final_underwater {
-                    b.nacre += 25;
-                    b.brine += 10;
-                    b.add_item("PRESSURE RAM", (kills / 3).max(1) as i32);
-                    b.add_item("PRESSURE BORE", (kills / 2).max(1) as i32);
-                } else {
-                    b.lattice += 25;
-                    b.electrolyte += 10;
-                    b.add_item("ARC TORCH", (kills / 3).max(1) as i32);
-                    b.add_item("ARC CUTTER", (kills / 2).max(1) as i32);
-                    b.add_item("CUTTER CELL", kills as i32);
-                }
+                credit_battle_loot_to_base(b, final_underwater, &outcome.loot, kills);
             }
 
             // Award country activity and reassure funding nation
@@ -1215,6 +1263,8 @@ impl Game {
                 self.score,
                 &mut self.funds,
                 &mut self.last_funding,
+                &mut self.month_food_spent,
+                &mut self.month_scrub_spent,
                 &mut self.nations,
                 &self.bases,
                 &mut self.soldiers,
@@ -1232,9 +1282,11 @@ impl Game {
     }
 
     pub fn daily_tick(&mut self) {
+        self.days_elapsed = self.days_elapsed.wrapping_add(1);
         for b_idx in 0..self.bases.len() {
-            // 1. Facilities construction
+            // 1. Facilities construction & sabotage recovery
             let mut completed_facs = Vec::new();
+            let mut restored_facs = Vec::new();
             {
                 let b = &mut self.bases[b_idx];
                 for f in &mut b.facilities {
@@ -1243,6 +1295,11 @@ impl Game {
                         if f.days_left == 0 {
                             completed_facs.push((f.ftype, b.water));
                         }
+                    } else if f.disabled_days > 0 {
+                        f.disabled_days -= 1;
+                        if f.disabled_days == 0 {
+                            restored_facs.push((f.ftype, b.water));
+                        }
                     }
                 }
             }
@@ -1250,13 +1307,19 @@ impl Game {
                 let name = if water { facility_def(ftype).name_water } else { facility_def(ftype).name_surface };
                 self.log(format!("FACILITY ONLINE: {}", name), ui::GREEN);
             }
+            for (ftype, water) in restored_facs {
+                let name = if water { facility_def(ftype).name_water } else { facility_def(ftype).name_surface };
+                self.log(format!("SABOTAGE CLEARED: {} BACK ONLINE.", name), CYAN);
+            }
 
-            // 2. Active Research
+            // 2. Active Research (capped by active non-sabotaged lab capacity)
             let mut tech_finished = None;
             {
                 let b = &mut self.bases[b_idx];
+                let active_lab = b.lab_cap();
                 if let Some(res) = &mut b.active_research {
-                    res.progress += res.scientists * 24;
+                    let eff_sci = res.scientists.min(active_lab).max(0);
+                    res.progress += eff_sci * 24;
                     if res.progress >= res.total_points {
                         tech_finished = Some(res.tech_id.clone());
                     }
@@ -1293,12 +1356,14 @@ impl Game {
                 }
             }
 
-            // 3. Active Production
+            // 3. Active Production (capped by active non-sabotaged workshop capacity)
             let mut prod_finished = None;
             {
                 let b = &mut self.bases[b_idx];
+                let active_work = b.workshop_cap();
                 if let Some(prod) = &mut b.active_production {
-                    prod.progress += prod.engineers * 24;
+                    let eff_eng = prod.engineers.min(active_work).max(0);
+                    prod.progress += eff_eng * 24;
                     if prod.progress >= prod.total_hours {
                         prod_finished = Some(prod.blueprint_id.clone());
                     }
@@ -1313,6 +1378,10 @@ impl Game {
                 self.log(format!("MANUFACTURING COMPLETE: {}", bp_name), ui::GREEN);
                 self.toast("PRODUCTION FINISHED");
 
+                if is_derived_blueprint(bp_def) {
+                    self.bases[b_idx].infection = (self.bases[b_idx].infection + INFECTION_PER_DERIVED_ITEM).min(100);
+                }
+
                 let b = &mut self.bases[b_idx];
                 match bpid.as_str() {
                     "PEREGRINE" => {
@@ -1321,6 +1390,7 @@ impl Game {
                             name: cname,
                             ctype: CraftType::Peregrine,
                             ready: true,
+                            grounded_days: 0,
                             hp: 240,
                             max_hp: 240,
                             fuel: 24,
@@ -1336,6 +1406,7 @@ impl Game {
                             name: cname,
                             ctype: CraftType::Albatross,
                             ready: true,
+                            grounded_days: 0,
                             hp: 480,
                             max_hp: 480,
                             fuel: 64,
@@ -1351,6 +1422,7 @@ impl Game {
                             name: cname,
                             ctype: CraftType::Cormorant,
                             ready: true,
+                            grounded_days: 0,
                             hp: 260,
                             max_hp: 260,
                             fuel: 28,
@@ -1366,6 +1438,7 @@ impl Game {
                             name: cname,
                             ctype: CraftType::Emperor,
                             ready: true,
+                            grounded_days: 0,
                             hp: 520,
                             max_hp: 520,
                             fuel: 64,
@@ -1383,26 +1456,46 @@ impl Game {
                 }
             }
 
-            // 4. Craft maintenance & repair
-            let b = &mut self.bases[b_idx];
-            for c in &mut b.craft {
-                if c.hp < c.max_hp { c.hp = (c.hp + 20).min(c.max_hp); }
-                if c.fuel < c.max_fuel { c.fuel = (c.fuel + 150).min(c.max_fuel); }
-                c.ready = c.hp >= c.max_hp * 8 / 10 && c.fuel >= c.max_fuel / 2;
+            // 4. Craft maintenance, repair & grounded sabotage countdown
+            {
+                let b = &mut self.bases[b_idx];
+                for c in &mut b.craft {
+                    if c.hp < c.max_hp { c.hp = (c.hp + 20).min(c.max_hp); }
+                    if c.fuel < c.max_fuel { c.fuel = (c.fuel + 150).min(c.max_fuel); }
+                    if c.grounded_days > 0 {
+                        c.grounded_days -= 1;
+                    }
+                    c.ready = c.grounded_days == 0 && c.hp >= c.max_hp * 8 / 10 && c.fuel >= c.max_fuel / 2;
+                }
+            }
+
+            // 5. Daily Scrubbing, Infection Risk & Low-Risk Sabotage
+            let sab_msg = run_daily_scrub_and_infection(
+                &mut self.bases[b_idx],
+                &mut self.funds,
+                &mut self.month_scrub_spent,
+                &mut self.story_flags,
+                &mut self.dice,
+            );
+            if let Some(msg) = sab_msg {
+                self.log(msg, ui::RED);
+                self.toast("BASE SABOTAGE DETECTED");
             }
         }
 
-        // 5. Soldier wound recovery
-        let mut recovered_names = Vec::new();
-        for s in &mut self.soldiers {
-            if s.wounded_days > 0 {
-                s.wounded_days -= 1;
-                if s.wounded_days == 0 {
-                    s.hp = s.stats.health as i32;
-                    s.wounds = 0;
-                    recovered_names.push(s.name.clone());
-                }
-            }
+        // 6. Soldier Mess Hall rations & wound recovery (2x slower healing when unfed; nobody starves to death)
+        let (unfed_cnt, recovered_names) = run_daily_hunger_and_wounds(
+            &mut self.bases,
+            &mut self.soldiers,
+            &mut self.funds,
+            &mut self.month_food_spent,
+            self.days_elapsed,
+        );
+        if unfed_cnt > 0 {
+            self.log(
+                format!("MESS SHORTAGE: {} SOLDIERS WENT UNFED TODAY (MORALE & SICKBAY PENALTY).", unfed_cnt),
+                AMBER,
+            );
         }
         for name in recovered_names {
             self.log(format!("SOLDIER RECOVERED: {} IS COMBAT READY.", name), ui::GREEN);
@@ -2322,11 +2415,13 @@ impl Game {
             ("TOTAL ASSEMBLY FUNDING", format!("+${}", fmt_money(rep.total_funding)), ui::GREEN),
             ("BASE FACILITIES UPKEEP", format!("-${}", fmt_money(rep.facility_maint)), AMBER),
             ("CRAFT FLEET MAINTENANCE", format!("-${}", fmt_money(rep.craft_maint)), AMBER),
+            ("MESS & RATIONS", format!("-${}", fmt_money(rep.food_maint)), AMBER),
+            ("SCRUBBING", format!("-${}", fmt_money(rep.scrub_maint)), AMBER),
             ("SOLDIER SALARIES", format!("-${}", fmt_money(rep.soldier_salaries)), DIM),
             ("SCIENTIST SALARIES", format!("-${}", fmt_money(rep.scientist_salaries)), DIM),
             ("ENGINEER SALARIES", format!("-${}", fmt_money(rep.engineer_salaries)), DIM),
             ("TOTAL EXPENDITURES", format!("-${}", fmt_money(rep.total_expenses)), ui::RED),
-            ("NET MONTHLY BALANCE", format!("{}${ }", if rep.net_balance >= 0 { "+" } else { "-" }, fmt_money(rep.net_balance.abs())), if rep.net_balance >= 0 { ui::GREEN } else { ui::RED }),
+            ("NET MONTHLY BALANCE", format!("{}${}", if rep.net_balance >= 0 { "+" } else { "-" }, fmt_money(rep.net_balance.abs())), if rep.net_balance >= 0 { ui::GREEN } else { ui::RED }),
         ];
 
         for (item, val, col) in statement {
@@ -2427,6 +2522,14 @@ async fn amain() {
             "--t" => { game.dbg_t = val.parse().unwrap_or(0.0); }
             "--frametime" => { game.dbg_frametime = true; }
             "--lights" => { game.dbg_lights = match val.as_str() { "on" => 1, "off" => 2, _ => 0 }; }
+            "--give-slag" => {
+                if let Some(n) = parse_give_slag_arg(&val) {
+                    game.dbg_give_slag = n;
+                    apply_give_slag_to_bases(&mut game.bases, n);
+                } else {
+                    eprintln!("--give-slag: cannot read '{}'", val);
+                }
+            }
             // effects to show, separated by commas, e.g. --fx flare,skyflare
             "--fx" => {
                 for name in val.split(',').map(|n| n.trim()).filter(|n| !n.is_empty()) {
@@ -2619,6 +2722,7 @@ pub(crate) fn make_soldier_with_dice(dice: &mut Dice, next_id: &mut usize, data:
         weapon, ammo: 20, spare: 2, armor: 0,
         hp, stun: 0, wounds: 0, dead: false, wounded_days: 0, assigned: true,
         grenades: 2, smoke_grenades: 1, medkits: 1, tu: 0,
+        has_knife: true, unfed_days: 0,
     }
 }
 
@@ -2732,6 +2836,250 @@ pub(crate) fn update_deployed_survivors_after_battle(soldiers: &mut [Soldier], v
     update_specific_survivors_after_battle(soldiers, &indices, victory, lost, true);
 }
 
+pub(crate) fn parse_give_slag_arg(val: &str) -> Option<i32> {
+    val.trim().parse::<i32>().ok().filter(|&n| n >= 0)
+}
+
+pub(crate) fn apply_give_slag_to_bases(bases: &mut [Base], amount: i32) {
+    if amount <= 0 {
+        return;
+    }
+    for b in bases.iter_mut() {
+        if !b.water {
+            b.slag = b.slag.max(amount);
+        }
+    }
+}
+
+pub(crate) fn salvage_item_sell_price(name: &str) -> Option<i64> {
+    match name {
+        "ARC TORCH" => Some(160_000),
+        "ARC CUTTER" => Some(115_000),
+        "ARC STYLUS" => Some(72_000),
+        "TORCH CELL" => Some(12_000),
+        "CUTTER CELL" => Some(8_000),
+        "STYLUS CELL" => Some(5_000),
+        "PRESSURE RAM" => Some(175_000),
+        "PRESSURE BORE" => Some(130_000),
+        "PRESSURE AWL" => Some(78_000),
+        "ALIEN CORPSE" => Some(18_000),
+        // Surface species corpses & machine wrecks (SURFACE_ITEMS 50..=60)
+        "TENDER CORPSE" => Some(12_000),
+        "KITE CORPSE" => Some(15_000),
+        "LASH CORPSE" => Some(22_000),
+        "MAUL CORPSE" => Some(34_000),
+        "REGENT CORPSE" => Some(42_000),
+        "BROODER CORPSE" => Some(32_000),
+        "LATHE WRECK" => Some(38_000),
+        "GORGER CORPSE" => Some(28_000),
+        "TRESTLE WRECK" => Some(40_000),
+        "BLOAT CORPSE" => Some(16_000),
+        "CINDER CORPSE" => Some(14_000),
+        // Underwater species corpses & machine wrecks (WATER_ITEMS 50..=58)
+        "FATHOM CORPSE" => Some(14_000),
+        "WADER CORPSE" => Some(18_000),
+        "MANTLE CORPSE" => Some(28_000),
+        "DEACON CORPSE" => Some(45_000),
+        "BELL CORPSE" => Some(30_000),
+        "SILT CORPSE" => Some(12_000),
+        "LAMP WRECK" => Some(36_000),
+        "WREATH CORPSE" => Some(24_000),
+        "HULK CORPSE" => Some(42_000),
+        "SERVICE RIFLE" => Some(1_300),
+        "DIVE RIFLE" => Some(1_450),
+        _ => None,
+    }
+}
+
+pub(crate) fn credit_battle_loot_to_base(b: &mut Base, underwater: bool, loot: &tactical::BattleLoot, kills: u32) {
+    if underwater {
+        b.nacre += loot.spine_or_nacre;
+        b.brine += loot.glow_or_brine;
+        if kills > 0 {
+            b.add_item("PRESSURE RAM", (kills / 3).max(1) as i32);
+            b.add_item("PRESSURE BORE", (kills / 2).max(1) as i32);
+        }
+    } else {
+        b.lattice += loot.spine_or_nacre;
+        b.electrolyte += loot.glow_or_brine;
+        b.slag += loot.slag;
+        b.gorger_meat += loot.gorger_meat;
+        if kills > 0 {
+            b.add_item("ARC TORCH", (kills / 3).max(1) as i32);
+            b.add_item("ARC CUTTER", (kills / 2).max(1) as i32);
+            b.add_item("CUTTER CELL", kills as i32);
+        }
+    }
+    for (kind, &cnt) in loot.corpses_by_kind.iter().enumerate() {
+        if cnt > 0 {
+            if let Some(cname) = tactical::corpse_item_name(underwater, kind) {
+                b.add_item(cname, cnt as i32);
+            }
+        }
+    }
+}
+
+pub(crate) fn bases_have_ready_transport(bases: &[Base], underwater: bool) -> bool {
+    let has_theatre_base = bases.iter().any(|b| b.water == underwater);
+    bases.iter().any(|b| {
+        (!has_theatre_base || b.water == underwater)
+            && b.craft.iter().any(|c| {
+                craft_def(c.ctype).soldier_cap > 0 && c.ready && c.grounded_days == 0
+            })
+    })
+}
+
+pub(crate) fn is_derived_blueprint(bp_def: Option<&ProductionBlueprint>) -> bool {
+    bp_def
+        .map(|bp| bp.structure > 0 || bp.power > 0 || bp.slag > 0)
+        .unwrap_or(false)
+}
+
+/// Deterministic low-risk Registrar infection sabotage (Package 5a):
+/// - `0`: an active non-Entry module goes dark (`disabled_days = 5`)
+/// - `1`: active research loses `25` progress points (clamped `>= 0`)
+/// - `2`: an ungrounded craft in base is grounded (`grounded_days = 4, ready = false`)
+/// Falls back across `(choice + 1) % 3` and `(choice + 2) % 3` if the primary target is absent.
+pub fn apply_low_risk_sabotage(base: &mut Base, choice: u8) -> Option<String> {
+    for offset in 0..3u8 {
+        match (choice.wrapping_add(offset)) % 3 {
+            0 => {
+                if let Some(f) = base
+                    .facilities
+                    .iter_mut()
+                    .find(|f| f.ftype != FacilityType::Entry && f.days_left == 0 && f.disabled_days == 0)
+                {
+                    f.disabled_days = 5;
+                    let fname = if base.water {
+                        facility_def(f.ftype).name_water
+                    } else {
+                        facility_def(f.ftype).name_surface
+                    };
+                    return Some(format!(
+                        "SABOTAGE AT {}: {} WENT DARK FOR 5 DAYS.",
+                        base.name, fname
+                    ));
+                }
+            }
+            1 => {
+                if let Some(res) = &mut base.active_research {
+                    res.progress = (res.progress - 25).max(0);
+                    return Some(format!(
+                        "SABOTAGE AT {}: CORRUPTED {} RESEARCH NOTES (-25 PTS).",
+                        base.name, res.tech_id
+                    ));
+                }
+            }
+            _ => {
+                if let Some(c) = base.craft.iter_mut().find(|c| c.grounded_days == 0) {
+                    c.grounded_days = 4;
+                    c.ready = false;
+                    return Some(format!(
+                        "SABOTAGE AT {}: {} GROUNDED FOR 4 DAYS.",
+                        base.name, c.name
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn run_daily_scrub_and_infection(
+    base: &mut Base,
+    funds: &mut i64,
+    month_scrub_spent: &mut i64,
+    story_flags: &mut Vec<String>,
+    dice: &mut Dice,
+) -> Option<String> {
+    let scrub_cap = base.scrub_capacity();
+    if base.infection > INFECTION_FLOOR_ONCE_INFECTED && scrub_cap > 0 {
+        let scrub_pts = (scrub_cap / 5)
+            .max(1)
+            .min(base.infection - INFECTION_FLOOR_ONCE_INFECTED);
+        let cost = scrub_pts as i64 * SCRUB_COST_PER_POINT;
+        if *funds >= cost {
+            *funds -= cost;
+            *month_scrub_spent += cost;
+            base.infection = (base.infection - scrub_pts).max(INFECTION_FLOOR_ONCE_INFECTED);
+        }
+    }
+
+    if base.infection >= INFECTION_HIGH_RISK_MIN {
+        story_flag_insert(story_flags, "HIGH_INFECTION_RISK");
+        None
+    } else if base.infection >= INFECTION_LOW_RISK_MIN {
+        if dice.check(&base.name, "infection sabotage", LOW_RISK_SABOTAGE_DAILY_ODDS) {
+            let pick = dice.range(&base.name, "sabotage kind", 0, 2) as u8;
+            apply_low_risk_sabotage(base, pick)
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
+pub(crate) fn run_daily_hunger_and_wounds(
+    bases: &mut [Base],
+    soldiers: &mut [Soldier],
+    funds: &mut i64,
+    month_food_spent: &mut i64,
+    days_elapsed: u32,
+) -> (usize, Vec<String>) {
+    let mut total_mess_cap = 0i32;
+    for b in bases.iter_mut() {
+        let cap = b.mess_capacity();
+        if cap > 0 {
+            total_mess_cap += cap;
+            let batch_cost = MEAL_RESUPPLY_BATCH as i64 * MEAL_COST_PER_UNIT;
+            if b.meals < cap && *funds >= batch_cost {
+                *funds -= batch_cost;
+                *month_food_spent += batch_cost;
+                b.meals += MEAL_RESUPPLY_BATCH;
+            }
+        }
+    }
+
+    let mut seats_left = total_mess_cap.max(0);
+    let mut unfed_count = 0usize;
+    let mut recovered_names = Vec::new();
+
+    for s in soldiers.iter_mut() {
+        if s.dead {
+            continue;
+        }
+        let mut fed = false;
+        if seats_left > 0 {
+            if let Some(b) = bases.iter_mut().find(|b| b.mess_capacity() > 0 && b.meals > 0) {
+                b.meals -= 1;
+                seats_left -= 1;
+                fed = true;
+            }
+        }
+        if fed {
+            s.unfed_days = 0;
+        } else {
+            s.unfed_days = s.unfed_days.saturating_add(1);
+            unfed_count += 1;
+        }
+
+        if s.wounded_days > 0 {
+            let heals_today = s.unfed_days == 0 || days_elapsed % 2 == 0;
+            if heals_today {
+                s.wounded_days -= 1;
+                if s.wounded_days == 0 {
+                    s.hp = s.stats.health;
+                    s.wounds = 0;
+                    recovered_names.push(s.name.clone());
+                }
+            }
+        }
+    }
+
+    (unfed_count, recovered_names)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_monthly_review(
     last_month: Month,
@@ -2739,6 +3087,8 @@ pub(crate) fn run_monthly_review(
     score: i32,
     funds: &mut i64,
     last_funding: &mut i64,
+    month_food_spent: &mut i64,
+    month_scrub_spent: &mut i64,
     nations: &mut [NationState],
     bases: &[Base],
     soldiers: &mut [Soldier],
@@ -2811,15 +3161,24 @@ pub(crate) fn run_monthly_review(
     let sci_sal = total_sci as i64 * 30_000;
     let eng_sal = total_eng as i64 * 25_000;
 
+    let food_spent = *month_food_spent;
+    let scrub_spent = *month_scrub_spent;
+    *month_food_spent = 0;
+    *month_scrub_spent = 0;
+
+    let eom_bills = fac_maint + craft_maint + sold_sal + sci_sal + eng_sal;
     report.facility_maint = fac_maint;
     report.craft_maint = craft_maint;
     report.soldier_salaries = sold_sal;
     report.scientist_salaries = sci_sal;
     report.engineer_salaries = eng_sal;
-    report.total_expenses = fac_maint + craft_maint + sold_sal + sci_sal + eng_sal;
+    report.food_maint = food_spent;
+    report.scrub_maint = scrub_spent;
+    report.total_expenses = eom_bills + food_spent + scrub_spent;
     report.net_balance = report.total_funding - report.total_expenses;
 
-    *funds += report.net_balance;
+    // `food_spent` and `scrub_spent` were already deducted from `funds` on the days incurred.
+    *funds += report.total_funding - eom_bills;
     *last_funding = report.total_funding;
 
     // 3. Assembly rating
@@ -2889,8 +3248,10 @@ mod campaign_tests {
             },
         ];
 
+        let mut food0 = 0i64;
+        let mut scrub0 = 0i64;
         let (rep1, _) = run_monthly_review(
-            Month::Jan, 2027, 100, &mut funds, &mut last_funding, &mut nations, &bases, &mut soldiers, &mut dice,
+            Month::Jan, 2027, 100, &mut funds, &mut last_funding, &mut food0, &mut scrub0, &mut nations, &bases, &mut soldiers, &mut dice,
         );
         assert!(nations[0].pact_signed);
         assert_eq!(nations[0].funding, 0);
@@ -2901,7 +3262,7 @@ mod campaign_tests {
         // Following month: already-signed nation stays at 0 funding and records 0 delta.
         nations[0].alien_activity = 50;
         let (rep2, _) = run_monthly_review(
-            Month::Feb, 2027, 100, &mut funds, &mut last_funding, &mut nations, &bases, &mut soldiers, &mut dice,
+            Month::Feb, 2027, 100, &mut funds, &mut last_funding, &mut food0, &mut scrub0, &mut nations, &bases, &mut soldiers, &mut dice,
         );
         assert_eq!(nations[0].funding, 0);
         assert_eq!(nations[0].last_delta, 0);
@@ -3091,4 +3452,315 @@ mod campaign_tests {
         assert_eq!(lost.kind, LostKind::Taken);
         assert_eq!(lost.mission_name, "CITY RAID // THORN");
     }
+
+    #[test]
+    fn workshop_slag_gating_deduction_starting_kit_and_give_slag_cli_flag() {
+        let surf = Base::new("HEARTH ALPHA".into(), 40.0, -105.0, false);
+        assert_eq!(surf.item_count("SHOTGUN"), 4);
+        assert_eq!(surf.item_count("SHOTGUN SHELLS"), 16);
+        assert_eq!(surf.item_count("KNIFE"), 8);
+        assert_eq!(surf.slag, 0);
+
+        assert_eq!(parse_give_slag_arg("25"), Some(25));
+        assert_eq!(parse_give_slag_arg("-4"), None);
+        assert_eq!(parse_give_slag_arg("abc"), None);
+
+        let mut sea = Base::new("HEARTH DEEP".into(), 20.0, -40.0, true);
+        let mut bases = vec![surf, sea.clone()];
+        apply_give_slag_to_bases(&mut bases, 25);
+        assert_eq!(bases[0].slag, 25);
+        assert_eq!(bases[1].slag, 0, "--give-slag only grants Slag to surface bases");
+        let _ = &mut sea;
+
+        let mut slag_bp = WORKSHOP_BLUEPRINTS[0].clone();
+        slag_bp.id = "TEST_HARNESS";
+        slag_bp.name = "LASH HARNESS";
+        slag_bp.game = 0;
+        slag_bp.engineer_hours = 400;
+        slag_bp.cost = 25_000;
+        slag_bp.structure = 6;
+        slag_bp.power = 3;
+        slag_bp.slag = 5;
+        slag_bp.tech_req = "";
+        let cost_txt = base::format_blueprint_cost(&slag_bp);
+        assert!(cost_txt.contains("+ 5 SLAG"));
+
+        let mut b = Base::new("WORKSHOP TEST".into(), 40.0, -105.0, false);
+        b.lattice = 10;
+        b.electrolyte = 10;
+        b.slag = 4;
+        let mut funds = 100_000i64;
+        assert!(!base::can_afford_blueprint(funds, &b, &slag_bp));
+        assert!(!base::start_blueprint_production(&mut funds, &mut b, &slag_bp));
+
+        b.slag = 5;
+        assert!(base::can_afford_blueprint(funds, &b, &slag_bp));
+        assert!(base::start_blueprint_production(&mut funds, &mut b, &slag_bp));
+        assert_eq!(funds, 75_000);
+        assert_eq!(b.lattice, 4);
+        assert_eq!(b.electrolyte, 7);
+        assert_eq!(b.slag, 0);
+        assert_eq!(b.active_production.as_ref().map(|p| p.blueprint_id.as_str()), Some("TEST_HARNESS"));
+    }
+
+    #[test]
+    fn credit_battle_loot_to_base_and_market_species_corpse_and_slag_prices() {
+        let mut surf = Base::new("HEARTH ALPHA".into(), 40.0, -105.0, false);
+        let spine0 = surf.lattice;
+        let glow0 = surf.electrolyte;
+
+        let mut corpses = [0u32; 12];
+        corpses[0] = 2;
+        corpses[3] = 1;
+        corpses[6] = 1;
+        corpses[7] = 2;
+        let loot = tactical::BattleLoot {
+            spine_or_nacre: 12,
+            glow_or_brine: 9,
+            slag: 4,
+            gorger_meat: 8,
+            pool_tiles_collected: 3,
+            corpses_by_kind: corpses,
+        };
+        credit_battle_loot_to_base(&mut surf, false, &loot, 6);
+        assert_eq!(surf.lattice, spine0 + 12);
+        assert_eq!(surf.electrolyte, glow0 + 9);
+        assert_eq!(surf.slag, 4);
+        assert_eq!(surf.gorger_meat, 8);
+        assert_eq!(surf.item_count("ALIEN CORPSE"), 0);
+        assert_eq!(surf.item_count("TENDER CORPSE"), 2);
+        assert_eq!(surf.item_count("MAUL CORPSE"), 1);
+        assert_eq!(surf.item_count("LATHE WRECK"), 1);
+        assert_eq!(surf.item_count("GORGER CORPSE"), 2);
+
+        assert_eq!(SLAG_SELL_PRICE, 22_000);
+        for kind in 0..=10 {
+            let cname = tactical::corpse_item_name(false, kind).expect("surface corpse");
+            let p = salvage_item_sell_price(cname).expect("surface corpse price");
+            assert!((12_000..=45_000).contains(&p));
+        }
+        for kind in 0..=8 {
+            let cname = tactical::corpse_item_name(true, kind).expect("sea corpse");
+            let p = salvage_item_sell_price(cname).expect("sea corpse price");
+            assert!((12_000..=45_000).contains(&p));
+        }
+    }
+
+    #[test]
+    fn package_5a_catalog_lengths_barracks_desc_capacities_and_alien_food_topic() {
+        assert_eq!(FACILITY_CATALOG.len(), 20);
+        let barracks = facility_def(FacilityType::Barracks);
+        assert!(!barracks.desc.to_lowercase().contains("mess"));
+        assert_eq!(barracks.living_cap, 48);
+
+        let mess = facility_def(FacilityType::MessHall);
+        assert_eq!((mess.name_surface, mess.name_water, mess.cost, mess.build_days, mess.upkeep, mess.mess_cap), ("MESS HALL", "GALLEY", 300_000, 12, 10_000, 48));
+
+        let scrub = facility_def(FacilityType::ScrubRoom);
+        assert_eq!((scrub.name_surface, scrub.name_water, scrub.cost, scrub.build_days, scrub.upkeep, scrub.scrub_cap), ("SCRUB ROOM", "SCRUB BAY", 600_000, 18, 18_000, 15));
+
+        let ref_q = facility_def(FacilityType::RefugeeQuarters);
+        assert_eq!((ref_q.name_surface, ref_q.name_water, ref_q.cost, ref_q.build_days, ref_q.upkeep, ref_q.refugee_cap), ("REFUGEE QUARTERS", "REFUGEE BERTHS", 400_000, 16, 11_000, 12));
+
+        assert_eq!(RESEARCH_SURFACE.len(), 21);
+        let af = RESEARCH_SURFACE.iter().find(|t| t.id == "ALIEN_FOOD").expect("ALIEN_FOOD");
+        assert_eq!((af.name, af.points, af.prereqs, af.category), ("REFUGEE RATIONS", 150, &["STUDY_TENDER"][..], "Biology"));
+    }
+
+    #[test]
+    fn package_5a_daily_hunger_morale_slow_wound_healing_and_non_lethal_starvation() {
+        let data = GameData::load();
+        let mut dice = Dice::from_seed(909);
+        let mut next_id = 1;
+        let mut bases = vec![Base::new("HEARTH ALPHA".into(), 40.0, -105.0, false)];
+        assert_eq!(bases[0].mess_capacity(), 48);
+        assert_eq!(bases[0].meals, STARTING_BASE_MEALS);
+
+        let mut soldiers: Vec<Soldier> = (0..4)
+            .map(|_| make_soldier_with_dice(&mut dice, &mut next_id, &data))
+            .collect();
+        soldiers[0].wounded_days = 4;
+        soldiers[0].hp = 10;
+        let mut funds = 500_000i64;
+        let mut food_spent = 0i64;
+
+        // Fed day: all 4 eat (240 -> 236 meals), unfed_days == 0, starting morale == 100, wounded_days heals 1 full day (4 -> 3).
+        let (unfed0, _) = run_daily_hunger_and_wounds(&mut bases, &mut soldiers, &mut funds, &mut food_spent, 1);
+        assert_eq!(unfed0, 0);
+        assert_eq!(bases[0].meals, STARTING_BASE_MEALS - 4);
+        assert_eq!(soldiers[0].unfed_days, 0);
+        assert_eq!(starting_battle_morale(soldiers[0].unfed_days), 100);
+        assert_eq!(soldiers[0].wounded_days, 3);
+
+        // Sabotage MessHall dark (`disabled_days = 5`): mess_capacity drops to 0, soldiers go unfed, heal at half speed, and never die.
+        for f in &mut bases[0].facilities {
+            if f.ftype == FacilityType::MessHall {
+                f.disabled_days = 5;
+            }
+        }
+        assert_eq!(bases[0].mess_capacity(), 0);
+
+        // 6 consecutive unfed days (`days_elapsed = 1..=6`): 3 even days -> 3 wound-days healed (3 -> 0), nobody dies!
+        for day in 1..=6u32 {
+            let (unfed, _) = run_daily_hunger_and_wounds(&mut bases, &mut soldiers, &mut funds, &mut food_spent, day);
+            assert_eq!(unfed, 4);
+            if day == 1 {
+                assert_eq!(soldiers[0].wounded_days, 3, "odd unfed day must skip wound healing");
+            }
+        }
+        assert_eq!(soldiers[0].wounded_days, 0);
+        assert!(soldiers.iter().all(|s| !s.dead && s.unfed_days == 6));
+        assert_eq!(starting_battle_morale(soldiers[1].unfed_days), 80);
+    }
+
+    #[test]
+    fn package_5a_derived_production_infection_daily_scrubbing_floor_and_monthly_report() {
+        let mut base = Base::new("HEARTH ALPHA".into(), 40.0, -105.0, false);
+        base.add_facility_direct(FacilityType::ScrubRoom, 0, 3, 0);
+        assert_eq!(base.scrub_capacity(), 15);
+
+        let bp = WORKSHOP_BLUEPRINTS.iter().find(|b| b.id == "SEALED_FRAME").expect("SEALED_FRAME");
+        assert!(is_derived_blueprint(Some(bp)));
+        base.infection = (base.infection + 2 * INFECTION_PER_DERIVED_ITEM).min(100);
+        assert_eq!(base.infection, 16);
+
+        let mut funds = 500_000i64;
+        let mut month_food_spent = MEAL_RESUPPLY_BATCH as i64 * MEAL_COST_PER_UNIT; // $6,000
+        funds -= month_food_spent;
+        let mut month_scrub_spent = 0i64;
+        let mut story_flags = Vec::new();
+        let mut scrub_dice = Dice::from_seed(111);
+
+        for _ in 0..10 {
+            run_daily_scrub_and_infection(&mut base, &mut funds, &mut month_scrub_spent, &mut story_flags, &mut scrub_dice);
+        }
+        assert_eq!(base.infection, INFECTION_FLOOR_ONCE_INFECTED);
+        assert_eq!(month_scrub_spent, 15 * SCRUB_COST_PER_POINT);
+
+        let funds_before_eom = funds;
+        let mut dice = Dice::from_seed(303);
+        let mut last_funding = 0i64;
+        let mut nations = vec![NationState {
+            name: "CANADA".into(),
+            game: 0,
+            lat: 45.4,
+            lon: -75.7,
+            funding: 300_000,
+            satisfaction: 60,
+            pact_signed: false,
+            last_delta: 0,
+            defence_activity: 0,
+            alien_activity: 0,
+            panic: 15,
+        }];
+        let mut soldiers = Vec::new();
+        let bases = vec![base];
+        let expected_eom_bills = bases[0].monthly_upkeep()
+            + bases[0].craft.iter().map(|c| craft_def(c.ctype).upkeep).sum::<i64>()
+            + (bases[0].scientists as i64 * 30_000)
+            + (bases[0].engineers as i64 * 25_000);
+
+        let (rep, _) = run_monthly_review(
+            Month::Jan,
+            2027,
+            100,
+            &mut funds,
+            &mut last_funding,
+            &mut month_food_spent,
+            &mut month_scrub_spent,
+            &mut nations,
+            &bases,
+            &mut soldiers,
+            &mut dice,
+        );
+        assert_eq!(month_food_spent, 0);
+        assert_eq!(month_scrub_spent, 0);
+        assert_eq!(rep.food_maint, 6_000);
+        assert_eq!(rep.scrub_maint, 6_000);
+        assert_eq!(rep.total_expenses, expected_eom_bills + 12_000);
+        assert_eq!(rep.net_balance, rep.total_funding - rep.total_expenses);
+        assert_eq!(funds, funds_before_eom + rep.total_funding - expected_eom_bills);
+    }
+
+    #[test]
+    fn package_5a_low_risk_sabotage_outcomes_fallbacks_recovery_and_high_risk_flag() {
+        let mut base = Base::new("HEARTH ALPHA".into(), 40.0, -105.0, false);
+        assert_eq!(base.craft_cap(), 2);
+        let msg0 = apply_low_risk_sabotage(&mut base, 0).expect("module sabotage");
+        assert!(msg0.contains("DARK FOR 5 DAYS"));
+        assert_eq!(base.facilities[1].disabled_days, 5);
+        assert_eq!(base.craft_cap(), 1);
+
+        base.active_research = Some(ActiveResearch {
+            tech_id: "LATTICE".into(),
+            scientists: 10,
+            progress: 15,
+            total_points: 220 * 24,
+        });
+        let msg1 = apply_low_risk_sabotage(&mut base, 1).expect("research sabotage");
+        assert!(msg1.contains("-25 PTS"));
+        assert_eq!(base.active_research.as_ref().unwrap().progress, 0);
+
+        base.active_research = None;
+        let msg_fallback = apply_low_risk_sabotage(&mut base, 1).expect("fallback to craft grounding");
+        assert!(msg_fallback.contains("GROUNDED FOR 4 DAYS"));
+        assert_eq!(base.craft[0].grounded_days, 4);
+        assert!(!base.craft[0].ready);
+
+        let mut flags = Vec::new();
+        let mut funds = 0i64;
+        let mut scrub_spent = 0i64;
+        let mut dice = Dice::from_seed(505);
+        base.infection = INFECTION_HIGH_RISK_MIN;
+        run_daily_scrub_and_infection(&mut base, &mut funds, &mut scrub_spent, &mut flags, &mut dice);
+        assert!(story_flag_contains(&flags, "HIGH_INFECTION_RISK"));
+    }
+
+    #[test]
+    fn carbon_grounded_transport_blocks_deployment_offline_workshop_blocks_orders_and_slag_counts_derived() {
+        let mut surf = Base::new("HEARTH ALPHA".into(), 40.0, -105.0, false);
+        assert!(bases_have_ready_transport(std::slice::from_ref(&surf), false));
+
+        let msg_swift = apply_low_risk_sabotage(&mut surf, 2).expect("ground interceptor");
+        assert!(msg_swift.contains("SWIFT-1 GROUNDED"));
+        assert!(bases_have_ready_transport(std::slice::from_ref(&surf), false));
+
+        let msg_heron = apply_low_risk_sabotage(&mut surf, 2).expect("ground transport");
+        assert!(msg_heron.contains("HERON-1 GROUNDED"));
+        assert!(!bases_have_ready_transport(std::slice::from_ref(&surf), false));
+
+        surf.craft[1].grounded_days = 0;
+        surf.craft[1].ready = true;
+        assert!(bases_have_ready_transport(std::slice::from_ref(&surf), false));
+
+        surf.engineers = 18;
+        surf.lattice = 20;
+        let mut funds = 200_000i64;
+        let carrier_bp = WORKSHOP_BLUEPRINTS.iter().find(|bp| bp.id == "LATTICE_CARRIER").expect("LATTICE_CARRIER");
+
+        for f in &mut surf.facilities {
+            if f.ftype == FacilityType::Workshop {
+                f.disabled_days = 5;
+            }
+        }
+        assert_eq!(surf.workshop_cap(), 0);
+        assert!(!base::can_afford_blueprint(funds, &surf, carrier_bp));
+        assert!(!base::start_blueprint_production(&mut funds, &mut surf, carrier_bp));
+
+        for f in &mut surf.facilities {
+            if f.ftype == FacilityType::Workshop {
+                f.disabled_days = 0;
+            }
+        }
+        assert!(surf.workshop_cap() >= 18);
+        assert!(base::start_blueprint_production(&mut funds, &mut surf, carrier_bp));
+        assert_eq!(surf.active_production.as_ref().map(|p| p.engineers), Some(18));
+
+        let mut slag_only = carrier_bp.clone();
+        slag_only.structure = 0;
+        slag_only.power = 0;
+        slag_only.slag = 3;
+        assert!(is_derived_blueprint(Some(&slag_only)));
+    }
+
 }

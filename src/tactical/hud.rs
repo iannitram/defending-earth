@@ -22,7 +22,7 @@ pub fn draw(g: &mut Game) {
     let sky_lamp = sky_flare(&b, g).map(|f| sky_flare_lamp(&f, sun_is_down(&b, g)));
     let flare_meshes = flare_fx(&b, g, &cam, &light);
     let fx_extra = crate::fx_lights::build_battle_fx(&b, g, &cam, &light, sky_lamp, &hand_lamps);
-    let (lamps, round) = if g.dbg_fx == 0 && flash_pairs.len() <= gfx::MAX_LAMPS {
+    let (lamps, round) = if g.dbg_fx == 0 && fx_extra.glow_lamps.is_empty() && flash_pairs.len() <= gfx::MAX_LAMPS {
         if b.lamp_dark == 0 { b.active_flash_mask = 0; }
         (flash_pairs.into_iter().map(|(_, l)| l).collect(), None)
     } else {
@@ -113,7 +113,7 @@ pub fn draw(g: &mut Game) {
                 let mi = b.mode.idx();
                 let cost = it.tu[mi];
                 let odds = b.shot_odds(&g.data, b.selected, ti, b.mode);
-                let chance = odds_text(odds.percent, b.mode);
+                let chance = odds_text_for_weapon(odds.percent, b.mode, &wd);
                 let los = !odds.blocked;
                 let dist = ((b.units[ti].x - u.x).powi(2) + (b.units[ti].y - u.y).powi(2)).sqrt();
                 if let (Some(a), Some(c)) = (project(&cam, b.muzzle_pos(b.selected)), project(&cam, b.chest_pos(ti))) {
@@ -169,7 +169,7 @@ pub fn draw(g: &mut Game) {
         let lines = [
             "LEFT CLICK a soldier to select. LEFT CLICK a tile to move.",
             "RIGHT CLICK an alien to fire. 1 / 2 / 3 choose auto, snap, aimed.",
-            "K kneel (+15% aim). O overwatch. R reload. H trauma kit. G grenade.",
+            "K kneel (+15% aim). F knife/melee. O overwatch. R reload. H trauma kit. G grenade.",
             "TAB next soldier. OVERWATCH uses the snap-shot TU you leave unspent.",
             "SPACE ends your turn. X withdraws to the craft (press twice). Q / E rotate. W A S D pans.",
             "Mouse wheel zooms. The selected soldier is the camera anchor.",
@@ -231,7 +231,7 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
                 Some(t) if wa > 0 => {
                     let o = b.shot_odds(&g.data, b.selected, t, m);
                     // Blocked line: the shot is refused, so show no number.
-                    if o.blocked { String::new() } else { odds_text(o.percent, m) }
+                    if o.blocked { String::new() } else { odds_text_for_weapon(o.percent, m, &wdef) }
                 }
                 Some(_) => "0%".to_string(),
                 None => String::new(),
@@ -246,20 +246,24 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
             if hover && is_mouse_button_released(MouseButton::Left) && wa > 0 { b.withdraw_armed = false; b.mode = m; }
             bx += 75.0;
         }
-        if button(&g.ui, Rect::new(bx + 2.0, y0 + 60.0, 50.0, 26.0), "FIRE", Btn::Danger, true) { b.fire_clicked = true; }
-        if button(&g.ui, Rect::new(bx + 54.0, y0 + 60.0, 52.0, 26.0), "RELOAD", Btn::Normal, true) { b.reload_clicked = true; }
-        if button(&g.ui, Rect::new(bx + 108.0, y0 + 60.0, 50.0, 26.0), "KNEEL", Btn::Normal, true) { b.kneel_clicked = true; }
-        if button(&g.ui, Rect::new(bx + 160.0, y0 + 60.0, 56.0, 26.0), "GRENADE", Btn::Normal, b.units[b.selected].grenades > 0) { b.grenade_clicked = true; }
-        if button(&g.ui, Rect::new(bx + 218.0, y0 + 60.0, 50.0, 26.0), "SMOKE", Btn::Normal, b.units[b.selected].smoke_grenades > 0) { b.smoke_clicked = true; }
-        if button(&g.ui, Rect::new(bx + 270.0, y0 + 60.0, 56.0, 26.0), "GEAR [I]", if b.inventory_open { Btn::Amber } else { Btn::Primary }, true) { b.inventory_clicked = true; }
-        if button(&g.ui, Rect::new(bx + 330.0, y0 + 60.0, 52.0, 26.0), "REACH", if b.psi_open { Btn::Amber } else { Btn::Primary }, true) { b.psi_clicked = true; }
+        let can_blade = b.can_melee_sidearm(&g.data, b.selected)
+            && b.melee_tu_cost(&g.data, b.selected).map(|c| u.tu >= c as f32).unwrap_or(false);
+        let blade_label = if wdef.cat == Cat::Melee { "MELEE [F]" } else { "KNIFE [F]" };
+        if button(&g.ui, Rect::new(bx + 2.0, y0 + 60.0, 46.0, 26.0), "FIRE", Btn::Danger, true) { b.fire_clicked = true; }
+        if button(&g.ui, Rect::new(bx + 50.0, y0 + 60.0, 58.0, 26.0), blade_label, Btn::Normal, can_blade) { b.melee_clicked = true; }
+        if button(&g.ui, Rect::new(bx + 110.0, y0 + 60.0, 50.0, 26.0), "RELOAD", Btn::Normal, true) { b.reload_clicked = true; }
+        if button(&g.ui, Rect::new(bx + 162.0, y0 + 60.0, 46.0, 26.0), "KNEEL", Btn::Normal, true) { b.kneel_clicked = true; }
+        if button(&g.ui, Rect::new(bx + 210.0, y0 + 60.0, 54.0, 26.0), "GRENADE", Btn::Normal, b.units[b.selected].grenades > 0) { b.grenade_clicked = true; }
+        if button(&g.ui, Rect::new(bx + 266.0, y0 + 60.0, 46.0, 26.0), "SMOKE", Btn::Normal, b.units[b.selected].smoke_grenades > 0) { b.smoke_clicked = true; }
+        if button(&g.ui, Rect::new(bx + 314.0, y0 + 60.0, 54.0, 26.0), "GEAR [I]", if b.inventory_open { Btn::Amber } else { Btn::Primary }, true) { b.inventory_clicked = true; }
+        if button(&g.ui, Rect::new(bx + 370.0, y0 + 60.0, 48.0, 26.0), "REACH", if b.psi_open { Btn::Amber } else { Btn::Primary }, true) { b.psi_clicked = true; }
 
         // -------- squad strip
         let players: Vec<usize> = b.units.iter().enumerate()
             .filter(|(_, u)| u.side == Side::Player)
             .map(|(i, _)| i).collect();
         if !players.is_empty() {
-            let sq_x = (bx + 388.0).max(740.0);
+            let sq_x = (bx + 424.0).max(740.0);
             let sq_label_y = y0 + 10.0;
             g.ui.label(sq_x, sq_label_y, 8.0, DIM, "SQUAD");
             let right_edge = w - 318.0;
@@ -510,7 +514,7 @@ pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
     let r_leg = Rect::new(grid_x, leg_y, 196.0, 44.0);
     panel(r_leg, Color { a: 0.6, ..PANEL }, CYAN_DIM);
     g.ui.bold(r_leg.x + 8.0, r_leg.y + 14.0, 9.0, CYAN, "RIGHT THIGH HOLSTER");
-    g.ui.text(r_leg.x + 8.0, r_leg.y + 28.0, 8.5, TEXT, "SIDEARM / POUCH (-4 TU)");
+    g.ui.text(r_leg.x + 8.0, r_leg.y + 28.0, 8.5, if u.has_knife { AMBER } else { DIM }, if u.has_knife { if b.underwater { "DIVE KNIFE [F] (14% TU)" } else { "COMBAT KNIFE [F] (14% TU)" } } else { "EMPTY SHEATH" });
 
     let l_leg = Rect::new(grid_x + 204.0, leg_y, 196.0, 44.0);
     panel(l_leg, Color { a: 0.6, ..PANEL }, CYAN_DIM);
