@@ -195,6 +195,7 @@ pub enum SkyState {
 }
 
 impl SkyState {
+    #[allow(dead_code)]
     pub const ALL: [SkyState; 9] = [
         SkyState::Dawn,
         SkyState::Morning,
@@ -207,6 +208,7 @@ impl SkyState {
         SkyState::Storm,
     ];
 
+    #[allow(dead_code)]
     pub fn name(self) -> &'static str {
         match self {
             SkyState::Dawn => "dawn",
@@ -221,10 +223,12 @@ impl SkyState {
         }
     }
 
+    #[allow(dead_code)]
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|s| *s == self).unwrap_or(0)
     }
 
+    #[allow(dead_code)]
     pub fn from_name(s: &str) -> Option<SkyState> {
         let k = s.to_ascii_lowercase().replace(['-', ' '], "_");
         Self::ALL.iter().copied().find(|st| st.name() == k)
@@ -321,6 +325,7 @@ pub fn clock_text(minute_of_day: f32) -> String {
 
 /// Sun direction for the globe shader's frame (y = north pole, longitude
 /// measured as atan2(x, z)), from the subsolar point.
+#[allow(dead_code)]
 pub fn globe_sun_dir(m: Moment) -> [f32; 3] {
     let (lat, lon) = m.subsolar();
     let (la, lo) = (lat.to_radians(), lon.to_radians());
