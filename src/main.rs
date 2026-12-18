@@ -634,8 +634,8 @@ impl Game {
         self.game_over = false;
         self.won = false;
         self.campaign_started = true;
-        // A new campaign gets a new seed (from the clock, or `--seed N`) and fresh dice.
-        self.campaign_seed = self.dbg_seed.unwrap_or_else(clock_seed);
+        // A new campaign gets its staged CampaignSelect seed, `--seed N`, or a fresh clock seed.
+        self.campaign_seed = self.debrief_ui.take_campaign_seed(self.dbg_seed, clock_seed);
         self.dice = Dice::from_seed(self.campaign_seed);
         self.battles_started = 0;
         self.last_roll_log.clear();
@@ -1679,6 +1679,8 @@ impl Game {
         self.ui.text(x, y + 128.0, 12.0, DIM, "Every shot, every roll, every consequence.");
         let r = Rect::new(x, y + 160.0, 230.0, 44.0);
         if button(&self.ui, r, "NEW CAMPAIGN", Btn::Primary, true) {
+            let salt = self.frame ^ self.campaign_seed.rotate_left(13);
+            self.campaign_seed = self.debrief_ui.prepare_campaign_select(self.dbg_seed, salt);
             self.screen = Screen::CampaignSelect;
         }
         let r2 = Rect::new(x, y + 212.0, 230.0, 32.0);
@@ -1723,6 +1725,9 @@ impl Game {
         let right_x = w * 0.5 + gap * 0.5;
         let card_y = cy + 66.0;
 
+        // Process the campaign seed bar before BEGIN buttons so clicking BEGIN commits any in-progress edit cleanly.
+        debrief_ui::draw_seed_bar(self);
+
         // ---------- CARD 1: LANDFALL (2027) ----------
         let r1 = Rect::new(left_x, card_y, card_w, card_h);
         let hover1 = r1.contains(vec2(mouse_position().0, mouse_position().1));
@@ -1760,6 +1765,7 @@ impl Game {
         let btn_rect1 = Rect::new(r1.x + 22.0, r1.y + r1.h - 52.0, r1.w - 44.0, 38.0);
         if button(&self.ui, btn_rect1, "BEGIN LANDFALL [2027]", Btn::Normal, true) {
             self.new_campaign(0);
+            return;
         }
 
         // ---------- CARD 2: UNDERTOW (2027) ----------
@@ -1799,14 +1805,15 @@ impl Game {
         let btn_rect2 = Rect::new(r2.x + 22.0, r2.y + r2.h - 52.0, r2.w - 44.0, 38.0);
         if button(&self.ui, btn_rect2, "BEGIN UNDERTOW [2027]", Btn::Primary, true) {
             self.new_campaign(1);
+            return;
         }
-
-        debrief_ui::draw_seed_bar(self);
 
         // Return button
         let back_w = 180.0;
         let back_r = Rect::new(w * 0.5 - back_w * 0.5, h - 48.0, back_w, 32.0);
         if button(&self.ui, back_r, "RETURN TO TITLE", Btn::Ghost, true) {
+            self.debrief_ui.pending_seed = None;
+            self.debrief_ui.seed_editing = false;
             self.screen = Screen::Title;
         }
     }
@@ -2183,7 +2190,7 @@ impl Game {
         panel(r, PANEL, CYAN);
         self.ui.label(r.x + 24.0, r.y + 28.0, 10.0, DIM, "AFTER-ACTION REPORT");
         self.ui.bold(r.x + 24.0, r.y + 52.0, 24.0, CYAN, "MISSION DEBRIEF");
-        self.ui.bold(r.x + 24.0, r.y + 78.0, 13.0, TEXT, &self.ui.fit(13.0, &self.last_mission, r.w - 48.0, true));
+        self.ui.bold(r.x + 24.0, r.y + 78.0, 13.0, TEXT, &self.ui.fit(13.0, &self.last_mission, (r.w - 260.0).max(180.0), true));
         draw_rectangle(r.x + 24.0, r.y + 90.0, r.w - 48.0, 1.0, Color { a: 0.45, ..CYAN_DIM });
         let stats = [
             ("HOSTILES DOWN", format!("{}", self.last_kills), ui::GREEN),
@@ -2258,6 +2265,8 @@ impl Game {
         self.ui.center(w * 0.5, h * 0.42, 15.0, TEXT, body_text);
         self.ui.center(w * 0.5, h * 0.50, 12.0, DIM, &format!("FINAL SCORE {}   OPERATIONS {}", self.score, if self.campaign_type == 1 { self.water_missions } else { self.missions_won }));
         if button(&self.ui, Rect::new(w * 0.5 - 110.0, h * 0.62, 220.0, 42.0), "NEW CAMPAIGN", Btn::Primary, true) {
+            let salt = self.frame ^ self.campaign_seed.rotate_left(13);
+            self.campaign_seed = self.debrief_ui.prepare_campaign_select(self.dbg_seed, salt);
             self.screen = Screen::CampaignSelect;
         }
     }
