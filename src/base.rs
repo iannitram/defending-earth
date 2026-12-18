@@ -1038,15 +1038,14 @@ fn draw_facilities(g: &mut Game, c: Rect) {
             if fac.ftype == FacilityType::Holding {
                 dy += 8.0;
                 let cap = b.holding_cap();
-                let held = b.captured_aliens.len();
+                let held = b.live_captive_count();
                 g.ui.bold(info_panel.x + 12.0, dy, 10.0, AMBER, &format!("HOLDING: {} / {} CAPTIVES", held, cap));
                 dy += 16.0;
-                for alien in b.captured_aliens.iter().take(5) {
-                    let status_str = if alien.studied { "STUDY COMPLETE // NECROPSY FILED" } else { "HELD LIVE // AWAITING STUDY" };
-                    g.ui.text(info_panel.x + 16.0, dy, 8.5, if alien.studied { DIM } else { CYAN }, &format!("• {} // {}", alien.name, status_str));
+                for alien in b.captured_aliens.iter().filter(|a| !a.studied).take(5) {
+                    g.ui.text(info_panel.x + 16.0, dy, 8.5, CYAN, &format!("• {} // HELD LIVE // AWAITING STUDY", alien.name));
                     dy += 15.0;
                 }
-                if b.captured_aliens.is_empty() {
+                if held == 0 {
                     g.ui.text(info_panel.x + 16.0, dy, 8.5, DIM, "Holding is empty. Stun a hostile in the field and bring it back alive.");
                 }
             }
@@ -1085,7 +1084,7 @@ fn draw_research(g: &mut Game, c: Rect) {
         if !t.prereqs.iter().all(|p| g.researched_techs.contains(&p.to_string())) { return false; }
         if t.category == "Live Study" {
             let species_match = t.id.trim_start_matches("STUDY_").replace('_', " ");
-            b.captured_aliens.iter().any(|a| a.name.to_uppercase().contains(&species_match))
+            b.has_live_captive_matching(&species_match)
         } else {
             true
         }
@@ -1421,7 +1420,7 @@ fn draw_market(g: &mut Game, c: Rect) {
     if b.electrolyte > 0 { sellables.push(SellEntry { name: "GLOW".into(), kind: 1, count: b.electrolyte, price: 5_500, item_key: "".into() }); }
     if b.nacre > 0 { sellables.push(SellEntry { name: "NACRE PLATE".into(), kind: 2, count: b.nacre, price: 7_000, item_key: "".into() }); }
     if b.brine > 0 { sellables.push(SellEntry { name: "LIVE BRINE".into(), kind: 3, count: b.brine, price: 6_500, item_key: "".into() }); }
-    let captives_count = b.captured_aliens.len() as i32;
+    let captives_count = b.live_captive_count() as i32;
     if captives_count > 0 { sellables.push(SellEntry { name: "LIVE ALIEN CAPTIVE".into(), kind: 4, count: captives_count, price: 45_000, item_key: "".into() }); }
 
     for (iname, icount) in &b.items {
@@ -1465,7 +1464,7 @@ fn draw_market(g: &mut Game, c: Rect) {
                         1 => base_mut.electrolyte = base_mut.electrolyte.saturating_sub(1),
                         2 => base_mut.nacre = base_mut.nacre.saturating_sub(1),
                         3 => base_mut.brine = base_mut.brine.saturating_sub(1),
-                        4 => { if !base_mut.captured_aliens.is_empty() { base_mut.captured_aliens.remove(0); } },
+                        4 => { base_mut.sell_one_live_captive(); },
                         _ => { base_mut.remove_item(&s.item_key, 1); },
                     }
                 }

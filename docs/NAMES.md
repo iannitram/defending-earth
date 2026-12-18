@@ -82,7 +82,7 @@ new rules decided in `LORE.md` that are not built yet (section 12).
 | 5 | **Brooder** | Parasite breeder. Fast melee |
 | 6 | **Lathe** | Hovering fabrication drone turned weapon |
 | 7 | **Gorger** | Large pack beast. Melee, soft underside |
-| 8 | **Trestle** | Walking weapons platform. Heaviest plate in the game. To be removed (section 12); the row number stays reserved |
+| 8 | **Trestle** *(reserved)* | Removed from land spawn pools in Package 1b; row `8` stays reserved so fixed creature indices never shift |
 | 9 | **Bloat** | Drifting spitter |
 | 10 | **Cinder** | Slow mineral-bodied crawler. Not yet in any spawn pool |
 
@@ -155,9 +155,9 @@ Both item tables hold 80 fixed slots; unused slots are named `RESERVED`.
 | HANDHELD SONAR | Sea | The same, underwater |
 | TRAUMA KIT | Both | Healing item |
 | `<NAME>` CORPSE | Both | A dead creature brought back for study, one item per kind |
-| LATHE WRECK, TRESTLE WRECK, LAMP WRECK | Both | The same for the three machine kinds |
+| LATHE WRECK, TRESTLE WRECK *(slot 58 reserved)*, LAMP WRECK | Both | Machine wrecks (`TRESTLE WRECK` kept as a reserved fixed-order slot) |
 | LIVE `<NAME>` | Both | A live captive, one item per kind |
-| DISABLED LATHE, DISABLED TRESTLE, DISABLED LAMP | Both | The same for the three machine kinds |
+| DISABLED LATHE, DISABLED TRESTLE *(slot 69 reserved)*, DISABLED LAMP | Both | Disabled machines (`DISABLED TRESTLE` kept as a reserved fixed-order slot) |
 | ALIEN CORPSE | Stores | The generic body item a won mission adds to base stores |
 | LIVE ALIEN CAPTIVE | Stores | The generic market entry for a held captive |
 
@@ -223,7 +223,7 @@ and trim fins to the Deep Frame.
 | 8 | Mineral | Cinder |
 | 9 | Slick | Brooder, Silt |
 | 10 | Beast hide | Gorger, Hulk |
-| 11 | Machine plate | Trestle |
+| 11 | Machine plate | Reserved (former Trestle) |
 | 12 | Drone casing | Lathe, Lamp |
 | 13 | Pressure shell | Bell |
 
@@ -529,10 +529,10 @@ set with the test bench, then checked by playing, once the systems exist.
 
 ### Changes to names already in the tables above
 
-- **Trestle** (land kind 8) is to be removed as a unit. It was folded into the
-  Brooder. Its row number, and the TRESTLE WRECK and DISABLED TRESTLE item
-  slots, should be kept as `RESERVED` so nothing else moves. Today the Trestle
-  is still in the game.
+- **Trestle** (land kind 8) was removed from land spawn pools in Package 1b
+  (folded into the Brooder). Row `8` in `alien_def` and `SURFACE_ITEMS` slots
+  `58` (`TRESTLE WRECK`) and `69` (`DISABLED TRESTLE`) stay `RESERVED` in place
+  so fixed indices never move.
 - **Brooder** keeps its name but becomes "the taker": a hovering machine that
   spits Glow. **Lathe** becomes "the builder". Their Role cells will change
   when the new rules are built.

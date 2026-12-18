@@ -160,7 +160,7 @@ pub(super) fn is_dark(b: &Battle, g: &Game, light: &gfx::Light) -> bool {
 /// wait fixed by the soldier's number, so they do not all switch on at once.
 pub(super) fn flashlight_on(b: &Battle, mode: u8, i: usize) -> bool {
     let u = &b.units[i];
-    if u.side != Side::Player || u.mind_controlled || !u.draw_alive() { return false; }
+    if u.side != Side::Player || u.is_alien_roster() || !u.draw_alive() { return false; }
     match mode {
         1 => true,
         2 => false,
@@ -618,4 +618,3 @@ pub(super) fn scene_light(b: &Battle, g: &Game) -> gfx::Light {
     l.time = b.time;
     l
 }
-

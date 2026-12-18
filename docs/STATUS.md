@@ -40,6 +40,11 @@ See `ROADMAP.md`.
 - **Graphics Phase 3 complete (`G5_skies`):** `overcast`, `storm`, and full-moon `night` measured from CC0 Poly Haven 2k EXRs (`overcast_soil_puresky`, `mud_road_puresky`, `kloppenheim_02_puresky`) via `source_assets/blender/sky/make_photo_looks.py` (`photo_states.json`, `assets/sky/looks.txt`) and wired in `src/gfx.rs` with moon-phase dimming and `state_look_hand` fallback.
 - **Design & scale verification (`R1_ribbons`, `S1_size_checks`):** all 11 ribbons × 5 levels + 4 ribbon boards (`source_assets/ribbons/ribbons.json`, `build.py`, `sheet.md`, `rounds.md`) and automated model-size verification (`source_assets/scale/check_sizes.py`, `size_report.md` — 13 `size*.json` passing). **52 unit tests** passing with **0 compiler warnings**.
 
+**2026-12-18 (Wave 4 — Package 0 Slices 4 & 5, campaign bug fixes, Package 1a soldier records & Package 1b Trestle reservation):**
+- **Package 0 Slices 4 & 5 (`src/tactical.rs`, `src/tactical/actions.rs`):** extracted pure window-free `Battle::resolve_reach` (`Read`, `Rout`, `Take` at 25 TU with `psi_skill > 0` and LOS validation, wired for both player and alien AI), creature natural melee `Battle::resolve_melee` scaling from `AlienKind.melee` (replacing the `weapons[0]` pistol stand-in while keeping `--self-test` Tender rolls untouched), `Battle::resolve_explosion` & `Battle::resolve_throw`, `Battle::resolve_ground_shot` enforcing LOF and scatter/wall-stop on ground right-click `Cannon`/`Launcher`/blast attacks, unified `Unit::is_stun_knockout()` (`hp > 0 && stun >= max_hp`) across `hit_unit`/`resolve_explosion`/`kill_unit`/`resolve_post_battle`, and `mind_controlled` roster protection in `finalize`.
+- **Campaign bug fixes (`src/main.rs`, `src/base.rs`):** `monthly_tick` (`run_monthly_review`) records `lost = -n.funding` before zeroing `n.funding` (reporting `0` thereafter); `daily_tick` (`Base::consume_studied_captive`) removes studied captives from `captured_aliens` when `STUDY_*` completes so holding cells free up, and `src/base.rs` filters `!a.studied` defensively.
+- **Package 1a & 1b (`src/data.rs`, `src/main.rs`, `MECHANICS.md`, `mechanics.json`, `docs/*`):** added `SoldierHistory`, `recovery_days_for_soldier`, post-battle `missions` increment and `wounded_days` rest recovery (bumping HP on unhurt `+1 stats.health` promotees so they never enter sickbay), and removed land kind `8` (`Trestle`) from `roll_alien` tier `6+` land spawns (`[3, 4, 4, 9]`) while preserving sea `Hulk` (`8`) and reserving fixed-order slots `58`, `69`, and land `8`. **66 unit tests** passing with **0 compiler warnings**.
+
 ## Third lore session (2026-11-13)
 
 - **Held and written down.** The decisions are in `LORE.md` under "Third
@@ -172,7 +177,7 @@ See `ROADMAP.md`.
   `NAMES.md`, `CODE_MAP.md` and `LORE.md` ("Still to decide") have been
   brought in step with the settled decisions through the tenth session
   (battlefield square 2 m, creature looks and footprints, 24 face sliders +
-  age/weight, six portrait stages, 11 ribbon names including `CHARMED`,
+  age/weight, six portrait stages, 11 ribbons names including `CHARMED`,
   weapon flashlight, two flares, and yellow-green Glow).
 
 ## Second lore session (2026-11-13)
@@ -200,7 +205,7 @@ See `ROADMAP.md`.
   - The SLAG material, and collecting Glow from pools.
   - MESS HALL, SCRUB ROOM and REFUGEE QUARTERS buildings.
   - SHOTGUN and KNIFE.
-  - Removing the Trestle unit. It is still in the code.
+  - Removing the Trestle unit (Package 1b built: removed from land spawn pools; fixed-order slots `58`, `69`, and land kind `8` reserved in place).
   - New rules for the Maul, Brooder (the taker), Lathe (the builder), Kite,
     Bloat, Cinder and Gorger.
   - Soldier traits: one strength and one flaw, hidden until triggered,
@@ -338,18 +343,14 @@ See `ROADMAP.md`.
   small text; the target panel covers the controls hint in the field view;
   a few unsold items sell at a flat $700; sea soldiers show COMBAT UNIFORM
   at base.
-- Game (records): a soldier's mission count never goes up, wounded soldiers
-  never actually rest, and every won mission gives the same flat loot (25
-  Spine and 10 Glow). The game systems track fixes these: the records in
-  package 1, the loot in package 2.
+- Game (records & loot): soldier `missions`, `SoldierHistory`, and post-mission
+  `wounded_days` sickbay rest are now built (Wave 4 Package 1a), while every
+  won mission still gives the same flat loot (25 Spine and 10 Glow) until
+  Package 2.
 - The Moon is not drawn. The final assault's marker sits on Earth and the
   battle is an ordinary one. The win screen says the Seed is dead, but the
   decided ending is a vote (the Registrar cannot be killed).
-- Rule bugs remaining in `src/` (queued for Wave 4 — Package 0 Slices 4–5 and Package 1; facing unification and symmetric `OVERWATCH` reaction fire resolved in Wave 3):
-  `monthly_tick` zeroes `n.funding` before recording `last_delta` on separate
-  terms; ground right-click with `Cannon`/`Launcher` calls `explode` without LOF
-  or a hit roll; stun tests `max_hp` in `hit_unit` vs `hp` in
-  `kill_unit`/`finalize`; and studied captives stay in `captured_aliens`.
+- Rule bugs resolved across Waves 3 and 4: facing unification and symmetric `OVERWATCH` reaction fire (Wave 3), plus `monthly_tick` separate-terms `last_delta` ordering, studied-captive removal, ground right-click `Cannon`/`Launcher` LOF & scatter roll, and unified `stun >= max_hp` knockout checks (Wave 4).
 - Battles still get the old stepped screen-edge darkening and scan lines
   drawn over them (`ui::vignette`, `scanlines` in `src/main.rs`), on top of
   the new lens.

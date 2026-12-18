@@ -105,6 +105,7 @@ const SURFACE_ITEMS: &[ItemRow] = &[
     (55, "BROODER CORPSE", 0, 0, [0, 0, 0], [0, 0, 0], 0, 45),
     (56, "LATHE WRECK", 0, 0, [0, 0, 0], [0, 0, 0], 0, 60),
     (57, "GORGER CORPSE", 0, 0, [0, 0, 0], [0, 0, 0], 0, 80),
+    // Reserved slot (Package 1b: Trestle removed from land spawns; kept to preserve fixed-order indices).
     (58, "TRESTLE WRECK", 0, 0, [0, 0, 0], [0, 0, 0], 0, 90),
     (59, "BLOAT CORPSE", 0, 0, [0, 0, 0], [0, 0, 0], 0, 18),
     (60, "CINDER CORPSE", 0, 0, [0, 0, 0], [0, 0, 0], 0, 70),
@@ -116,6 +117,7 @@ const SURFACE_ITEMS: &[ItemRow] = &[
     (66, "LIVE BROODER", 0, 0, [0, 0, 0], [0, 0, 0], 0, 45),
     (67, "DISABLED LATHE", 0, 0, [0, 0, 0], [0, 0, 0], 0, 60),
     (68, "LIVE GORGER", 0, 0, [0, 0, 0], [0, 0, 0], 0, 80),
+    // Reserved slot (Package 1b: Trestle removed from land spawns; kept to preserve fixed-order indices).
     (69, "DISABLED TRESTLE", 0, 0, [0, 0, 0], [0, 0, 0], 0, 90),
     (70, "LIVE BLOAT", 0, 0, [0, 0, 0], [0, 0, 0], 0, 18),
     (71, "LIVE CINDER", 0, 0, [0, 0, 0], [0, 0, 0], 0, 70),
@@ -439,6 +441,16 @@ impl Stats {
     }
 }
 
+/// Persistent campaign service record for one soldier (Package 1a).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SoldierHistory {
+    pub missions: u32,
+    pub times_wounded: u32,
+    pub times_panicked: u32,
+    pub friends_lost: u32,
+    pub kills_by_kind: [u32; 12],
+}
+
 #[derive(Clone)]
 pub struct Soldier {
     pub id: usize,
@@ -448,6 +460,7 @@ pub struct Soldier {
     pub rank: u8,
     pub missions: u32,
     pub kills: u32,
+    pub history: SoldierHistory,
     pub weapon: usize,
     pub ammo: i32,
     pub spare: i32,
@@ -462,6 +475,22 @@ pub struct Soldier {
     pub smoke_grenades: u8,
     pub medkits: u8,
     pub tu: i32,
+}
+
+// Post-mission medical bay rest tuning constants (Package 1a; exact numbers to settle with the owner).
+pub const RECOVERY_HP_PER_DAY: i32 = 5;
+pub const RECOVERY_DAYS_PER_WOUND: u32 = 3;
+pub const RECOVERY_MAX_DAYS: u32 = 21;
+
+/// Deterministic sickbay recovery days after a mission (`0` when unhurt and unwounded, else `1..=21`).
+pub fn recovery_days_for_soldier(hp: i32, max_hp: i32, wounds: i32) -> u32 {
+    let missing_hp = (max_hp - hp).max(0);
+    let open_wounds = wounds.max(0) as u32;
+    if missing_hp == 0 && open_wounds == 0 {
+        return 0;
+    }
+    let hp_days = ((missing_hp + RECOVERY_HP_PER_DAY - 1) / RECOVERY_HP_PER_DAY) as u32;
+    (hp_days + open_wounds * RECOVERY_DAYS_PER_WOUND).clamp(1, RECOVERY_MAX_DAYS)
 }
 
 pub const RANKS: [&str; 7] = ["RECRUIT", "PRIVATE", "CORPORAL", "SERGEANT", "LIEUTENANT", "CAPTAIN", "MAJOR"];
@@ -1196,7 +1225,8 @@ pub fn evaluate_force_promotions(soldiers: &mut [Soldier]) -> Vec<PromotionAward
 
     let merit = |s: &Soldier| -> i32 {
         // Score: (missions + kills) * 10 plus a blend of the soldier's attributes
-        (s.missions as i32 + s.kills as i32) * 10
+        let service = (s.missions.saturating_add(s.kills).min(100_000) as i32).saturating_mul(10);
+        service
             + s.stats.tu + s.stats.health + s.stats.stamina + s.stats.reactions
             + s.stats.firing + s.stats.throwing + s.stats.strength + s.stats.bravery
     };
