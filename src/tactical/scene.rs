@@ -129,7 +129,7 @@ pub(super) fn make_camera_view(b: &Battle, view: u8) -> Camera3D {
     let zoom = match view { 1 => 0.40, 2 => 1.9, _ => b.cam_zoom.max(0.35) };
     let dist = 16.0 / zoom;
     let height = (11.0 / zoom.sqrt() + 2.6) * if view == 3 { 0.42 } else { 1.0 };
-    let focus = b.units.get(b.selected).filter(|u| u.alive).map(|u| vec3(u.x * TILE, 0.0, u.y * TILE));
+    let focus = b.units.get(b.selected).filter(|u| u.draw_alive()).map(|u| { let (ux, uy) = u.draw_xy(); vec3(ux * TILE, 0.0, uy * TILE) });
     let mut center = focus.unwrap_or(vec3(cx, 0.0, cz));
     center += (vec3(cx, 0.0, cz) - center) * 0.42;
     center.x += b.cam_pan.x; center.z += b.cam_pan.y;
@@ -480,12 +480,13 @@ pub(super) fn build_scene(b: &Battle, g: &Game, cam: &Camera3D) -> SceneMeshes {
     draw_landing_craft(&mut mb, b, sun, ambient, cam_pos, fog);
     mb.mat = gfx::mat::BUILT;
     for u in &b.units {
-        let tx = u.x.round() as i32; let ty = u.y.round() as i32;
+        let (ux, uy) = u.draw_xy();
+        let tx = ux.round() as i32; let ty = uy.round() as i32;
         let t = tile_at(b, tx, ty);
         if t.h > b.view_level { continue; }
         let by = t.h as f32 * 0.62 + 0.02;
-        let base = vec3(u.x * TILE, by, u.y * TILE);
-        if !u.alive {
+        let base = vec3(ux * TILE, by, uy * TILE);
+        if !u.draw_alive() {
             cast_shadow(&mut mb, base, 0.25, 0.70, 0.55, sun, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.25 });
             continue;
         }
@@ -501,18 +502,19 @@ pub(super) fn build_scene(b: &Battle, g: &Game, cam: &Camera3D) -> SceneMeshes {
         }
     }
     for (ui, u) in b.units.iter().enumerate() {
-        let tx = u.x.round() as i32; let ty = u.y.round() as i32;
+        let (ux, uy) = u.draw_xy();
+        let tx = ux.round() as i32; let ty = uy.round() as i32;
         let t = tile_at(b, tx, ty);
         if t.h > b.view_level { continue; }
-        let base = world_pos(u.x, u.y, t.h);
+        let base = world_pos(ux, uy, t.h);
         if u.mind_controlled {
             let halo_p = base + vec3(0.0, 1.85, 0.0);
             mb.bx(halo_p, vec3(0.45, 0.06, 0.45), b.time * 3.0, Color::new(0.85, 0.25, 1.0, 0.85), 2.5);
         }
-        if !u.alive {
+        if !u.draw_alive() {
             let fall = (u.death_t * 1.5).min(1.0);
             let col = if u.side == Side::Player { Color::new(0.18, 0.22, 0.18, 1.0) } else { Color::new(0.25, 0.16, 0.12, 1.0) };
-            mb.bx(base + vec3(0.0, 0.10, 0.0), vec3(0.7, 0.18 + (1.0 - fall) * 0.5, 1.3), u.facing, col, 1.1);
+            mb.bx(base + vec3(0.0, 0.10, 0.0), vec3(0.7, 0.18 + (1.0 - fall) * 0.5, 1.3), u.draw_facing(), col, 1.1);
             continue;
         }
         mb.mat = gfx::mat::BUILT;
@@ -526,8 +528,9 @@ pub(super) fn build_scene(b: &Battle, g: &Game, cam: &Camera3D) -> SceneMeshes {
 
 pub(super) fn draw_selection_ring(b: &Battle) {
     if let Some(u) = b.units.get(b.selected) {
-        if u.alive && u.side == Side::Player {
-            let base = world_pos(u.x, u.y, tile_at(b, u.x.round() as i32, u.y.round() as i32).h);
+        if u.draw_alive() && u.side == Side::Player {
+            let (ux, uy) = u.draw_xy();
+            let base = world_pos(ux, uy, tile_at(b, ux.round() as i32, uy.round() as i32).h);
             let r = 0.72;
             for i in 0..24 {
                 let a0 = i as f32 / 24.0 * std::f32::consts::TAU;
@@ -977,7 +980,7 @@ pub(super) fn draw_soldier(mb: &mut MB, _b: &Battle, g: &Game, u: &Unit, base: V
     let skin = skin_color(u.look.skin);
     let moving = !u.path.is_empty();
     let bob = if moving { (u.anim_phase * 2.0).sin().abs() * 0.06 } else { (u.anim_phase * 0.6).sin() * 0.015 };
-    let yaw = u.facing;
+    let yaw = u.draw_facing();
     let leg_swing = if moving { (u.anim_phase * 2.0).sin() * 0.20 } else { 0.0 };
     let dist = ((base.x - cam_pos.x).powi(2) + (base.z - cam_pos.z).powi(2)).sqrt();
     let apply = |c: Color| fogged(shade(c, vec3(0.0, 1.0, 0.0), sun, ambient), dist, fog, 18.0, 52.0);
@@ -1171,7 +1174,7 @@ pub(super) fn draw_alien(mb: &mut MB, b: &Battle, g: &Game, u: &Unit, base: Vec3
     let bob = if float { (b.time * 1.6 + u.anim_phase).sin() * 0.12 + 0.25 } else { (u.anim_phase * 0.8).sin() * 0.02 };
     let base = base + vec3(0.0, bob, 0.0);
     let s = ak.scale;
-    let yaw = u.facing;
+    let yaw = u.draw_facing();
     let apply = |c: Color| shade(c, vec3(0.0, 1.0, 0.0), sun, ambient);
     if ak.melee > 25 {
         // low quadruped / crawler
@@ -1282,11 +1285,12 @@ pub(super) fn draw_unit_overlays(g: &mut Game, b: &Battle, cam: &Camera3D) {
     let ui = &g.ui;
     let (mx, my) = mouse_position();
     for (i, u) in b.units.iter().enumerate() {
-        if !u.alive { continue; }
-        let tx = u.x.round() as i32; let ty = u.y.round() as i32;
+        if !u.draw_alive() { continue; }
+        let (ux, uy) = u.draw_xy();
+        let tx = ux.round() as i32; let ty = uy.round() as i32;
         let t = tile_at(b, tx, ty);
         if !t.visible && u.side == Side::Alien { continue; }
-        let p = world_pos(u.x, u.y, t.h) + vec3(0.0, 2.0 * if u.side == Side::Alien { 1.15 } else { 1.0 }, 0.0);
+        let p = world_pos(ux, uy, t.h) + vec3(0.0, 2.0 * if u.side == Side::Alien { 1.15 } else { 1.0 }, 0.0);
         if let Some(sp) = project(cam, p) {
             let w = 44.0;
             let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
@@ -1367,9 +1371,10 @@ pub(super) fn draw_underwater_fx(b: &Battle, cam: &Camera3D) {
 
     // 4. Diver respiration bubble streams from living player units
     for u in &b.units {
-        if u.side == Side::Player && u.alive {
-            let th = tile_at(b, u.x.round() as i32, u.y.round() as i32).h;
-            let breath_p = world_pos(u.x, u.y, th) + vec3(0.0, 1.3 * SOLDIER_SCALE, 0.0);
+        if u.side == Side::Player && u.draw_alive() {
+            let (ux, uy) = u.draw_xy();
+            let th = tile_at(b, ux.round() as i32, uy.round() as i32).h;
+            let breath_p = world_pos(ux, uy, th) + vec3(0.0, 1.3 * SOLDIER_SCALE, 0.0);
             if let Some(sp) = project(cam, breath_p) {
                 let phase = (b.time * 0.85 + u.x * 3.1).fract();
                 if phase < 0.55 {

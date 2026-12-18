@@ -4,6 +4,7 @@ impl Battle {
     /// Fire: the rules (`resolve_shot`), then the picture and sound (`play_shot`), then sight and the
     /// end check. True when any round hit the intended target.
     pub(super) fn fire(&mut self, g: &mut Game, shooter_idx: usize, target_idx: usize, mode: ShotMode) -> bool {
+        self.flush_move_visuals(g);
         let events = self.resolve_shot(&g.data, shooter_idx, target_idx, mode);
         self.play_shot(g, &events);
         if !events.iter().any(|e| matches!(e, ShotEvent::Fired { .. })) { return false; }
@@ -36,6 +37,9 @@ impl Battle {
         let rounds = if mode == ShotMode::Auto { 3 } else { 1 };
         let from = self.square_of(shooter);
         let at = self.square_of(target);
+        if at != from {
+            self.units[shooter].facing = facing_angle((at.0 - from.0) as f32, (at.1 - from.1) as f32);
+        }
         ev.push(ShotEvent::Fired { shooter, target, mode, weapon, from, at, tu_spent: cost, rounds });
         let name = self.units[shooter].name.clone();
         for n in 0..rounds {
@@ -74,6 +78,9 @@ impl Battle {
             };
             ev.push(ShotEvent::Round { shooter, target, weapon, n, odds: percent, p0, roll, outcome, end, struck });
             ev.extend(sub);
+        }
+        if !self.can_overwatch(data, shooter) {
+            self.units[shooter].overwatch = false;
         }
         ev
     }
@@ -173,6 +180,14 @@ impl Battle {
 
     /// Alien melee: a hit with sound and picture. The rule part is `hit_unit`.
     pub(super) fn damage_unit(&mut self, g: &mut Game, target_idx: usize, shooter_idx: usize, w: &WeaponDef) {
+        self.flush_move_visuals(g);
+        if shooter_idx < self.units.len() && target_idx < self.units.len() {
+            let (sx, sy) = (self.units[shooter_idx].x, self.units[shooter_idx].y);
+            let (tx, ty) = (self.units[target_idx].x, self.units[target_idx].y);
+            if (tx - sx).abs() > 1e-4 || (ty - sy).abs() > 1e-4 {
+                self.units[shooter_idx].facing = facing_angle(tx - sx, ty - sy);
+            }
+        }
         let mut ev = Vec::new();
         self.hit_unit(&g.data, target_idx, shooter_idx, w, HitVia::Aimed, &mut ev);
         self.play_shot(g, &ev);
@@ -190,13 +205,14 @@ impl Battle {
         let roll = roll_damage(&mut self.dice, &shooter_name, "damage", base);
         let class = self.units[target_idx].armor_class;
         let modified = (roll * damage_modifier(w.game, dtype, class)) / 100;
-        // work out which armour facing took the hit
+        // work out which armour facing took the hit (unified on `facing_forward(facing)` = `(sin, cos)`)
         let t = &self.units[target_idx];
         let s = &self.units[shooter_idx];
         let dir = ((s.x - t.x), (s.y - t.y));
-        let fwd = (t.facing.sin(), t.facing.cos());
+        let fwd = facing_forward(t.facing);
         let dot = (dir.0 * fwd.0 + dir.1 * fwd.1) / (dir.0 * dir.0 + dir.1 * dir.1).sqrt().max(0.01);
-        let loc = if dot > 0.55 { 0 } else if dot < -0.55 { 3 } else if dir.0 * fwd.1 - dir.1 * fwd.0 > 0.0 { 2 } else { 1 };
+        // Right-hand 3D vector: `right = forward × up = (-fwd.1, 0, fwd.0)`, so `dir · right > 0` is right (2), else left (1).
+        let loc = if dot > 0.55 { 0 } else if dot < -0.55 { 3 } else if dir.1 * fwd.0 - dir.0 * fwd.1 > 0.0 { 2 } else { 1 };
         let armour = self.units[target_idx].armor_cur[loc];
         let dmg = (modified - armour).max(0);
         self.units[target_idx].armor_cur[loc] = (self.units[target_idx].armor_cur[loc] - (modified / 10 + 1)).max(0);
@@ -354,15 +370,20 @@ impl Battle {
 
     pub(super) fn muzzle_pos(&self, i: usize) -> Vec3 {
         let u = &self.units[i];
-        let t = tile_at(self, u.x.round() as i32, u.y.round() as i32);
+        let (ux, uy) = u.draw_xy();
+        let yaw = u.draw_facing();
+        let (sy, cy) = (yaw.sin(), yaw.cos());
+        let t = tile_at(self, ux.round() as i32, uy.round() as i32);
         let s = if u.side == Side::Player { SOLDIER_SCALE } else { 1.0 };
-        world_pos(u.x, u.y, t.h) + vec3(0.20, 1.06, 0.42) * s
+        let (ox, oz) = (0.20, 0.42);
+        world_pos(ux, uy, t.h) + vec3(ox * cy + oz * sy, 1.06, -ox * sy + oz * cy) * s
     }
     pub(super) fn chest_pos(&self, i: usize) -> Vec3 {
         let u = &self.units[i];
-        let t = tile_at(self, u.x.round() as i32, u.y.round() as i32);
+        let (ux, uy) = u.draw_xy();
+        let t = tile_at(self, ux.round() as i32, uy.round() as i32);
         let s = if u.side == Side::Player { SOLDIER_SCALE } else { 1.0 };
-        world_pos(u.x, u.y, t.h) + vec3(0.0, 1.05, 0.0) * s
+        world_pos(ux, uy, t.h) + vec3(0.0, 1.05, 0.0) * s
     }
 
     pub(super) fn end_player_turn(&mut self, g: &mut Game) {
@@ -371,13 +392,61 @@ impl Battle {
         self.refresh_move_tiles();
     }
 
-    pub(super) fn kneel(&mut self, idx: usize) {
+    pub(super) fn kneel(&mut self, data: &GameData, idx: usize) {
         if idx >= self.units.len() { return; }
         let u = &mut self.units[idx];
         let cost = if u.kneeling { 8.0 } else { 4.0 };
         if u.tu < cost { return; }
         u.tu -= cost;
         u.kneeling = !u.kneeling;
+        if !self.can_overwatch(data, idx) {
+            self.units[idx].overwatch = false;
+        }
+        self.refresh_move_tiles();
+    }
+
+    /// TU cost of a snap shot with `unit_idx`'s equipped ranged firearm, or `None` if their weapon
+    /// cannot take ranged snap reaction shots.
+    pub fn snap_shot_cost(&self, data: &GameData, unit_idx: usize) -> Option<i32> {
+        let u = self.units.get(unit_idx)?;
+        let wd = data.weapons.get(u.weapon)?;
+        comfortable_range(wd.cat)?;
+        let it = data.item(wd.game, wd.item);
+        let acc = it.acc[ShotMode::Snap.idx()] as i32;
+        if acc <= 0 {
+            return None;
+        }
+        Some(tu_cost(u.max_tu as i32, it.tu[ShotMode::Snap.idx()]))
+    }
+
+    /// True when `unit_idx` is alive, holds a ranged weapon with a Snap mode, has ammo (or an
+    /// infinite weapon), and holds enough TU to pay one snap shot.
+    pub fn can_overwatch(&self, data: &GameData, unit_idx: usize) -> bool {
+        let Some(cost) = self.snap_shot_cost(data, unit_idx) else { return false };
+        let u = &self.units[unit_idx];
+        let wd = &data.weapons[u.weapon];
+        u.alive && u.tu >= cost as f32 && (wd.infinite || u.ammo > 0)
+    }
+
+    /// Toggle symmetric `OVERWATCH` for a player soldier (`'O'` key or HUD button).
+    pub(super) fn toggle_overwatch(&mut self, data: &GameData, unit_idx: usize) {
+        if self.phase != Phase::Player || unit_idx >= self.units.len() {
+            return;
+        }
+        if !self.units[unit_idx].alive || self.units[unit_idx].side != Side::Player {
+            return;
+        }
+        if self.units[unit_idx].overwatch {
+            self.units[unit_idx].overwatch = false;
+            let name = self.units[unit_idx].name.clone();
+            self.log(format!("{} OFF OVERWATCH.", name), DIM);
+        } else if self.can_overwatch(data, unit_idx) {
+            self.units[unit_idx].overwatch = true;
+            let name = self.units[unit_idx].name.clone();
+            self.log(format!("{} ON OVERWATCH.", name), AMBER);
+        } else {
+            self.log("NOT ENOUGH TU OR AMMO FOR OVERWATCH.", DIM);
+        }
     }
 
     pub(super) fn execute_psi_probe(&mut self, g: &mut Game, user_idx: usize, target_idx: usize) {
@@ -387,6 +456,8 @@ impl Battle {
             return;
         }
         self.units[user_idx].tu -= 25.0;
+        if !self.can_overwatch(&g.data, user_idx) { self.units[user_idx].overwatch = false; }
+        self.refresh_move_tiles();
         g.audio.play_psi();
         self.probed_alien = Some(target_idx);
         let t = &self.units[target_idx];
@@ -403,6 +474,8 @@ impl Battle {
             return;
         }
         self.units[user_idx].tu -= 25.0;
+        if !self.can_overwatch(&g.data, user_idx) { self.units[user_idx].overwatch = false; }
+        self.refresh_move_tiles();
         g.audio.play_psi();
         let u = &self.units[user_idx];
         let t = &self.units[target_idx];
@@ -432,6 +505,8 @@ impl Battle {
             return;
         }
         self.units[user_idx].tu -= 25.0;
+        if !self.can_overwatch(&g.data, user_idx) { self.units[user_idx].overwatch = false; }
+        self.refresh_move_tiles();
         g.audio.play_psi();
         let u = &self.units[user_idx];
         let t = &self.units[target_idx];
@@ -596,32 +671,40 @@ impl Battle {
     }
 
     pub(super) fn throw_grenade(&mut self, g: &mut Game, idx: usize, tx: i32, ty: i32) {
+        self.flush_move_visuals(g);
         if idx >= self.units.len() { return; }
         if self.units[idx].grenades == 0 { self.log("NO GRENADES LEFT.", DIM); return; }
         let cost = (self.units[idx].max_tu / 4.0).max(1.0);
         if self.units[idx].tu < cost { self.log("NOT ENOUGH TU TO THROW.", DIM); return; }
-        let dist = ((tx as f32 - self.units[idx].x).powi(2) + (ty as f32 - self.units[idx].y).powi(2)).sqrt();
+        let (dx, dy) = (tx as f32 - self.units[idx].x, ty as f32 - self.units[idx].y);
+        let dist = (dx * dx + dy * dy).sqrt();
         if dist > 12.0 { self.log("TARGET OUT OF THROWING RANGE.", DIM); return; }
+        if dist > 1e-4 { self.units[idx].facing = facing_angle(dx, dy); }
         self.units[idx].tu -= cost;
         self.units[idx].grenades -= 1;
+        if !self.can_overwatch(&g.data, idx) { self.units[idx].overwatch = false; }
         self.log("FRAG GRENADE THROWN.", CYAN);
         self.explode(g, tx, ty, 64, 2, Some(idx));
     }
 
     pub(super) fn throw_smoke(&mut self, g: &mut Game, idx: usize, tx: i32, ty: i32) {
+        self.flush_move_visuals(g);
         if idx >= self.units.len() { return; }
         if self.units[idx].smoke_grenades == 0 { self.log("NO SMOKE CANISTERS LEFT.", DIM); return; }
         let cost = (self.units[idx].max_tu / 4.0).max(1.0);
         if self.units[idx].tu < cost { self.log("NOT ENOUGH TU TO THROW.", DIM); return; }
-        let dist = ((tx as f32 - self.units[idx].x).powi(2) + (ty as f32 - self.units[idx].y).powi(2)).sqrt();
+        let (dx, dy) = (tx as f32 - self.units[idx].x, ty as f32 - self.units[idx].y);
+        let dist = (dx * dx + dy * dy).sqrt();
         if dist > 12.0 { self.log("TARGET OUT OF THROWING RANGE.", DIM); return; }
+        if dist > 1e-4 { self.units[idx].facing = facing_angle(dx, dy); }
         self.units[idx].tu -= cost;
         self.units[idx].smoke_grenades -= 1;
+        if !self.can_overwatch(&g.data, idx) { self.units[idx].overwatch = false; }
         self.log("DEPLOYED TACTICAL SMOKE SCREEN!", CYAN);
         self.explode(g, tx, ty, 48, 5, Some(idx));
     }
 
-    pub(super) fn use_trauma_kit(&mut self, idx: usize) {
+    pub(super) fn use_trauma_kit(&mut self, data: &GameData, idx: usize) {
         if idx >= self.units.len() { return; }
         let u = &mut self.units[idx];
         if u.medkits == 0 || u.tu < 10.0 { return; }
@@ -629,6 +712,8 @@ impl Battle {
         u.tu -= 10.0;
         u.hp = (u.hp + 12).min(u.max_hp);
         u.wounds = (u.wounds - 1).max(0);
+        if !self.can_overwatch(data, idx) { self.units[idx].overwatch = false; }
+        self.refresh_move_tiles();
     }
 
     pub(super) fn alien_fire(&mut self, g: &mut Game, ai: usize, ti: usize) {
@@ -644,9 +729,15 @@ impl Battle {
     pub(super) fn update_ai(&mut self, g: &mut Game, dt: f32) {
         if self.phase != Phase::Alien { return; }
         self.alien_timer += dt;
-        let any_path = self.units.iter().any(|u| u.side == Side::Alien && u.alive && !u.path.is_empty());
+        let any_path = self.units.iter().any(|u| u.side == Side::Alien && !u.path.is_empty());
         if any_path { return; }
         if self.alien_step >= self.units.len() {
+            // Any alive non-panicked alien finishing its turn with snap-shot TU enters OVERWATCH.
+            for idx in 0..self.units.len() {
+                if self.units[idx].side == Side::Alien && self.units[idx].alive && self.can_overwatch(&g.data, idx) {
+                    self.units[idx].overwatch = true;
+                }
+            }
             self.start_player_turn(g);
             return;
         }
@@ -654,7 +745,9 @@ impl Battle {
         self.alien_timer = 0.0;
         let i = self.alien_step;
         self.alien_step += 1;
-        if i >= self.units.len() || !self.units[i].alive || self.units[i].side != Side::Alien { return; }
+        if i >= self.units.len() || !self.units[i].alive || self.units[i].side != Side::Alien || self.units[i].tu <= 0.0 {
+            return;
+        }
         // nearest living soldier in line of sight
         let mut best: Option<(usize, f32)> = None;
         for j in 0..self.units.len() {
@@ -678,19 +771,23 @@ impl Battle {
                     self.units[ti].morale = (self.units[ti].morale - bm * 10).clamp(0, 100);
                     self.log(format!("{} IS ROUTED!", self.units[ti].name), ui::RED);
                     self.check_unit_panic(g, ti);
+                    if self.can_overwatch(&g.data, i) { self.units[i].overwatch = true; }
                     return;
                 }
             }
             if ak.melee > 25 && dist <= 1.7 {
                 let dummy = g.data.weapons[0].clone();
                 self.damage_unit(g, ti, i, &dummy);
+                if self.units[i].alive && self.can_overwatch(&g.data, i) { self.units[i].overwatch = true; }
                 return;
             }
             if dist > 1.6 && self.units[i].tu >= 12.0 && { let n = self.units[i].name.clone(); self.dice.check(&n, "alien moves closer", 40) } {
                 let from = (self.units[i].x.round() as i32, self.units[i].y.round() as i32);
-                let path = self.path_to(from, (self.units[ti].x.round() as i32, self.units[ti].y.round() as i32), self.units[i].tu * 0.6);
-                if path.len() > 1 {
-                    self.units[i].path = path.into_iter().take(3).collect();
+                let path = self.path_toward(from, (self.units[ti].x.round() as i32, self.units[ti].y.round() as i32), self.units[i].tu * 0.6);
+                if !path.is_empty() {
+                    let steps: Vec<(i32, i32)> = path.into_iter().take(3).collect();
+                    self.start_move(&g.data, i, &steps);
+                    if self.units[i].alive && self.can_overwatch(&g.data, i) { self.units[i].overwatch = true; }
                     return;
                 }
             }
@@ -706,73 +803,269 @@ impl Battle {
                 }).map(|u| (u.x.round() as i32, u.y.round() as i32));
             if let Some((tx, ty)) = target {
                 let from = (self.units[i].x.round() as i32, self.units[i].y.round() as i32);
-                let path = self.path_to(from, (tx, ty), self.units[i].tu);
-                if !path.is_empty() { self.units[i].path = path.into_iter().take(4).collect(); }
+                let path = self.path_toward(from, (tx, ty), self.units[i].tu);
+                if !path.is_empty() {
+                    let steps: Vec<(i32, i32)> = path.into_iter().take(4).collect();
+                    self.start_move(&g.data, i, &steps);
+                }
             }
+        }
+        if self.units[i].alive && self.can_overwatch(&g.data, i) {
+            self.units[i].overwatch = true;
         }
     }
 
+    /// Pure window-free movement and symmetric `OVERWATCH` reaction-fire resolution.
+    /// Steps tile-by-tile along `path`, deducting `walk_cost`, updating `facing_angle`, updating
+    /// visibility, and allowing up to `2` distinct opposing `overwatch` units with line of sight,
+    /// snap-shot TU/ammo, and `reactor_score > mover_score` (sorted descending by reaction score)
+    /// to fire via `resolve_shot(..., ShotMode::Snap)`. Stops immediately if `mover` is killed or
+    /// knocked unconscious mid-path.
+    pub fn resolve_move(&mut self, data: &GameData, mover: usize, path: &[(i32, i32)]) -> Vec<MoveEvent> {
+        let mut ev = Vec::new();
+        if mover >= self.units.len() || !self.units[mover].alive || path.is_empty() {
+            return ev;
+        }
+        self.units[mover].path.clear();
+        self.units[mover].vis_pos = None;
+        self.units[mover].vis_facing = None;
+        self.units[mover].vis_reactions.clear();
+
+        let mut prev = (self.units[mover].x.round() as i32, self.units[mover].y.round() as i32);
+        for &(tx, ty) in path {
+            if !self.can_step_between(prev, tx, ty) {
+                ev.push(MoveEvent::Stopped { unit: mover, at: prev });
+                break;
+            }
+            let cost = self.walk_cost(tx, ty, prev);
+            if self.units[mover].tu < cost {
+                ev.push(MoveEvent::Stopped { unit: mover, at: prev });
+                break;
+            }
+            let facing = facing_angle((tx - prev.0) as f32, (ty - prev.1) as f32);
+            self.units[mover].x = tx as f32;
+            self.units[mover].y = ty as f32;
+            self.units[mover].facing = facing;
+            self.units[mover].tu -= cost;
+            self.units[mover].moved_this_turn += cost;
+            if !self.can_overwatch(data, mover) {
+                self.units[mover].overwatch = false;
+            }
+            self.compute_visibility();
+            ev.push(MoveEvent::Step {
+                unit: mover,
+                to: (tx, ty),
+                tu_left: self.units[mover].tu,
+                facing,
+            });
+            prev = (tx, ty);
+
+            // Symmetric OVERWATCH reaction fire: sort eligible opposing overwatch reactors by
+            // descending reaction score (`reactions * tu / max_tu`), up to 2 distinct reactors per step.
+            let mover_score = reaction_score(&self.units[mover]);
+            let mover_side = self.units[mover].side;
+            let mut candidates: Vec<(usize, i32)> = Vec::new();
+            for i in 0..self.units.len() {
+                if i == mover || !self.units[i].alive || self.units[i].side == mover_side {
+                    continue;
+                }
+                if !self.units[i].overwatch || !self.can_overwatch(data, i) {
+                    continue;
+                }
+                let score = reaction_score(&self.units[i]);
+                if score <= mover_score {
+                    continue;
+                }
+                let (rx, ry) = self.square_of(i);
+                if !self.los(rx, ry, tx, ty) {
+                    continue;
+                }
+                if self.shot_odds(data, i, mover, ShotMode::Snap).blocked {
+                    continue;
+                }
+                candidates.push((i, score));
+            }
+            candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+            let mut fired_count = 0usize;
+            for (reactor, _) in candidates {
+                if fired_count >= 2 || !self.units[mover].alive {
+                    break;
+                }
+                if !self.units[reactor].alive
+                    || !self.units[reactor].overwatch
+                    || !self.can_overwatch(data, reactor)
+                    || self.shot_odds(data, reactor, mover, ShotMode::Snap).blocked
+                {
+                    continue;
+                }
+                let shot_events = self.resolve_shot(data, reactor, mover, ShotMode::Snap);
+                if shot_events.iter().any(|e| matches!(e, ShotEvent::Fired { .. })) {
+                    fired_count += 1;
+                    self.reaction_shots += 1;
+                    self.units[reactor].reaction_used = true;
+                    if !self.can_overwatch(data, reactor) {
+                        self.units[reactor].overwatch = false;
+                    }
+                    ev.push(MoveEvent::ReactionShot {
+                        reactor,
+                        mover,
+                        events: shot_events,
+                    });
+                }
+            }
+
+            if !self.units[mover].alive {
+                self.compute_visibility();
+                ev.push(MoveEvent::Stopped { unit: mover, at: (tx, ty) });
+                break;
+            }
+        }
+        ev
+    }
+
+    /// Resolves `path` immediately via `resolve_move` and queues smooth visual walking + reaction
+    /// shot playback for `update_units(dt)`.
+    pub(super) fn start_move(&mut self, data: &GameData, idx: usize, path: &[(i32, i32)]) -> Vec<MoveEvent> {
+        if idx >= self.units.len() || !self.units[idx].alive || path.is_empty() {
+            return Vec::new();
+        }
+        let start_xy = (self.units[idx].x, self.units[idx].y);
+        let events = self.resolve_move(data, idx, path);
+        let mut steps = Vec::new();
+        let mut reactions = Vec::new();
+        let mut last_sq = (start_xy.0.round() as i32, start_xy.1.round() as i32);
+        for e in &events {
+            match e {
+                MoveEvent::Step { to, .. } => {
+                    last_sq = *to;
+                    steps.push(*to);
+                }
+                MoveEvent::ReactionShot { reactor, events: sev, .. } => {
+                    reactions.push((last_sq, *reactor, sev.clone()));
+                }
+                MoveEvent::Stopped { .. } => {}
+            }
+        }
+        if !steps.is_empty() {
+            let first = steps[0];
+            let u = &mut self.units[idx];
+            u.vis_pos = Some(start_xy);
+            u.vis_facing = Some(facing_angle(first.0 as f32 - start_xy.0, first.1 as f32 - start_xy.1));
+            u.path = steps;
+            u.vis_reactions = reactions;
+        }
+        self.refresh_move_tiles();
+        events
+    }
+
+    pub(super) fn order_move(&mut self, g: &mut Game, idx: usize, gx: i32, gy: i32) {
+        self.flush_move_visuals(g);
+        let (from, tu) = match self.units.get(idx) {
+            Some(u) if u.alive => ((u.x.round() as i32, u.y.round() as i32), u.tu),
+            _ => return,
+        };
+        let path = self.path_to(from, (gx, gy), tu);
+        if path.is_empty() {
+            self.log("NO ROUTE WITH THE TU REMAINING.", DIM);
+            return;
+        }
+        self.start_move(&g.data, idx, &path);
+    }
+
+    /// Completes any pending move visual animations and plays unplayed reaction-fire effects before
+    /// starting a new action or ending a turn.
+    pub(super) fn flush_move_visuals(&mut self, g: &mut Game) {
+        let mut any_flushed = false;
+        for i in 0..self.units.len() {
+            if !self.units[i].path.is_empty() || !self.units[i].vis_reactions.is_empty() || self.units[i].vis_pos.is_some() {
+                any_flushed = true;
+                self.units[i].path.clear();
+                self.units[i].vis_pos = None;
+                self.units[i].vis_facing = None;
+                let pending = std::mem::take(&mut self.units[i].vis_reactions);
+                for (sq, reactor, sev) in pending {
+                    // Temporarily place mover's visual pos at `sq` and aim reactor's visual facing at `sq`.
+                    self.units[i].vis_pos = Some((sq.0 as f32, sq.1 as f32));
+                    let prev_rfacing = self.units[reactor].vis_facing;
+                    let (rx, ry) = self.units[reactor].draw_xy();
+                    self.units[reactor].vis_facing = Some(facing_angle(sq.0 as f32 - rx, sq.1 as f32 - ry));
+                    let rname = self.units[reactor].name.clone();
+                    self.log(format!("{} REACTION FIRE!", rname), AMBER);
+                    self.play_shot(g, &sev);
+                    self.units[reactor].vis_facing = prev_rfacing;
+                }
+                self.units[i].vis_pos = None;
+            }
+        }
+        if any_flushed {
+            self.refresh_move_tiles();
+            self.check_end();
+        }
+    }
+
+    /// Pure visual playback of unit timers and resolved movement paths (`resolve_move` already
+    /// updated rule positions, TU, visibility, and dice).
     pub(super) fn update_units(&mut self, g: &mut Game, dt: f32) {
         for i in 0..self.units.len() {
-            if !self.units[i].alive { self.units[i].death_t += dt; continue; }
+            if !self.units[i].alive && self.units[i].path.is_empty() {
+                self.units[i].death_t += dt;
+                continue;
+            }
             self.units[i].anim_phase += dt * 7.0;
             self.units[i].muzzle = (self.units[i].muzzle - dt).max(0.0);
             self.units[i].shot_flash = (self.units[i].shot_flash - dt).max(0.0);
             self.units[i].hit_flash = (self.units[i].hit_flash - dt).max(0.0);
-            if self.units[i].path.is_empty() { continue; }
+            if self.units[i].path.is_empty() {
+                self.units[i].vis_pos = None;
+                self.units[i].vis_facing = None;
+                continue;
+            }
             let (tx, ty) = self.units[i].path[0];
-            let ux = self.units[i].x; let uy = self.units[i].y;
-            let dx = tx as f32 - ux; let dy = ty as f32 - uy;
+            let (ux, uy) = self.units[i].draw_xy();
+            let dx = tx as f32 - ux;
+            let dy = ty as f32 - uy;
             let dist = (dx * dx + dy * dy).sqrt();
             let speed = 3.1;
             if dist <= speed * dt {
-                let prev = (ux.round() as i32, uy.round() as i32);
-                self.units[i].x = tx as f32; self.units[i].y = ty as f32;
-                self.units[i].facing = dy.atan2(dx);
+                self.units[i].vis_pos = Some((tx as f32, ty as f32));
+                if dist > 1e-4 {
+                    self.units[i].vis_facing = Some(facing_angle(dx, dy));
+                }
                 self.units[i].path.remove(0);
-                let cost = self.walk_cost(tx, ty, prev);
-                if self.units[i].tu >= cost { self.units[i].tu -= cost; } else { self.units[i].tu = 0.0; }
-                self.units[i].moved_this_turn += cost;
-                if self.units[i].path.is_empty() { self.compute_visibility(); }
-                if self.units[i].side == Side::Player && self.phase == Phase::Player {
-                    self.opportunity_fire(g, i);
+                // Play any reaction shots that triggered on entering `(tx, ty)`.
+                let mut k = 0;
+                let mut pending_here = Vec::new();
+                while k < self.units[i].vis_reactions.len() {
+                    if self.units[i].vis_reactions[k].0 == (tx, ty) {
+                        let (_, reactor, sev) = self.units[i].vis_reactions.remove(k);
+                        pending_here.push((reactor, sev));
+                    } else {
+                        k += 1;
+                    }
+                }
+                let had_reactions = !pending_here.is_empty();
+                for (reactor, sev) in pending_here {
+                    let prev_rfacing = self.units[reactor].vis_facing;
+                    let (rx, ry) = self.units[reactor].draw_xy();
+                    self.units[reactor].vis_facing = Some(facing_angle(tx as f32 - rx, ty as f32 - ry));
+                    let rname = self.units[reactor].name.clone();
+                    self.log(format!("{} REACTION FIRE!", rname), AMBER);
+                    self.play_shot(g, &sev);
+                    self.units[reactor].vis_facing = prev_rfacing;
+                }
+                if self.units[i].path.is_empty() {
+                    self.units[i].vis_pos = None;
+                    self.units[i].vis_facing = None;
+                    self.refresh_move_tiles();
+                    if had_reactions || !self.units[i].alive {
+                        self.check_end();
+                    }
                 }
             } else {
-                self.units[i].x += dx / dist * speed * dt;
-                self.units[i].y += dy / dist * speed * dt;
-                self.units[i].facing = dy.atan2(dx);
+                self.units[i].vis_pos = Some((ux + dx / dist * speed * dt, uy + dy / dist * speed * dt));
+                self.units[i].vis_facing = Some(facing_angle(dx, dy));
             }
-        }
-    }
-
-    pub(super) fn opportunity_fire(&mut self, g: &mut Game, mover: usize) {
-        if mover >= self.units.len() || !self.units[mover].alive { return; }
-        let mover_score = reaction_score(&self.units[mover]);
-        let mover_side = self.units[mover].side;
-        let mx = self.units[mover].x.round() as i32;
-        let my = self.units[mover].y.round() as i32;
-        for _ in 0..2 {
-            let mut best: Option<(usize, i32)> = None;
-            for i in 0..self.units.len() {
-                if self.units[i].side == mover_side || !self.units[i].alive { continue; }
-                let score = reaction_score(&self.units[i]);
-                if score <= mover_score { continue; }
-                let wd = &g.data.weapons[self.units[i].weapon];
-                let it = g.data.item(wd.game, wd.item);
-                let snap = it.tu[1] as i32;
-                let cost = tu_cost(self.units[i].max_tu as i32, snap as u8);
-                if self.units[i].tu < cost as f32 { continue; }
-                if !wd.infinite && self.units[i].ammo <= 0 { continue; }
-                let x = self.units[i].x.round() as i32;
-                let y = self.units[i].y.round() as i32;
-                if !self.los(x, y, mx, my) { continue; }
-                if best.map(|b| score > b.1).unwrap_or(true) { best = Some((i, score)); }
-            }
-            let Some((shooter, _)) = best else { break };
-            self.log(format!("{} REACTION FIRE!", self.units[shooter].name), AMBER);
-            self.reaction_shots += 1;
-            if !self.fire(g, shooter, mover, ShotMode::Snap) { break; }
-            if !self.units[mover].alive { break; }
         }
     }
 
@@ -855,10 +1148,11 @@ impl Battle {
         if is_key_pressed(KeyCode::Key1) { self.mode = ShotMode::Auto; }
         if is_key_pressed(KeyCode::Key2) { self.mode = ShotMode::Snap; }
         if is_key_pressed(KeyCode::Key3) { self.mode = ShotMode::Aimed; }
-        if is_key_pressed(KeyCode::K) { self.kneel(self.selected); }
+        if is_key_pressed(KeyCode::K) { self.kneel(&g.data, self.selected); }
+        if is_key_pressed(KeyCode::O) { g.audio.play_click(); self.toggle_overwatch(&g.data, self.selected); }
         if is_key_pressed(KeyCode::Space) { self.end_player_turn(g); }
         if is_key_pressed(KeyCode::R) { self.reload_selected(g); }
-        if is_key_pressed(KeyCode::H) { self.use_trauma_kit(self.selected); }
+        if is_key_pressed(KeyCode::H) { self.use_trauma_kit(&g.data, self.selected); }
         if is_key_pressed(KeyCode::G) { let h = self.hover; self.throw_grenade(g, self.selected, h.0, h.1); }
         if is_key_pressed(KeyCode::V) || (is_key_down(KeyCode::LeftShift) && is_key_pressed(KeyCode::G)) { let h = self.hover; self.throw_smoke(g, self.selected, h.0, h.1); }
         if is_key_pressed(KeyCode::Q) { self.cam_yaw -= 0.22; }
@@ -877,7 +1171,7 @@ impl Battle {
                     if self.units[i].side == Side::Player { self.selected = i; self.refresh_move_tiles(); }
                 } else if self.phase == Phase::Player {
                     let sel = self.selected;
-                    self.order_move(sel, self.hover.0, self.hover.1);
+                    self.order_move(g, sel, self.hover.0, self.hover.1);
                 }
             }
         }
@@ -895,8 +1189,14 @@ impl Battle {
                         if in_bounds(hx, hy) {
                             let cost = tu_cost(self.units[sel].max_tu as i32, g.data.item(wd.game, wd.item).tu[1]);
                             if self.units[sel].tu >= cost as f32 && (self.units[sel].ammo > 0 || wd.infinite) {
+                                self.flush_move_visuals(g);
+                                let (dx, dy) = (hx as f32 - self.units[sel].x, hy as f32 - self.units[sel].y);
+                                if dx.abs() > 1e-4 || dy.abs() > 1e-4 {
+                                    self.units[sel].facing = facing_angle(dx, dy);
+                                }
                                 self.units[sel].tu -= cost as f32;
                                 if !wd.infinite { self.units[sel].ammo -= 1; }
+                                if !self.can_overwatch(&g.data, sel) { self.units[sel].overwatch = false; }
                                 self.shots_fired += 1;
                                 let a = self.muzzle_pos(sel);
                                 let b = world_pos(hx as f32, hy as f32, tile_at(self, hx, hy).h);
@@ -918,10 +1218,10 @@ impl Battle {
         }
         if self.end_turn_clicked { self.end_turn_clicked = false; g.audio.play_click(); self.end_player_turn(g); }
         if self.reload_clicked { self.reload_clicked = false; g.audio.play_click(); self.reload_selected(g); }
-        if self.kneel_clicked { self.kneel_clicked = false; g.audio.play_click(); self.kneel(self.selected); }
+        if self.kneel_clicked { self.kneel_clicked = false; g.audio.play_click(); self.kneel(&g.data, self.selected); }
         if self.grenade_clicked { self.grenade_clicked = false; g.audio.play_click(); let h = self.hover; self.throw_grenade(g, self.selected, h.0, h.1); }
         if self.smoke_clicked { self.smoke_clicked = false; g.audio.play_click(); let h = self.hover; self.throw_smoke(g, self.selected, h.0, h.1); }
-        if self.medkit_clicked { self.medkit_clicked = false; g.audio.play_click(); self.use_trauma_kit(self.selected); }
+        if self.medkit_clicked { self.medkit_clicked = false; g.audio.play_click(); self.use_trauma_kit(&g.data, self.selected); }
     }
 
     pub(super) fn reload_selected(&mut self, g: &mut Game) {
@@ -936,6 +1236,8 @@ impl Battle {
         self.units[i].tu -= 15.0;
         self.units[i].ammo = (self.units[i].ammo + need).min(clip);
         self.units[i].spare -= 1;
+        if !self.can_overwatch(&g.data, i) { self.units[i].overwatch = false; }
+        self.refresh_move_tiles();
         g.audio.play_reload();
         self.log("RELOADED.", CYAN);
     }
@@ -950,7 +1252,7 @@ impl Battle {
                     st.stage = 1;
                     st.t = 0.0;
                     self.selected = 0;
-                    self.order_move(0, 7, 12);
+                    self.order_move(g, 0, 7, 12);
                 }
             }
             1 => {

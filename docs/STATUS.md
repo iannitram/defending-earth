@@ -34,6 +34,12 @@ See `ROADMAP.md`.
 
 **2026-12-18 (Wave 2 — 2 m grid, fire, Glow & 24-lamp arbitration):** zero-warning compiler cleanup (`Cargo.toml` unused `serde` removed; targeted `#[allow(dead_code)]` in `src/sky.rs` for `lightlab`), Job `K1_two_metre_squares` (`TILE = 2.0`, `RULE_SQUARE_M = 1.65` preserving stray-shot spread and rule dice bit-identically, `1.80 m` standing box soldier height, `42.0 m` shadow-map radius), modular `src/tactical/{actions,scene,lighting,hud}.rs` split, and Graphics Phase 3 Jobs `G3_fire` (`--fx fire`) and `G4_glow` (`--fx glow`) with deterministic 24-lamp priority arbitration, per-battle `1.5 m` panning hysteresis, and night gain-hold saturation calibration (`src/fx_lights.rs`). `cargo check --all-targets` and `cargo build --release --all-targets` compile with **0 warnings**, and **42 unit tests** pass.
 
+**2026-12-18 (Wave 3 — Package 0 Slices 2 & 3, G5 measured skies, R1 ribbons & S1 size checks):**
+- **Package 0 Slice 2 (`src/tactical.rs`, `src/tactical/*`):** unified `facing_angle(dx, dy) = dx.atan2(dy)` and `facing_forward` with right-handed front/left/right/rear armour arcs, shared 8-direction `can_step_between` across `path_to`, full 8-direction Dijkstra `reachable` (no `.take(90)` truncation), symmetric `OVERWATCH` (`Unit.overwatch`, key `O`, HUD button & `OW` badges, alien end-of-turn snap overwatch), and pure window-free `Battle::resolve_move` routing up to 2 distinct descending-score overwatch reaction shots per step through `resolve_shot(ShotMode::Snap)` with smooth `draw_xy`/`draw_facing`/`draw_alive` visual walk playback.
+- **Package 0 Slice 3 (`src/tactical.rs`):** pure window-free `Battle::resolve_turn_start` for wound bleed, deduplicated fire burn, `+15` morale recovery, `unit_in_steadying_light` + `apply_fear_turn_hook` + `apply_bond_turn_hook`, and `"panic hold"` rolls (`morale < 50`).
+- **Graphics Phase 3 complete (`G5_skies`):** `overcast`, `storm`, and full-moon `night` measured from CC0 Poly Haven 2k EXRs (`overcast_soil_puresky`, `mud_road_puresky`, `kloppenheim_02_puresky`) via `source_assets/blender/sky/make_photo_looks.py` (`photo_states.json`, `assets/sky/looks.txt`) and wired in `src/gfx.rs` with moon-phase dimming and `state_look_hand` fallback.
+- **Design & scale verification (`R1_ribbons`, `S1_size_checks`):** all 11 ribbons × 5 levels + 4 ribbon boards (`source_assets/ribbons/ribbons.json`, `build.py`, `sheet.md`, `rounds.md`) and automated model-size verification (`source_assets/scale/check_sizes.py`, `size_report.md` — 13 `size*.json` passing). **52 unit tests** passing with **0 compiler warnings**.
+
 ## Third lore session (2026-11-13)
 
 - **Held and written down.** The decisions are in `LORE.md` under "Third
@@ -339,14 +345,11 @@ See `ROADMAP.md`.
 - The Moon is not drawn. The final assault's marker sits on Earth and the
   battle is an ordinary one. The win screen says the Seed is dead, but the
   decided ending is a vote (the Registrar cannot be killed).
-- Rule bugs verified in `src/` (queued for Package 0 Slices 2–5 and Package 1):
-  `order_move` writes `facing = dy.atan2(dx)` while armour facing and
-  flashlights read `(sin, cos)` (90° off); `monthly_tick` zeroes `n.funding`
-  before recording `last_delta` on separate terms; ground right-click with
-  `Cannon`/`Launcher` calls `explode` without LOF or a hit roll;
-  `opportunity_fire` stops checking defenders after the first miss while
-  allowing repeat shots across tiles; stun tests `max_hp` in `hit_unit` vs `hp`
-  in `kill_unit`/`finalize`; and studied captives stay in `captured_aliens`.
+- Rule bugs remaining in `src/` (queued for Wave 4 — Package 0 Slices 4–5 and Package 1; facing unification and symmetric `OVERWATCH` reaction fire resolved in Wave 3):
+  `monthly_tick` zeroes `n.funding` before recording `last_delta` on separate
+  terms; ground right-click with `Cannon`/`Launcher` calls `explode` without LOF
+  or a hit roll; stun tests `max_hp` in `hit_unit` vs `hp` in
+  `kill_unit`/`finalize`; and studied captives stay in `captured_aliens`.
 - Battles still get the old stepped screen-edge darkening and scan lines
   drawn over them (`ui::vignette`, `scanlines` in `src/main.rs`), on top of
   the new lens.

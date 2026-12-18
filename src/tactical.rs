@@ -83,6 +83,26 @@ pub struct Unit {
     /// one-attempt-per-turn cap (reaction shots chain while TU lasts).
     pub reaction_used: bool,
     pub mind_controlled: bool,
+    /// True when placed on OVERWATCH to answer enemy movement with snap reaction fire.
+    pub overwatch: bool,
+    /// Drawing only: interpolated position while playing back a resolved move.
+    pub(super) vis_pos: Option<(f32, f32)>,
+    /// Drawing only: interpolated facing while playing back a resolved move.
+    pub(super) vis_facing: Option<f32>,
+    /// Drawing only: reaction shots queued to play as visual movement reaches each square.
+    pub(super) vis_reactions: Vec<((i32, i32), usize, Vec<ShotEvent>)>,
+}
+
+impl Unit {
+    pub(super) fn draw_xy(&self) -> (f32, f32) {
+        self.vis_pos.unwrap_or((self.x, self.y))
+    }
+    pub(super) fn draw_facing(&self) -> f32 {
+        self.vis_facing.unwrap_or(self.facing)
+    }
+    pub(super) fn draw_alive(&self) -> bool {
+        self.alive || !self.path.is_empty()
+    }
 }
 
 #[derive(Clone)]
@@ -203,6 +223,17 @@ pub(super) fn tile_idx(x: i32, y: i32) -> usize { (y * TW + x) as usize }
 pub(super) fn in_bounds(x: i32, y: i32) -> bool { x >= 0 && y >= 0 && x < TW && y < TH }
 pub(super) fn tile_at(b: &Battle, x: i32, y: i32) -> &Tile { &b.tiles[tile_idx(x.clamp(0, TW - 1), y.clamp(0, TH - 1))] }
 pub(super) fn world_pos(x: f32, y: f32, h: i32) -> Vec3 { vec3(x * TILE, h as f32 * 0.62, y * TILE) }
+
+/// Facing angle in radians for a 2D map vector `(dx, dy)` (`+x` East, `+y` South / `+Z`).
+/// Matches 3D forward vector `(facing.sin(), 0.0, facing.cos())` (`0` = `+y/+Z`, `PI/2` = `+x/+X`).
+pub fn facing_angle(dx: f32, dy: f32) -> f32 {
+    dx.atan2(dy)
+}
+
+/// Unit 2D forward vector `(fx, fy)` corresponding to `Unit.facing`.
+pub fn facing_forward(facing: f32) -> (f32, f32) {
+    (facing.sin(), facing.cos())
+}
 
 pub(super) fn hash2(x: i32, y: i32, seed: u32) -> u32 {
     let mut h = (x as u32).wrapping_mul(374761393) ^ (y as u32).wrapping_mul(668265263) ^ seed.wrapping_mul(2246822519);
@@ -775,6 +806,45 @@ pub struct Incident {
     pub harm: Harm,
 }
 
+/// Everything a movement order did, in order (`Battle::resolve_move`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum MoveEvent {
+    /// Unit entered `to`, leaving `tu_left` time units and facing `facing`.
+    Step { unit: usize, to: (i32, i32), tu_left: f32, facing: f32 },
+    /// An opposing unit on `OVERWATCH` took a snap reaction shot at `mover`.
+    ReactionShot { reactor: usize, mover: usize, events: Vec<ShotEvent> },
+    /// Movement stopped early (killed/stunned by reaction fire, blocked tile, or out of TU).
+    Stopped { unit: usize, at: (i32, i32) },
+}
+
+/// How a unit panics when it fails its `"panic hold"` roll at `morale < 50`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanicKind {
+    /// Roll 0: freezes in place (`tu = 0`).
+    Freeze,
+    /// Roll 1 or 2: panics / flees and loses the turn (`tu = 0`).
+    Flee,
+    /// Roll 3: goes berserk (`tu = 0`, `morale = (morale + 20).min(100)`).
+    Berserk,
+}
+
+/// Everything a side's turn-start resolution did, in order (`Battle::resolve_turn_start`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TurnEvent {
+    /// A unit under Reach mind control returned to the alien side (`-30` morale).
+    MindControlEnded { unit: usize, morale_left: i32 },
+    /// Open wounds bled `1` HP per wound.
+    WoundBled { unit: usize, wounds: i32, damage: i32, hp_left: i32 },
+    /// Standing on a burning square dealt `damage` (once per unit per turn) and `-8` morale.
+    FireBurned { unit: usize, at: (i32, i32), damage: i32, hp_left: i32 },
+    /// Turn-start `+15` morale recovery (clamped to `100`).
+    MoraleRecovered { unit: usize, before: i32, after: i32 },
+    /// A unit died from wound bleed or fire burn at turn start.
+    Died { unit: usize },
+    /// A unit with `morale < 50` failed its `"panic hold"` roll (`hold_odds = morale * 2`).
+    Panicked { unit: usize, kind: PanicKind },
+}
+
 impl Battle {
     pub(super) fn log(&mut self, text: impl Into<String>, color: Color) {
         self.log.push((text.into(), color, 0.0));
@@ -994,9 +1064,10 @@ impl Battle {
                 muzzle: 0.0, hit_flash: 0.0, death_t: 0.0, name: s.name.clone(), rank: s.rank, look: s.look,
                 alien_kind: 0, grenades: s.grenades, smoke_grenades: s.smoke_grenades, medkits: s.medkits, wounds: s.wounds,
                 soldier_idx: ci, kills: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false,
-                mind_controlled: false,
+                mind_controlled: false, overwatch: false,
+                vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
             };
-            u.facing = if spec.aliens.is_empty() { 0.0 } else { 0.2 };
+            u.facing = facing_angle(1.0, 0.0);
             b.units.push(u);
             k += 1;
         }
@@ -1006,7 +1077,7 @@ impl Battle {
             let (x, y) = aspa[ai];
             let ak = alien_def(&g.data, b.underwater, *kind, spec.tier);
             let mut u = Unit {
-                side: Side::Alien, x: x as f32, y: y as f32, facing: std::f32::consts::PI,
+                side: Side::Alien, x: x as f32, y: y as f32, facing: facing_angle(-1.0, 0.0),
                 hp: ak.hp, max_hp: ak.hp, tu: ak.tu as f32, max_tu: ak.tu as f32,
                 acc: ak.acc, reactions: ak.reactions, armor: 0,
                 armor_class: ak.armor_class, armor_cur: ak.armor_locs,
@@ -1020,7 +1091,8 @@ impl Battle {
                 anim_phase: b.fx.unit() * 6.28, muzzle: 0.0, hit_flash: 0.0, death_t: 0.0,
                 name: ak.name.to_string(), rank: 0, look: Look::random(&mut look_rng), alien_kind: *kind as usize,
                 grenades: 0, smoke_grenades: 0, medkits: 0, wounds: 0, soldier_idx: 0, kills: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false,
-                mind_controlled: false,
+                mind_controlled: false, overwatch: false,
+                vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
             };
             u.armor = ak.armor.min(255) as u8;
             b.units.push(u);
@@ -1155,100 +1227,210 @@ impl Battle {
         c
     }
 
-    pub(super) fn path_to(&self, start: (i32, i32), goal: (i32, i32), max_tu: f32) -> Vec<(i32, i32)> {
-        if !in_bounds(goal.0, goal.1) { return Vec::new(); }
+    /// Shared 8-direction step legality used by `path_to`, `reachable`, and `resolve_move`.
+    pub(super) fn can_step_between(&self, cur: (i32, i32), nx: i32, ny: i32) -> bool {
+        if !in_bounds(nx, ny) { return false; }
+        let dx = nx - cur.0;
+        let dy = ny - cur.1;
+        if (dx == 0 && dy == 0) || dx.abs() > 1 || dy.abs() > 1 { return false; }
+        let t = tile_at(self, nx, ny);
+        if t.obstacle != 0 || t.h >= 3 { return false; }
+        if dx != 0 && dy != 0 {
+            let a = tile_at(self, cur.0 + dx, cur.1);
+            let b = tile_at(self, cur.0, cur.1 + dy);
+            if a.obstacle != 0 || b.obstacle != 0 { return false; }
+        }
+        if self.unit_at(nx, ny).is_some() { return false; }
+        true
+    }
+
+    pub fn path_to(&self, start: (i32, i32), goal: (i32, i32), max_tu: f32) -> Vec<(i32, i32)> {
+        if !in_bounds(start.0, start.1) || !in_bounds(goal.0, goal.1) || start == goal || max_tu <= 0.0 {
+            return Vec::new();
+        }
         let gt = tile_at(self, goal.0, goal.1);
-        if gt.obstacle != 0 || gt.h >= 3 { return Vec::new(); }
-        if self.units.iter().any(|u| u.alive && u.side == Side::Alien && u.x.round() as i32 == goal.0 && u.y.round() as i32 == goal.1) { return Vec::new(); }
+        if gt.obstacle != 0 || gt.h >= 3 || self.unit_at(goal.0, goal.1).is_some() {
+            return Vec::new();
+        }
+        const N: usize = (TW * TH) as usize;
+        let mut dist = [f32::INFINITY; N];
+        let mut settled = [false; N];
+        let mut came = [(0i32, 0i32); N];
         let mut open = vec![start];
-        let mut came: std::collections::HashMap<(i32, i32), (i32, i32)> = std::collections::HashMap::new();
-        let mut cost: std::collections::HashMap<(i32, i32), f32> = std::collections::HashMap::new();
-        cost.insert(start, 0.0);
-        let mut iterations = 0;
-        while !open.is_empty() && iterations < 2000 {
-            iterations += 1;
+        dist[tile_idx(start.0, start.1)] = 0.0;
+        while !open.is_empty() {
             let mut best = 0;
-            let mut bestf = f32::MAX;
+            let mut bestf = f32::INFINITY;
             for (i, p) in open.iter().enumerate() {
-                let g = *cost.get(p).unwrap_or(&9999.0);
+                let g = dist[tile_idx(p.0, p.1)];
                 let h = ((p.0 - goal.0).abs() + (p.1 - goal.1).abs()) as f32;
-                if g + h < bestf { bestf = g + h; best = i; }
+                let f = g + h;
+                if f < bestf || (f == bestf && (p.1, p.0) < (open[best].1, open[best].0)) {
+                    bestf = f;
+                    best = i;
+                }
             }
             let cur = open.swap_remove(best);
+            let cidx = tile_idx(cur.0, cur.1);
+            if settled[cidx] { continue; }
+            settled[cidx] = true;
+            let base = dist[cidx];
+            if base > max_tu { continue; }
             if cur == goal {
                 let mut path = Vec::new();
                 let mut c = cur;
                 while c != start {
                     path.push(c);
-                    c = *came.get(&c).unwrap_or(&start);
+                    c = came[tile_idx(c.0, c.1)];
                 }
                 path.reverse();
-                let mut total = 0.0;
-                let mut prev = start;
-                for p in &path { total += self.walk_cost(p.0, p.1, prev); prev = *p; }
-                if total > max_tu { return Vec::new(); }
                 return path;
             }
             for (dx, dy) in [(-1,0),(1,0),(0,-1),(0,1),(-1,-1),(1,-1),(-1,1),(1,1)] {
-                let nx = cur.0 + dx; let ny = cur.1 + dy;
-                if !in_bounds(nx, ny) { continue; }
-                let t = tile_at(self, nx, ny);
-                if t.obstacle != 0 || t.h >= 3 { continue; }
-                if dx != 0 && dy != 0 {
-                    let a = tile_at(self, cur.0 + dx, cur.1);
-                    let b = tile_at(self, cur.0, cur.1 + dy);
-                    if a.obstacle != 0 || b.obstacle != 0 { continue; }
-                }
-                if self.units.iter().any(|u| u.alive && u.x.round() as i32 == nx && u.y.round() as i32 == ny) { continue; }
-                let nc = cost[&cur] + self.walk_cost(nx, ny, cur);
-                if nc < *cost.get(&(nx, ny)).unwrap_or(&9999.0) {
-                    cost.insert((nx, ny), nc);
-                    came.insert((nx, ny), cur);
-                    if !open.contains(&(nx, ny)) { open.push((nx, ny)); }
+                let (nx, ny) = (cur.0 + dx, cur.1 + dy);
+                if !self.can_step_between(cur, nx, ny) { continue; }
+                let nidx = tile_idx(nx, ny);
+                if settled[nidx] { continue; }
+                let nc = base + self.walk_cost(nx, ny, cur);
+                if nc <= max_tu && nc < dist[nidx] {
+                    dist[nidx] = nc;
+                    came[nidx] = cur;
+                    open.push((nx, ny));
                 }
             }
         }
         Vec::new()
     }
 
-    pub(super) fn reachable(&self, start: (i32, i32), tu: f32) -> Vec<(i32, i32)> {
-        let mut out = Vec::new();
-        let mut cost: std::collections::HashMap<(i32, i32), f32> = std::collections::HashMap::new();
+    /// Full-map 8-direction approach pathfinder for AI movement toward an occupied or distant
+    /// square `target`. Runs Dijkstra over the full 26x26 grid without a single-turn cutoff,
+    /// picks the reachable square closest in Euclidean distance to `target` (tie-broken by
+    /// shortest TU cost, then `(y, x)`), and returns the prefix of steps affordable within `max_tu`.
+    /// If `start` is already as close to `target` as any reachable unoccupied square, returns empty.
+    pub fn path_toward(&self, start: (i32, i32), target: (i32, i32), max_tu: f32) -> Vec<(i32, i32)> {
+        if !in_bounds(start.0, start.1) || !in_bounds(target.0, target.1) || start == target || max_tu <= 0.0 {
+            return Vec::new();
+        }
+        const N: usize = (TW * TH) as usize;
+        let mut dist = [f32::INFINITY; N];
+        let mut settled = [false; N];
+        let mut came = [(0i32, 0i32); N];
         let mut open = vec![start];
-        cost.insert(start, 0.0);
-        while let Some(cur) = open.pop() {
-            let base = *cost.get(&cur).unwrap_or(&9999.0);
-            for (dx, dy) in [(-1,0),(1,0),(0,-1),(0,1)] {
-                let nx = cur.0 + dx; let ny = cur.1 + dy;
-                if !in_bounds(nx, ny) { continue; }
-                let t = tile_at(self, nx, ny);
-                if t.obstacle != 0 || t.h >= 3 { continue; }
-                if self.units.iter().any(|u| u.alive && u.x.round() as i32 == nx && u.y.round() as i32 == ny) { continue; }
+        dist[tile_idx(start.0, start.1)] = 0.0;
+        let mut best_sq = start;
+        let mut best_d2 = (start.0 - target.0).pow(2) + (start.1 - target.1).pow(2);
+        let mut best_cost = 0.0f32;
+
+        while !open.is_empty() {
+            let mut best = 0;
+            let mut bestg = f32::INFINITY;
+            for (i, p) in open.iter().enumerate() {
+                let g = dist[tile_idx(p.0, p.1)];
+                if g < bestg || (g == bestg && (p.1, p.0) < (open[best].1, open[best].0)) {
+                    bestg = g;
+                    best = i;
+                }
+            }
+            let cur = open.swap_remove(best);
+            let cidx = tile_idx(cur.0, cur.1);
+            if settled[cidx] { continue; }
+            settled[cidx] = true;
+            let base = dist[cidx];
+
+            let d2 = (cur.0 - target.0).pow(2) + (cur.1 - target.1).pow(2);
+            if d2 < best_d2
+                || (d2 == best_d2 && base < best_cost)
+                || (d2 == best_d2 && base == best_cost && (cur.1, cur.0) < (best_sq.1, best_sq.0))
+            {
+                best_d2 = d2;
+                best_cost = base;
+                best_sq = cur;
+            }
+
+            for (dx, dy) in [(-1,0),(1,0),(0,-1),(0,1),(-1,-1),(1,-1),(-1,1),(1,1)] {
+                let (nx, ny) = (cur.0 + dx, cur.1 + dy);
+                if !self.can_step_between(cur, nx, ny) { continue; }
+                let nidx = tile_idx(nx, ny);
+                if settled[nidx] { continue; }
                 let nc = base + self.walk_cost(nx, ny, cur);
-                if nc <= tu && nc < *cost.get(&(nx, ny)).unwrap_or(&9999.0) {
-                    cost.insert((nx, ny), nc);
-                    out.push((nx, ny));
+                if nc < dist[nidx] {
+                    dist[nidx] = nc;
+                    came[nidx] = cur;
+                    open.push((nx, ny));
+                }
+            }
+        }
+
+        if best_sq == start {
+            return Vec::new();
+        }
+        let mut full = Vec::new();
+        let mut c = best_sq;
+        while c != start {
+            full.push(c);
+            c = came[tile_idx(c.0, c.1)];
+        }
+        full.reverse();
+
+        let mut out = Vec::new();
+        let mut spent = 0.0f32;
+        let mut prev = start;
+        for step in full {
+            let step_cost = self.walk_cost(step.0, step.1, prev);
+            if spent + step_cost > max_tu + 1e-5 {
+                break;
+            }
+            spent += step_cost;
+            out.push(step);
+            prev = step;
+        }
+        out
+    }
+
+    /// Full 8-direction Dijkstra search matching `path_to` (`walk_cost`, diagonal corner rules,
+    /// elevation, polar cost, obstacles, and occupied tiles) with no `.take(90)` truncation.
+    pub fn reachable(&self, start: (i32, i32), tu: f32) -> Vec<(i32, i32)> {
+        let mut out = Vec::new();
+        if !in_bounds(start.0, start.1) || tu <= 0.0 {
+            return out;
+        }
+        const N: usize = (TW * TH) as usize;
+        let mut dist = [f32::INFINITY; N];
+        let mut settled = [false; N];
+        let mut open = vec![start];
+        dist[tile_idx(start.0, start.1)] = 0.0;
+        while !open.is_empty() {
+            let mut best = 0;
+            let mut bestg = f32::INFINITY;
+            for (i, p) in open.iter().enumerate() {
+                let g = dist[tile_idx(p.0, p.1)];
+                if g < bestg || (g == bestg && (p.1, p.0) < (open[best].1, open[best].0)) {
+                    bestg = g;
+                    best = i;
+                }
+            }
+            let cur = open.swap_remove(best);
+            let cidx = tile_idx(cur.0, cur.1);
+            if settled[cidx] { continue; }
+            settled[cidx] = true;
+            let base = dist[cidx];
+            if base > tu { continue; }
+            if cur != start {
+                out.push(cur);
+            }
+            for (dx, dy) in [(-1,0),(1,0),(0,-1),(0,1),(-1,-1),(1,-1),(-1,1),(1,1)] {
+                let (nx, ny) = (cur.0 + dx, cur.1 + dy);
+                if !self.can_step_between(cur, nx, ny) { continue; }
+                let nidx = tile_idx(nx, ny);
+                if settled[nidx] { continue; }
+                let nc = base + self.walk_cost(nx, ny, cur);
+                if nc <= tu && nc < dist[nidx] {
+                    dist[nidx] = nc;
                     open.push((nx, ny));
                 }
             }
         }
         out
-    }
-
-    pub(super) fn order_move(&mut self, idx: usize, gx: i32, gy: i32) {
-        let (from, tu) = match self.units.get(idx) {
-            Some(u) if u.alive => ((u.x.round() as i32, u.y.round() as i32), u.tu),
-            _ => return,
-        };
-        let path = self.path_to(from, (gx, gy), tu);
-        if path.is_empty() {
-            self.log("NO ROUTE WITH THE TU REMAINING.", DIM);
-            return;
-        }
-        let first = path[0];
-        let u = &mut self.units[idx];
-        u.facing = (first.1 as f32 - from.1 as f32).atan2(first.0 as f32 - from.0 as f32);
-        u.path = path;
     }
 
     pub(super) fn team_leadership(&self, side: Side) -> i32 {
@@ -1261,18 +1443,40 @@ impl Battle {
         best
     }
 
-    pub(super) fn check_unit_panic(&mut self, _g: &mut Game, idx: usize) {
-        let (morale, name) = (self.units[idx].morale, self.units[idx].name.clone());
-        if morale >= 50 { return; }
-        if self.dice.range(&name, "morale", 0, 100) > 100 - morale * 2 { return; }
-        match self.dice.range(&name, "panic kind", 0, 3) {
-            0 => { self.units[idx].tu = 0.0; self.log(format!("{} FREEZES.", name), ui::RED); }
-            1 | 2 => { self.units[idx].tu = 0.0; self.log(format!("{} PANICS AND LOSES THE TURN.", name), ui::RED); }
-            _ => {
-                self.log(format!("{} GOES BERSERK!", name), ui::RED);
-                self.units[idx].morale = (morale + 20).min(100);
-                self.units[idx].tu = 0.0;
-            }
+    /// Pure window-free panic check (`MECHANICS.md` threshold `morale < 50`).
+    /// Hold probability is `hold_odds = (morale * 2).clamp(0, 100)` (`100 - morale * 2` panic chance),
+    /// logged via `self.dice.check(&name, "panic hold", hold_odds)`. On failure, rolls `"panic kind"`
+    /// in `0..=3`: `0 => Freeze`, `1 | 2 => Flee`, `3 => Berserk (+20 morale, capped at 100)`,
+    /// setting `tu = 0` and clearing `overwatch`.
+    pub(super) fn resolve_unit_panic(&mut self, idx: usize) -> Option<TurnEvent> {
+        if idx >= self.units.len() || !self.units[idx].alive {
+            return None;
+        }
+        let morale = self.units[idx].morale;
+        if morale >= 50 {
+            return None;
+        }
+        let hold_odds = (morale * 2).clamp(0, 100);
+        let name = self.units[idx].name.clone();
+        if self.dice.check(&name, "panic hold", hold_odds) {
+            return None;
+        }
+        let kind = match self.dice.range(&name, "panic kind", 0, 3) {
+            0 => PanicKind::Freeze,
+            1 | 2 => PanicKind::Flee,
+            _ => PanicKind::Berserk,
+        };
+        self.units[idx].tu = 0.0;
+        self.units[idx].overwatch = false;
+        if kind == PanicKind::Berserk {
+            self.units[idx].morale = (morale + 20).min(100);
+        }
+        Some(TurnEvent::Panicked { unit: idx, kind })
+    }
+
+    pub(super) fn check_unit_panic(&mut self, g: &mut Game, idx: usize) {
+        if let Some(ev) = self.resolve_unit_panic(idx) {
+            self.play_turn_events(g, &[ev]);
         }
     }
 
@@ -1317,7 +1521,11 @@ impl Battle {
         let stunned = victim_side != Side::Player && self.units[victim_idx].hp > 0 && self.units[victim_idx].stun >= self.units[victim_idx].hp;
         let loss = self.unit_death_loss(victim_idx);
         self.units[victim_idx].alive = false;
+        self.units[victim_idx].overwatch = false;
         self.units[victim_idx].path.clear();
+        self.units[victim_idx].vis_pos = None;
+        self.units[victim_idx].vis_facing = None;
+        self.units[victim_idx].vis_reactions.clear();
         // morale: the victim's team loses, the killer's team gains
         self.side_morale_loss(victim_side, victim_idx, loss);
         let mut credited = false;
@@ -1332,33 +1540,96 @@ impl Battle {
         ev.push(ShotEvent::Died { unit: victim_idx, killer: killer_idx, stunned, credited });
     }
 
-    pub(super) fn tick_smoke_and_fire(&mut self, g: &mut Game) {
-        // 1. Incendiary fire burn damage
+    /// True when `unit_idx` stands in daylight or in steadying artificial/fire light (Q70 hook for
+    /// Package 3b fear-of-the-dark traits): surface sun above `FLASH_SUN_DEG`, within a living
+    /// teammate's active flashlight beam/spill with line of sight, or within 6 squares (12 m) of a
+    /// burning tile with line of sight. Pure and window-free.
+    pub fn unit_in_steadying_light(&self, unit_idx: usize) -> bool {
+        if unit_idx >= self.units.len() || !self.units[unit_idx].alive {
+            return false;
+        }
+        if !self.underwater {
+            let m = sky::Moment::new(2027, self.mission.month as i32 + 1, 15, self.mission.minute_of_day as f32);
+            if m.sun_at(self.mission.lat, self.mission.lon).elevation.to_degrees() >= FLASH_SUN_DEG {
+                let heavy = weather_heavy(self);
+                let (cover, storm) = match self.weather {
+                    1 => (1.0, if heavy { 0.8 } else { 0.3 }),
+                    2 => (if heavy { 1.0 } else { 0.9 }, if heavy { 0.35 } else { 0.0 }),
+                    3 => (if heavy { 0.55 } else { 0.25 }, 0.0),
+                    _ => (match self.biome { 2 | 6 => 0.2, _ => 0.0 }, 0.0),
+                };
+                let snow = snow_amount(self);
+                let ga = ground_average(self);
+                let gv = vec3(ga.r, ga.g, ga.b).lerp(vec3(0.80, 0.84, 0.88), snow);
+                let l0 = gfx::light_at(m, self.mission.lat, self.mission.lon, cover, storm, gv * 0.5);
+                let morning = m.solar_minute(self.mission.lon) < 720.0;
+                if l0.level() > gfx::clear_level_at(FLASH_SUN_DEG, morning, l0.ground) {
+                    return true;
+                }
+            }
+        }
+        let u = &self.units[unit_idx];
+        let (ux, uy) = (u.x.round() as i32, u.y.round() as i32);
+        // Nearby fire light (<= 6 squares = 12 m) with clear sightline.
+        for fy in (uy - 6).max(0)..=(uy + 6).min(TH - 1) {
+            for fx in (ux - 6).max(0)..=(ux + 6).min(TW - 1) {
+                if (fx - ux) * (fx - ux) + (fy - uy) * (fy - uy) <= 36
+                    && self.tiles[tile_idx(fx, fy)].fire > 0
+                    && self.los(fx, fy, ux, uy)
+                {
+                    return true;
+                }
+            }
+        }
+        // Teammate weapon-mounted flashlight cone / close spill on surface missions
+        // (excluding Reach mind-controlled aliens, which carry no Hearth rifle lamp).
+        if !self.underwater {
+            let cone_cos = FLASH_OUTER_DEG.to_radians().cos();
+            for (j, other) in self.units.iter().enumerate() {
+                if j == unit_idx || !other.alive || other.side != Side::Player || other.mind_controlled {
+                    continue;
+                }
+                let (dx, dy) = (u.x - other.x, u.y - other.y);
+                let dist_sq = (dx * dx + dy * dy).sqrt();
+                let dist_m = dist_sq * TILE;
+                if dist_m > FLASH_REACH {
+                    continue;
+                }
+                let (ox, oy) = (other.x.round() as i32, other.y.round() as i32);
+                if dist_m <= TILE {
+                    if self.los(ox, oy, ux, uy) {
+                        return true;
+                    }
+                    continue;
+                }
+                let fwd = facing_forward(other.facing);
+                let cos_ang = (dx * fwd.0 + dy * fwd.1) / dist_sq.max(1e-4);
+                if cos_ang >= cone_cos && self.los(ox, oy, ux, uy) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Package 3b extension hook: fear morale modifiers (with Q70 light-steadying). No-op until Package 3b traits land.
+    pub(super) fn apply_fear_turn_hook(&mut self, _unit_idx: usize, _steadied_by_light: bool) {}
+
+    /// Package 3f extension hook: bond proximity morale modifiers (Q41). No-op until Package 3f bonds land.
+    pub(super) fn apply_bond_turn_hook(&mut self, _unit_idx: usize) {}
+
+    /// Pure tile-only fire-to-smoke decay and smoke diffusion (once per round at Player turn start).
+    pub(super) fn tick_fire_and_smoke_tiles(&mut self) {
         for y in 0..TH {
             for x in 0..TW {
                 let idx = tile_idx(x, y);
                 if self.tiles[idx].fire > 0 {
-                    if let Some(ui) = self.unit_at(x, y) {
-                        let u = &mut self.units[ui];
-                        if u.alive {
-                            let burn = (self.tiles[idx].fire as i32 / 2).max(2);
-                            let dmg = (burn - u.armor_cur[4] / 3).max(1);
-                            u.hp -= dmg;
-                            u.morale = (u.morale - 8).max(0);
-                            let p = world_pos(u.x, u.y, self.tiles[idx].h) + vec3(0.0, 1.2, 0.0);
-                            self.effects.push(Effect::Text { p, text: format!("BURN -{}", dmg), color: Color::new(1.0, 0.45, 0.1, 1.0), t: 0.0, life: 0.8 });
-                            if u.hp <= 0 { self.on_unit_death(g, ui, None); }
-                        }
-                    }
-                    // Fire produces lingering smoke on the tile
                     self.tiles[idx].smoke = (self.tiles[idx].smoke + 3).min(15);
                     self.tiles[idx].fire = self.tiles[idx].fire.saturating_sub(1);
                 }
             }
         }
-
-        // 2. Lingering smoke decay and diffusion
-        let mut next_smoke = vec![0u8; (TW * TH) as usize];
+        let mut next_smoke = [0u8; (TW * TH) as usize];
         for y in 0..TH {
             for x in 0..TW {
                 let idx = tile_idx(x, y);
@@ -1366,11 +1637,9 @@ impl Battle {
                 if s > 0 {
                     let decayed = s.saturating_sub(1);
                     next_smoke[idx] = next_smoke[idx].max(decayed);
-                    // Diffuse outward to adjacent clear tiles if density > 3
                     if s > 3 {
                         for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                            let nx = x + dx;
-                            let ny = y + dy;
+                            let (nx, ny) = (x + dx, y + dy);
                             if in_bounds(nx, ny) {
                                 let nidx = tile_idx(nx, ny);
                                 if self.tiles[nidx].obstacle != 4 {
@@ -1382,52 +1651,184 @@ impl Battle {
                 }
             }
         }
-        for i in 0..self.tiles.len() {
-            self.tiles[i].smoke = next_smoke[i];
+        for (i, s) in next_smoke.iter().enumerate() {
+            self.tiles[i].smoke = *s;
+        }
+    }
+
+    /// Pure window-free turn-start resolution for `side`:
+    /// 1. Wound bleed (`1` HP per wound; `hp <= 0` kills via `kill_unit`).
+    /// 2. Deduplicated fire tile burn (at most once per unit per turn).
+    /// 3. `+15` morale recovery (clamped to `100`).
+    /// 4. Package 3b fear hook (`unit_in_steadying_light`) and Package 3f bond hook.
+    /// 5. Panic check (`morale < 50`, `"panic hold"` odds `morale * 2`).
+    pub fn resolve_turn_start(&mut self, side: Side) -> Vec<TurnEvent> {
+        let mut events = Vec::new();
+        if side == Side::Player {
+            self.turn += 1;
+            self.phase = Phase::Player;
+        } else {
+            self.phase = Phase::Alien;
+            self.alien_timer = 0.0;
+            self.alien_step = 0;
+            for i in 0..self.units.len() {
+                if self.units[i].mind_controlled {
+                    self.units[i].side = Side::Alien;
+                    self.units[i].mind_controlled = false;
+                    self.units[i].overwatch = false;
+                    if self.units[i].alive {
+                        self.units[i].morale = (self.units[i].morale - 30).max(0);
+                        events.push(TurnEvent::MindControlEnded { unit: i, morale_left: self.units[i].morale });
+                    }
+                }
+            }
+        }
+
+        // Refill TU and clear own-side overwatch for living units of `side` (opposing side keeps
+        // its overwatch state and remaining TU for reaction fire).
+        for i in 0..self.units.len() {
+            if self.units[i].alive && self.units[i].side == side {
+                self.units[i].tu = self.units[i].max_tu;
+                self.units[i].moved_this_turn = 0.0;
+                self.units[i].overwatch = false;
+                self.units[i].reaction_used = false;
+            }
+        }
+
+        // 1. Wound bleed (deterministic unit index order).
+        for i in 0..self.units.len() {
+            if !self.units[i].alive || self.units[i].side != side {
+                continue;
+            }
+            let wounds = self.units[i].wounds;
+            if wounds > 0 {
+                self.units[i].hp -= wounds;
+                let hp_left = self.units[i].hp;
+                events.push(TurnEvent::WoundBled { unit: i, wounds, damage: wounds, hp_left });
+                if hp_left <= 0 {
+                    let mut shot_ev = Vec::new();
+                    self.kill_unit(i, None, &mut shot_ev);
+                    events.push(TurnEvent::Died { unit: i });
+                }
+            }
+        }
+
+        // 2. Deduplicated fire tile burn (visited once per unit index of `side`).
+        for i in 0..self.units.len() {
+            if !self.units[i].alive || self.units[i].side != side {
+                continue;
+            }
+            let (ux, uy) = (self.units[i].x.round() as i32, self.units[i].y.round() as i32);
+            if in_bounds(ux, uy) {
+                let tidx = tile_idx(ux, uy);
+                let fire = self.tiles[tidx].fire;
+                if fire > 0 {
+                    let burn = (fire as i32 / 2).max(2);
+                    let dmg = (burn - self.units[i].armor_cur[4] / 3).max(1);
+                    self.units[i].hp -= dmg;
+                    self.units[i].morale = (self.units[i].morale - 8).max(0);
+                    let hp_left = self.units[i].hp;
+                    events.push(TurnEvent::FireBurned { unit: i, at: (ux, uy), damage: dmg, hp_left });
+                    if hp_left <= 0 {
+                        let mut shot_ev = Vec::new();
+                        self.kill_unit(i, None, &mut shot_ev);
+                        events.push(TurnEvent::Died { unit: i });
+                    }
+                }
+            }
+        }
+
+        if side == Side::Player {
+            self.tick_fire_and_smoke_tiles();
+        }
+
+        // 3. +15 morale recovery (clamped to 100).
+        for i in 0..self.units.len() {
+            if !self.units[i].alive || self.units[i].side != side {
+                continue;
+            }
+            let before = self.units[i].morale;
+            let after = (before + 15).min(100);
+            self.units[i].morale = after;
+            events.push(TurnEvent::MoraleRecovered { unit: i, before, after });
+        }
+
+        // 4. Package 3b fear hook (with steadying-light check) & Package 3f bond hook.
+        for i in 0..self.units.len() {
+            if !self.units[i].alive || self.units[i].side != side {
+                continue;
+            }
+            let steadied = self.unit_in_steadying_light(i);
+            self.apply_fear_turn_hook(i, steadied);
+            self.apply_bond_turn_hook(i);
+        }
+
+        // 5. Panic check (`morale < 50`).
+        for i in 0..self.units.len() {
+            if !self.units[i].alive || self.units[i].side != side {
+                continue;
+            }
+            if let Some(pev) = self.resolve_unit_panic(i) {
+                events.push(pev);
+            }
+        }
+
+        self.compute_visibility();
+        events
+    }
+
+    /// Plays UI logs, floating damage text, and death audio for `TurnEvent`s.
+    pub(super) fn play_turn_events(&mut self, g: &mut Game, events: &[TurnEvent]) {
+        let mut any_died = false;
+        for e in events {
+            match *e {
+                TurnEvent::MindControlEnded { unit, .. } => {
+                    let name = self.units[unit].name.clone();
+                    self.log(format!("{} IS THEIR OWN AGAIN.", name), ui::RED);
+                }
+                TurnEvent::WoundBled { unit, damage, .. } => {
+                    let (ux, uy) = self.units[unit].draw_xy();
+                    let h = tile_at(self, ux.round() as i32, uy.round() as i32).h;
+                    let p = world_pos(ux, uy, h) + vec3(0.0, 1.35, 0.0);
+                    self.effects.push(Effect::Text { p, text: format!("BLEED -{}", damage), color: ui::RED, t: 0.0, life: 0.8 });
+                }
+                TurnEvent::FireBurned { unit, at, damage, .. } => {
+                    let (ux, uy) = self.units[unit].draw_xy();
+                    let p = world_pos(ux, uy, tile_at(self, at.0, at.1).h) + vec3(0.0, 1.2, 0.0);
+                    self.effects.push(Effect::Text { p, text: format!("BURN -{}", damage), color: Color::new(1.0, 0.45, 0.1, 1.0), t: 0.0, life: 0.8 });
+                }
+                TurnEvent::MoraleRecovered { .. } => {}
+                TurnEvent::Died { unit } => {
+                    any_died = true;
+                    self.play_shot(g, &[ShotEvent::Died { unit, killer: None, stunned: false, credited: false }]);
+                }
+                TurnEvent::Panicked { unit, kind } => {
+                    let name = self.units[unit].name.clone();
+                    match kind {
+                        PanicKind::Freeze => self.log(format!("{} FREEZES.", name), ui::RED),
+                        PanicKind::Flee => self.log(format!("{} PANICS AND LOSES THE TURN.", name), ui::RED),
+                        PanicKind::Berserk => self.log(format!("{} GOES BERSERK!", name), ui::RED),
+                    }
+                }
+            }
+        }
+        if any_died {
+            self.check_end();
         }
     }
 
     pub(super) fn start_player_turn(&mut self, g: &mut Game) {
-        self.turn += 1;
-        self.phase = Phase::Player;
+        self.flush_move_visuals(g);
+        let events = self.resolve_turn_start(Side::Player);
         self.log(format!("TURN {} // HEARTH MOVES.", self.turn), CYAN);
-        self.tick_smoke_and_fire(g);
-        for i in 0..self.units.len() {
-            if !self.units[i].alive { continue; }
-            if self.units[i].side == Side::Player {
-                self.units[i].tu = self.units[i].max_tu;
-                self.units[i].moved_this_turn = 0.0;
-                if self.units[i].wounds > 0 {
-                    self.units[i].hp -= self.units[i].wounds;
-                    if self.units[i].hp <= 0 { self.on_unit_death(g, i, None); continue; }
-                }
-                self.units[i].morale = (self.units[i].morale + 15).min(100);
-            } else {
-                self.units[i].tu = self.units[i].max_tu;
-            }
-        }
-        let players: Vec<usize> = self.units.iter().enumerate().filter(|(_, u)| u.alive && u.side == Side::Player).map(|(i, _)| i).collect();
-        for i in players { self.check_unit_panic(g, i); }
-        self.compute_visibility();
+        self.play_turn_events(g, &events);
         self.refresh_move_tiles();
-        let _ = g;
     }
 
-    pub(super) fn start_alien_turn(&mut self, _g: &mut Game) {
-        self.phase = Phase::Alien;
-        self.alien_timer = 0.0;
-        self.alien_step = 0;
-        for i in 0..self.units.len() {
-            if self.units[i].mind_controlled {
-                self.units[i].side = Side::Alien;
-                self.units[i].mind_controlled = false;
-                self.units[i].morale = (self.units[i].morale - 30).max(0);
-                self.log(format!("{} IS THEIR OWN AGAIN.", self.units[i].name), ui::RED);
-            }
-            if self.units[i].side == Side::Alien && self.units[i].alive {
-                self.units[i].tu = self.units[i].max_tu;
-            }
-        }
+    pub(super) fn start_alien_turn(&mut self, g: &mut Game) {
+        self.flush_move_visuals(g);
+        let events = self.resolve_turn_start(Side::Alien);
+        self.play_turn_events(g, &events);
         self.log("ALIEN TURN. HOLD THE LINE.", ui::RED);
     }
 
@@ -1437,7 +1838,7 @@ impl Battle {
         if let Some(u) = self.units.get(self.selected) {
             if u.alive && u.side == Side::Player && u.path.is_empty() {
                 let start = (u.x.round() as i32, u.y.round() as i32);
-                self.move_tiles = self.reachable(start, u.tu).into_iter().take(90).collect();
+                self.move_tiles = self.reachable(start, u.tu);
             }
         }
     }
@@ -1646,6 +2047,7 @@ mod odds_tests {
             path: Vec::new(), anim_phase: 0.0, muzzle: 0.0, hit_flash: 0.0, death_t: 0.0, name: format!("U{}{}", x, y),
             rank: 0, look: Look::random(&mut Rng::new(1)), alien_kind: 0, grenades: 0, smoke_grenades: 0, medkits: 0,
             wounds: 0, soldier_idx: 0, kills: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false, mind_controlled: false,
+            overwatch: false, vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
         }
     }
 
@@ -1834,5 +2236,392 @@ mod odds_tests {
         assert!((stray_miss_squares(50, 40, 6.0) - 0.9).abs() < 1e-6);
         assert!((stray_miss_squares(55, 40, 9.0) - 1.4625).abs() < 1e-6);
         assert!((stray_miss_squares(60, 40, 10.0) - (2.8 / 1.65)).abs() < 1e-6);
+    }
+
+    // ---- Battle rules slice 2 & 3: 8-dir reachable, facing, symmetric OVERWATCH, pure turn start ----
+
+    #[test]
+    pub(super) fn reachable_matches_8_dir_path_to() {
+        let data = GameData::load();
+        let w = rifle(&data);
+        // Place mover at (10, 10), an ally at (12, 10), and an alien at (8, 11).
+        let mut b = open_battle(
+            21,
+            vec![
+                unit(Side::Player, 10, 10, w),
+                unit(Side::Player, 12, 10, w),
+                unit(Side::Alien, 8, 11, w),
+            ],
+        );
+        // Add diagonal-pinching walls, elevation steps (h=1, h=2, impassable h=3), and polar snow (kind=9).
+        b.tiles[tile_idx(11, 10)].obstacle = 4;
+        b.tiles[tile_idx(10, 11)].obstacle = 4; // pinches (11, 11), (11, 9), and (9, 11) diagonals from (10, 10)
+        b.tiles[tile_idx(8, 9)].h = 1;
+        b.tiles[tile_idx(8, 8)].h = 2;
+        b.tiles[tile_idx(7, 8)].h = 3; // impassable height
+        b.tiles[tile_idx(10, 8)].kind = 9; // polar snow (+3 TU)
+        b.tiles[tile_idx(13, 12)].obstacle = 1;
+
+        let start = (10, 10);
+        // Open diagonal (9, 9) costs 4.0 * 1.5 = 6.0 TU: reachable at 6.0, not at 5.9.
+        assert!(b.reachable(start, 6.0).contains(&(9, 9)));
+        assert!(!b.reachable(start, 5.9).contains(&(9, 9)));
+        // Corner-clipped diagonal (11, 9) (blocked by wall at (11, 10)) is NOT reachable in 6.0 TU.
+        assert!(!b.reachable(start, 6.0).contains(&(11, 9)));
+        // Pinched diagonal (11, 11) cannot be stepped into directly from (10, 10) in 1 diagonal step.
+        assert!(!b.reachable(start, 6.0).contains(&(11, 11)));
+
+        for tu in [6.0f32, 14.0, 26.0, 90.0] {
+            let reach = b.reachable(start, tu);
+            let set: std::collections::HashSet<(i32, i32)> = reach.iter().copied().collect();
+            assert_eq!(set.len(), reach.len(), "reachable returned duplicate squares");
+            assert!(!set.contains(&start), "start square itself must not appear in reachable");
+            if tu >= 90.0 {
+                // Verify `.take(90)` truncation is gone both in `reachable` and `refresh_move_tiles`.
+                assert!(reach.len() > 200, "expected >200 squares at 90 TU, got {}", reach.len());
+                b.units[0].tu = tu;
+                b.selected = 0;
+                b.phase = Phase::Player;
+                b.refresh_move_tiles();
+                assert_eq!(b.move_tiles.len(), reach.len());
+            }
+            for y in 0..TH {
+                for x in 0..TW {
+                    let goal = (x, y);
+                    let path = b.path_to(start, goal, tu);
+                    let in_reach = set.contains(&goal);
+                    assert_eq!(
+                        in_reach,
+                        !path.is_empty(),
+                        "reachable vs path_to mismatch at {:?} with tu={}",
+                        goal,
+                        tu
+                    );
+                    if !path.is_empty() {
+                        assert_eq!(*path.last().unwrap(), goal);
+                        let mut total = 0.0;
+                        let mut prev = start;
+                        for &step in &path {
+                            assert!(b.can_step_between(prev, step.0, step.1));
+                            total += b.walk_cost(step.0, step.1, prev);
+                            prev = step;
+                        }
+                        assert!(total <= tu + 1e-5, "path cost {} exceeded tu {}", total, tu);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    pub(super) fn facing_angle_matches_forward_vector_and_armor_arc() {
+        // 1. Verify `facing_angle(dx, dy)` and `facing_forward` match 3D `(yaw.sin(), 0, yaw.cos())`
+        // across all 8 compass directions.
+        for (dx, dy) in [
+            (0.0f32, 1.0f32),
+            (1.0, 0.0),
+            (0.0, -1.0),
+            (-1.0, 0.0),
+            (1.0, 1.0),
+            (1.0, -1.0),
+            (-1.0, 1.0),
+            (-1.0, -1.0),
+        ] {
+            let yaw = facing_angle(dx, dy);
+            let (fx, fy) = facing_forward(yaw);
+            let len = (dx * dx + dy * dy).sqrt();
+            assert!((fx - dx / len).abs() < 1e-6 && (fy - dy / len).abs() < 1e-6);
+        }
+        // Moving East (+x) must be +PI/2 (NOT 0.0 from the old `dy.atan2(dx)` bug).
+        assert!((facing_angle(1.0, 0.0) - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        assert!(facing_angle(0.0, 1.0).abs() < 1e-6);
+
+        // 2. Verify `resolve_move` writes `facing_angle(dx, dy)` and `hit_unit` armour arcs
+        // (0 front, 1 left, 2 right, 3 rear) align with `(facing.sin(), facing.cos())`.
+        let data = GameData::load();
+        let w = rifle(&data);
+        let wd = data.weapons[w].clone();
+
+        // Check front, rear, and both side arcs around target at (10, 10) when target faces East (+x).
+        let target_facing = facing_angle(1.0, 0.0);
+        let cases = [
+            ((14, 10), 0usize), // Shooter to the East (in front of East-facing target) -> front (0)
+            ((6, 10), 3usize),  // Shooter to the West (behind East-facing target)      -> rear (3)
+            ((10, 6), 1usize),  // Shooter to the North (-y)                             -> side (1)
+            ((10, 14), 2usize), // Shooter to the South (+y)                             -> side (2)
+        ];
+        for ((sx, sy), expected_loc) in cases {
+            let shooter = unit(Side::Alien, sx, sy, w);
+            let mut target = unit(Side::Player, 10, 10, w);
+            target.facing = target_facing;
+            target.armor_cur = [80, 50, 30, 10, 5];
+            let before_armour = target.armor_cur;
+            let mut b = open_battle(31, vec![target, shooter]);
+            let mut ev = Vec::new();
+            b.hit_unit(&data, 0, 1, &wd, HitVia::Aimed, &mut ev);
+            let loc = ev.iter().find_map(|e| match *e {
+                ShotEvent::UnitHit { location, .. } => Some(location),
+                _ => None,
+            }).expect("expected UnitHit");
+            assert_eq!(loc, expected_loc, "shooter at ({}, {}) hit wrong armour arc", sx, sy);
+            assert!(b.units[0].armor_cur[expected_loc] < before_armour[expected_loc]);
+        }
+
+        // Also confirm walking East via `resolve_move` faces East so an enemy ahead hits FRONT armour.
+        let mover = unit(Side::Player, 5, 10, w);
+        let enemy = unit(Side::Alien, 12, 10, w);
+        let mut b = open_battle(32, vec![mover, enemy]);
+        let mev = b.resolve_move(&data, 0, &[(6, 10), (7, 10)]);
+        assert_eq!(mev.len(), 2);
+        assert!((b.units[0].facing - facing_angle(1.0, 0.0)).abs() < 1e-6);
+        let mut sev = Vec::new();
+        b.hit_unit(&data, 0, 1, &wd, HitVia::Aimed, &mut sev);
+        assert!(sev.iter().any(|e| matches!(*e, ShotEvent::UnitHit { location: 0, .. })));
+    }
+
+    #[test]
+    pub(super) fn resolve_move_triggers_only_overwatch_reaction_fire_and_stops_on_kill() {
+        let data = GameData::load();
+        let w = rifle(&data);
+
+        // 1. Non-overwatch enemies must NEVER reaction-fire or draw from `Dice`.
+        let mut mover = unit(Side::Player, 4, 12, w);
+        mover.reactions = 10;
+        let mut watcher = unit(Side::Alien, 10, 12, w);
+        watcher.reactions = 95;
+        watcher.overwatch = false;
+        let mut b = open_battle(41, vec![mover, watcher]);
+        let rolls_before = b.dice.log().len();
+        let ev = b.resolve_move(&data, 0, &[(5, 12), (6, 12), (7, 12)]);
+        assert_eq!(ev.len(), 3);
+        assert!(!ev.iter().any(|e| matches!(e, MoveEvent::ReactionShot { .. })));
+        assert_eq!(b.dice.log().len(), rolls_before, "non-overwatch move must draw 0 dice rolls");
+        assert_eq!((b.units[0].x, b.units[0].y), (7.0, 12.0));
+
+        // 2. With 3 eligible overwatch reactors (scores 90 > 80 > 70 > mover), even when reactor 1
+        // misses (`acc = 1`), reactor 2 still fires (no early-break bug), reactor 1 does not fire
+        // twice on the same step (no duplicate-shot bug), and at most 2 reaction shots fire per step.
+        let mut mover = unit(Side::Player, 4, 12, w);
+        mover.reactions = 10;
+        mover.armor_cur = [9999; 5];
+        let mut r_low = unit(Side::Alien, 10, 10, w);
+        r_low.reactions = 70; r_low.acc = 1; r_low.overwatch = true;
+        let mut r_top = unit(Side::Alien, 10, 12, w);
+        r_top.reactions = 90; r_top.acc = 1; r_top.overwatch = true;
+        let mut r_mid = unit(Side::Alien, 10, 14, w);
+        r_mid.reactions = 80; r_mid.acc = 1; r_mid.overwatch = true;
+        let mut b = open_battle(42, vec![mover, r_low, r_top, r_mid]);
+        let ev = b.resolve_move(&data, 0, &[(5, 12)]);
+        let reactors: Vec<usize> = ev.iter().filter_map(|e| match e {
+            MoveEvent::ReactionShot { reactor, events, .. } => {
+                assert!(events.iter().any(|se| matches!(se, ShotEvent::Fired { mode: ShotMode::Snap, .. })));
+                Some(*reactor)
+            }
+            _ => None,
+        }).collect();
+        // Unit 2 (reactions 90) fires first, then unit 3 (reactions 80); unit 1 (70) is capped out.
+        assert_eq!(reactors, vec![2, 3]);
+        assert_eq!(b.reaction_shots, 2);
+        assert!(!b.dice.log().is_empty());
+
+        // 3. Killing the mover mid-path stops movement immediately on that square.
+        let mut fragile = unit(Side::Player, 4, 12, w);
+        fragile.hp = 1;
+        fragile.max_hp = 1;
+        fragile.reactions = 5;
+        let mut sniper = unit(Side::Alien, 9, 12, w);
+        sniper.reactions = 95;
+        sniper.acc = 200; // guaranteed 100% Snap hit
+        sniper.overwatch = true;
+        let mut b = open_battle(43, vec![fragile, sniper]);
+        let ev = b.resolve_move(&data, 0, &[(5, 12), (6, 12), (7, 12), (8, 12)]);
+        assert!(!b.units[0].alive, "mover should have been killed by overwatch sniper");
+        assert_eq!((b.units[0].x, b.units[0].y), (5.0, 12.0), "mover must stop on the kill square");
+        assert_eq!(ev.last(), Some(&MoveEvent::Stopped { unit: 0, at: (5, 12) }));
+        let steps_taken = ev.iter().filter(|e| matches!(e, MoveEvent::Step { .. })).count();
+        assert_eq!(steps_taken, 1);
+
+        // 4. Symmetric check: a Player soldier on OVERWATCH shoots a moving Alien too.
+        let mut guard = unit(Side::Player, 4, 12, w);
+        guard.reactions = 95;
+        guard.acc = 200;
+        guard.overwatch = true;
+        let mut runner = unit(Side::Alien, 9, 12, w);
+        runner.hp = 1;
+        runner.max_hp = 1;
+        runner.reactions = 10;
+        let mut b = open_battle(44, vec![guard, runner]);
+        let ev = b.resolve_move(&data, 1, &[(8, 12), (7, 12)]);
+        assert!(!b.units[1].alive);
+        assert_eq!((b.units[1].x, b.units[1].y), (8.0, 12.0));
+        assert!(ev.iter().any(|e| matches!(e, MoveEvent::ReactionShot { reactor: 0, mover: 1, .. })));
+    }
+
+    #[test]
+    pub(super) fn resolve_turn_start_bleed_morale_and_panic_is_window_free() {
+        let data = GameData::load();
+        let w = rifle(&data);
+
+        // Unit 0: bleeds 2 HP (survives), stands in fire=6, morale 80 -> -8 burn + 15 recovery = 87 (capped <=100, no panic).
+        let mut u0 = unit(Side::Player, 5, 5, w);
+        u0.hp = 30; u0.max_hp = 40; u0.wounds = 2; u0.morale = 80; u0.tu = 12.0; u0.overwatch = true;
+        // Unit 1: morale 95 -> +15 caps at 100 (no panic roll).
+        let mut u1 = unit(Side::Player, 8, 5, w);
+        u1.morale = 95;
+        // Unit 2: fatal bleed (`hp = 2, wounds = 3`) -> dies window-free!
+        let mut u2 = unit(Side::Player, 11, 5, w);
+        u2.hp = 2; u2.max_hp = 30; u2.wounds = 3; u2.bravery_mod = 5; u2.overwatch = true;
+        // Unit 3: Alien on overwatch with 24 TU remaining -> must keep its overwatch & TU during Player turn start!
+        let mut alien = unit(Side::Alien, 20, 20, w);
+        alien.tu = 24.0; alien.overwatch = true;
+
+        let mut b = open_battle(51, vec![u0, u1, u2, alien]);
+        b.tiles[tile_idx(5, 5)].fire = 6;
+        let rolls_before = b.dice.log().len();
+        let ev = b.resolve_turn_start(Side::Player);
+
+        // Turn advanced, own-side overwatch cleared, opposing alien overwatch & reserved TU untouched.
+        assert_eq!(b.turn, 2);
+        assert!(!b.units[0].overwatch);
+        assert!(b.units[3].overwatch);
+        assert_eq!(b.units[3].tu, 24.0);
+
+        // Unit 2 bled out and died; Units 0 and 1 took death morale loss (-10), fire burn (-8 on u0), and +15 recovery.
+        assert!(!b.units[2].alive && !b.units[2].overwatch);
+        assert!(ev.contains(&TurnEvent::Died { unit: 2 }));
+        // u0 HP: 30 - 2 (bleed) - 3 (fire=6 -> burn 3) = 25; morale: 80 - 10 (u2 death) - 8 (fire) + 15 = 77.
+        assert_eq!(b.units[0].hp, 25);
+        assert_eq!(b.units[0].morale, 77);
+        assert!(ev.iter().filter(|e| matches!(e, TurnEvent::FireBurned { unit: 0, .. })).count() == 1);
+        // u1 morale: 95 - 10 (u2 death) + 15 = 100 (clamped to 100).
+        assert_eq!(b.units[1].morale, 100);
+        // Both surviving soldiers have morale >= 50, so zero panic dice were drawn.
+        assert_eq!(b.dice.log().len(), rolls_before);
+
+        // Steadying-light check: daytime (`minute_of_day = 600`) -> true; midnight (`0`) alone -> false;
+        // midnight inside teammate's flashlight cone -> true.
+        assert!(b.unit_in_steadying_light(0));
+        b.mission.minute_of_day = 0;
+        b.tiles[tile_idx(5, 5)].fire = 0;
+        b.units[1].facing = facing_angle(1.0, 0.0); // facing East, away from u0 at (5,5)
+        assert!(!b.unit_in_steadying_light(0));
+        b.units[1].facing = facing_angle(-1.0, 0.0); // facing West toward u0 at (5,5)
+        assert!(b.unit_in_steadying_light(0));
+
+        // Low-morale panic check (`morale < 50` after +15 recovery): start at morale 0 -> recovers to 15
+        // (`hold_odds = 30`), guaranteed to trigger `TurnEvent::Panicked` across a handful of turns.
+        let mut panicked_any = false;
+        for seed in 60..80 {
+            let mut shaken = unit(Side::Player, 5, 5, w);
+            shaken.morale = 0; // after +15 recovery -> 15 (< 50, hold_odds = 30)
+            let foe = unit(Side::Alien, 20, 20, w);
+            let mut bp = open_battle(seed, vec![shaken, foe]);
+            let tev = bp.resolve_turn_start(Side::Player);
+            assert_eq!(bp.dice.log()[0].what, "panic hold");
+            assert_eq!(bp.dice.log()[0].odds, Some(30));
+            if let Some(TurnEvent::Panicked { unit: 0, kind }) = tev.iter().find(|e| matches!(e, TurnEvent::Panicked { .. })) {
+                panicked_any = true;
+                assert_eq!(bp.units[0].tu, 0.0);
+                assert!(!bp.units[0].overwatch);
+                if *kind == PanicKind::Berserk {
+                    assert_eq!(bp.units[0].morale, 35); // 15 + 20
+                } else {
+                    assert_eq!(bp.units[0].morale, 15);
+                }
+            }
+        }
+        assert!(panicked_any, "expected panic check to fire when morale < 50");
+    }
+
+    #[test]
+    pub(super) fn selftest_move_draws_zero_dice_and_preserves_snap_roll_stream() {
+        let data = GameData::load();
+        let w = rifle(&data);
+        let soldier = unit(Side::Player, 5, 12, w);
+        let mut alien = unit(Side::Alien, 14, 12, w);
+        alien.tu = 0.0;
+        alien.overwatch = false;
+
+        let mut b = open_battle(99, vec![soldier.clone(), alien.clone()]);
+        let mut b_ref = open_battle(99, vec![Unit { x: 7.0, ..soldier }, alien]);
+
+        let path = b.path_to((5, 12), (7, 12), b.units[0].tu);
+        assert_eq!(path, vec![(6, 12), (7, 12)]);
+        let mev = b.resolve_move(&data, 0, &path);
+        assert_eq!(mev.len(), 2);
+        assert!(b.dice.log().is_empty(), "turn-1 self-test move must draw 0 dice rolls");
+        assert_eq!((b.units[0].x, b.units[0].y), (7.0, 12.0));
+
+        for _ in 0..4 {
+            b.units[0].tu = b.units[0].max_tu;
+            b.units[0].ammo = 20;
+            b_ref.units[0].tu = b_ref.units[0].max_tu;
+            b_ref.units[0].ammo = 20;
+            let ev_a = b.resolve_shot(&data, 0, 1, ShotMode::Snap);
+            let ev_b = b_ref.resolve_shot(&data, 0, 1, ShotMode::Snap);
+            assert_eq!(ev_a, ev_b);
+        }
+        assert_eq!(b.dice.log().len(), b_ref.dice.log().len());
+    }
+
+    #[test]
+    pub(super) fn ai_path_toward_approaches_occupied_and_distant_targets() {
+        let data = GameData::load();
+        let w = rifle(&data);
+        // Soldier at (3, 12) (occupied), alien far away at (22, 12) inside an enclosure with a south gap.
+        let soldier = unit(Side::Player, 3, 12, w);
+        let alien = unit(Side::Alien, 22, 12, w);
+        let mut b = open_battle(105, vec![soldier, alien]);
+        // Block direct West exit at x=20, y=10..=14 except doorway at (20, 15).
+        for y in 10..=14 {
+            b.tiles[tile_idx(20, y)].obstacle = 12;
+        }
+        // `path_to` returns empty because (3, 12) is occupied AND > 24 TU away.
+        assert!(b.path_to((22, 12), (3, 12), 24.0).is_empty());
+        // `path_toward` routes around the wall via the doorway and returns the prefix affordable in 24 TU.
+        let steps = b.path_toward((22, 12), (3, 12), 24.0);
+        assert!(!steps.is_empty(), "expected non-empty approach path");
+        let mut total = 0.0;
+        let mut prev = (22, 12);
+        for &st in &steps {
+            assert!(b.can_step_between(prev, st.0, st.1));
+            total += b.walk_cost(st.0, st.1, prev);
+            prev = st;
+        }
+        assert!(total <= 24.0 + 1e-5);
+        // Already adjacent to occupied target: must return empty rather than oscillating sideways.
+        assert!(b.path_toward((4, 12), (3, 12), 24.0).is_empty());
+    }
+
+    #[test]
+    pub(super) fn steadying_light_respects_storm_darkness_and_excludes_mind_controlled_aliens() {
+        let data = GameData::load();
+        let w = rifle(&data);
+        let u0 = unit(Side::Player, 5, 5, w);
+        let mut mc_alien = unit(Side::Player, 8, 5, w);
+        mc_alien.mind_controlled = true;
+        mc_alien.facing = facing_angle(-1.0, 0.0); // facing directly toward u0
+        let mut b = open_battle(106, vec![u0, mc_alien]);
+        b.mission.minute_of_day = 0; // midnight
+        // Mind-controlled alien has no Hearth flashlight, so u0 is NOT steadied.
+        assert!(!b.unit_in_steadying_light(0));
+        assert!(!flashlight_on(&b, 1, 1));
+        // Real Hearth soldier facing u0 DOES steady u0.
+        b.units[1].mind_controlled = false;
+        assert!(b.unit_in_steadying_light(0));
+
+        // Low-sun heavy rain storm (`weather = 1`, `"RAIN STORM"`) drops scene illumination below
+        // the `FLASH_SUN_DEG = -2.0` clear-sky threshold even when the sun is slightly above -2 deg.
+        b.units[1].facing = facing_angle(1.0, 0.0); // aim flashlight away from u0
+        b.mission.lat = 0.0;
+        b.mission.lon = 0.0;
+        b.mission.month = Month::Mar;
+        b.mission.minute_of_day = 362; // ~6:02am solar, sun just above horizon (~0 deg > -2 deg)
+        b.weather = 0;
+        b.weather_desc = "CLEAR SKIES".into();
+        assert!(b.unit_in_steadying_light(0), "clear dawn above -2 deg should count as light");
+        b.weather = 1;
+        b.weather_desc = "RAIN STORM".into();
+        assert!(!b.unit_in_steadying_light(0), "heavy rain storm at low sun should count as dark");
     }
 }

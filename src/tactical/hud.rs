@@ -169,8 +169,8 @@ pub fn draw(g: &mut Game) {
         let lines = [
             "LEFT CLICK a soldier to select. LEFT CLICK a tile to move.",
             "RIGHT CLICK an alien to fire. 1 / 2 / 3 choose auto, snap, aimed.",
-            "K kneel (+15% aim). R reload. H trauma kit. G grenade at hovered tile.",
-            "TAB next soldier. Reaction fire uses the TU you leave unspent.",
+            "K kneel (+15% aim). O overwatch. R reload. H trauma kit. G grenade.",
+            "TAB next soldier. OVERWATCH uses the snap-shot TU you leave unspent.",
             "SPACE ends your turn. Q / E rotate. W A S D pans.",
             "Mouse wheel zooms. The selected soldier is the camera anchor.",
             "Every shot is rolled: accuracy first, then damage against armour.",
@@ -273,30 +273,34 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
                 if selected { draw_rectangle(r.x, r.y, r.w, 2.0, CYAN); }
                 draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, if selected { CYAN } else { Color { a: 0.3, ..CYAN_DIM } });
                 let short = u.name.split_whitespace().last().unwrap_or("?");
-                g.ui.text(r.x + 5.0, r.y + 12.0, 8.0, if u.alive { TEXT } else { ui::RED }, &g.ui.fit(8.0, short, r.w - 9.0, false));
+                let fit_w = if u.overwatch { r.w - 22.0 } else { r.w - 9.0 };
+                g.ui.text(r.x + 5.0, r.y + 12.0, 8.0, if u.alive { TEXT } else { ui::RED }, &g.ui.fit(8.0, short, fit_w.max(12.0), false));
+                if u.overwatch && u.alive {
+                    g.ui.bold(r.x + r.w - 16.0, r.y + 12.0, 6.5, AMBER, "OW");
+                }
                 let hp_col = if u.hp * 2 < u.max_hp { ui::RED } else if u.hp * 4 < u.max_hp * 3 { AMBER } else { ui::GREEN };
                 bar(Rect::new(r.x + 5.0, r.y + 20.0, r.w - 10.0, 4.0), u.hp as f32, u.max_hp as f32, hp_col, Color { a: 0.3, ..BLACK });
                 bar(Rect::new(r.x + 5.0, r.y + 28.0, r.w - 10.0, 4.0), u.tu, u.max_tu, CYAN, Color { a: 0.3, ..BLACK });
                 g.ui.text(r.x + 5.0, r.y + 40.0, 6.5, DIM, &format!("{}/{}", u.hp.max(0), u.max_hp));
-                if hover && is_mouse_button_released(MouseButton::Left) { b.selected = *pi; }
+                if hover && is_mouse_button_released(MouseButton::Left) { b.selected = *pi; b.refresh_move_tiles(); }
             }
-            // equipment + reaction state under the strip
-            let sel_snap_cost = {
-                let u = &b.units[b.selected];
-                let wd = &g.data.weapons[u.weapon];
-                let it = g.data.item(wd.game, wd.item);
-                let mode = if it.acc[1] > 0 { 1 } else { 2 };
-                tu_cost(u.max_tu as i32, it.tu[mode])
-            };
-            let armed = b.units.get(b.selected).map(|u| u.alive && u.tu >= sel_snap_cost as f32).unwrap_or(false);
+            // equipment + OVERWATCH state under the strip
+            let can_ow = b.can_overwatch(&g.data, b.selected);
+            let on_ow = b.units.get(b.selected).map(|u| u.alive && u.overwatch).unwrap_or(false) && can_ow;
             let sy = y0 + 78.0;
-            let ex = sq_x + 72.0;
+            let ex = sq_x + 4.0;
             g.ui.text(ex, sy, 7.5, DIM, &format!("GRENADES {}   SMOKE {}   TRAUMA KITS {}", b.units[b.selected].grenades, b.units[b.selected].smoke_grenades, b.units[b.selected].medkits));
-            g.ui.text(ex + 184.0, sy, 7.5, if armed { AMBER } else { DIM },
-                if armed { "REACTION FIRE ARMED" } else { "NO RESERVED TU" });
+            let (ow_col, ow_txt) = if on_ow {
+                (AMBER, "OVERWATCH ACTIVE [O]")
+            } else if can_ow {
+                (CYAN, "OVERWATCH READY [O]")
+            } else {
+                (DIM, "NO SNAP TU / AMMO")
+            };
+            g.ui.text(ex + 184.0, sy, 7.5, ow_col, ow_txt);
         }
 
-        // operation / end turn (right)
+        // operation / overwatch / end turn (right)
         let rx = w - 210.0;
         let mname = b.mission.name.clone();
         g.ui.label(rx, y0 + 17.0, 8.0, DIM, "OPERATION");
@@ -308,7 +312,17 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
         };
         g.ui.text(rx, y0 + 44.0, 7.5, if b.underwater { CYAN } else { DIM }, &g.ui.fit(7.5, &env, 198.0, false));
         g.ui.text(rx, y0 + 56.0, 8.0, DIM, &format!("TURN {}  HOSTILES {}  REACTIONS {}", b.turn, b.alive_aliens(), b.reaction_shots));
-        if button(&g.ui, Rect::new(rx, y0 + 63.0, 118.0, 24.0), "END TURN", Btn::Amber, b.phase == Phase::Player) { b.end_turn_clicked = true; }
+        let can_ow_btn = b.phase == Phase::Player
+            && !b.inventory_open
+            && !b.psi_open
+            && b.units.get(b.selected).map(|su| su.alive && (su.overwatch || b.can_overwatch(&g.data, b.selected))).unwrap_or(false);
+        let ow_active = b.units.get(b.selected).map(|su| su.alive && su.overwatch).unwrap_or(false);
+        let ow_label = if ow_active { "OVERWATCH ON" } else { "OVERWATCH [O]" };
+        if button(&g.ui, Rect::new(rx, y0 + 63.0, 98.0, 24.0), ow_label, if ow_active { Btn::Amber } else { Btn::Normal }, can_ow_btn) {
+            g.audio.play_click();
+            b.toggle_overwatch(&g.data, b.selected);
+        }
+        if button(&g.ui, Rect::new(rx + 102.0, y0 + 63.0, 96.0, 24.0), "END TURN", Btn::Amber, b.phase == Phase::Player) { b.end_turn_clicked = true; }
     }
     // turn banner
     let bw = 190.0;
@@ -326,7 +340,7 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
 
     // small control hint, tucked under the top banner on its own dark strip
     draw_rectangle(0.0, 46.0, w, 15.0, Color { r: 0.01, g: 0.02, b: 0.03, a: 0.55 });
-    g.ui.text(10.0, 57.0, 7.5, Color { a: 0.85, ..TEXT }, "LMB MOVE  RMB FIRE  1-3 MODE  K KNEEL  R RELOAD  H KIT  G GRENADE  I GEAR  P REACH  [/] LEVEL  TAB NEXT  SPACE END TURN  Q/E ROTATE  WASD PAN");
+    g.ui.text(10.0, 57.0, 7.5, Color { a: 0.85, ..TEXT }, "LMB MOVE  RMB FIRE  1-3 MODE  K KNEEL  O OVERWATCH  R RELOAD  H KIT  G GRENADE  I GEAR  P REACH  [/] LEVEL  TAB NEXT  SPACE END TURN  Q/E ROTATE  WASD PAN");
 }
 
 pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
@@ -583,6 +597,9 @@ pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
     panel(gnd_r, Color { a: 0.5, ..PANEL }, Color { a: 0.3, ..CYAN_DIM });
     g.ui.text(gnd_r.x + 8.0, gnd_r.y + 16.0, 8.5, DIM, &format!("POSITION ({:.0}, {:.0}) // DROP TO FLOOR: 2 TU", u.x, u.y));
     g.ui.text(gnd_r.x + 8.0, gnd_r.y + 30.0, 8.5, TEXT, "NO UNCLAIMED SALVAGE ON THIS TILE.");
+    if b.selected < b.units.len() && !b.can_overwatch(&g.data, b.selected) {
+        b.units[b.selected].overwatch = false;
+    }
 }
 
 pub(super) fn draw_tactical_psi(g: &mut Game, b: &mut Battle) {
@@ -679,3 +696,4 @@ pub(super) fn draw_tactical_psi(g: &mut Game, b: &mut Battle) {
         g.audio.play_click();
     }
 }
+
