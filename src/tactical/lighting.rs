@@ -160,7 +160,7 @@ pub(super) fn is_dark(b: &Battle, g: &Game, light: &gfx::Light) -> bool {
 /// wait fixed by the soldier's number, so they do not all switch on at once.
 pub(super) fn flashlight_on(b: &Battle, mode: u8, i: usize) -> bool {
     let u = &b.units[i];
-    if u.side != Side::Player || !u.alive { return false; }
+    if u.side != Side::Player || !u.draw_alive() { return false; }
     match mode {
         1 => true,
         2 => false,
@@ -185,10 +185,12 @@ pub(super) fn flashlights(b: &Battle, mode: u8) -> Vec<gfx::Lamp> {
     lamp.strength = FLASH_POOL / share;
     for (i, u) in b.units.iter().enumerate() {
         if !flashlight_on(b, mode, i) { continue; }
-        let t = tile_at(b, u.x.round() as i32, u.y.round() as i32);
+        let (ux, uy) = u.draw_xy();
+        let t = tile_at(b, ux.round() as i32, uy.round() as i32);
         if t.h > b.view_level { continue; }
-        let f = vec3(u.facing.sin(), 0.0, u.facing.cos());
-        lamp.pos = world_pos(u.x, u.y, t.h) + f * FLASH_FWD + vec3(0.0, FLASH_UP, 0.0);
+        let (fx, fz) = facing_forward(u.draw_facing());
+        let f = vec3(fx, 0.0, fz);
+        lamp.pos = world_pos(ux, uy, t.h) + f * FLASH_FWD + vec3(0.0, FLASH_UP, 0.0);
         lamp.dir = (f * tilt.cos() - Vec3::Y * tilt.sin()).normalize();
         out.push(lamp);
     }
@@ -212,7 +214,7 @@ pub(crate) fn battle_season(b: &Battle) -> u8 { season_at(b.mission.month, b.mis
 pub(super) fn flashlight_pairs(b: &Battle, mode: u8) -> Vec<(usize, gfx::Lamp)> {
     let lamps = flashlights(b, mode);
     b.units.iter().enumerate()
-        .filter(|&(i, u)| flashlight_on(b, mode, i) && tile_at(b, u.x.round() as i32, u.y.round() as i32).h <= b.view_level)
+        .filter(|&(i, u)| { let (ux, uy) = u.draw_xy(); flashlight_on(b, mode, i) && tile_at(b, ux.round() as i32, uy.round() as i32).h <= b.view_level })
         .map(|(i, _)| i)
         .zip(lamps)
         .collect()
@@ -616,3 +618,4 @@ pub(super) fn scene_light(b: &Battle, g: &Game) -> gfx::Light {
     l.time = b.time;
     l
 }
+
