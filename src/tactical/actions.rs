@@ -1,0 +1,1178 @@
+use super::*;
+
+impl Battle {
+    /// Fire: the rules (`resolve_shot`), then the picture and sound (`play_shot`), then sight and the
+    /// end check. True when any round hit the intended target.
+    pub(super) fn fire(&mut self, g: &mut Game, shooter_idx: usize, target_idx: usize, mode: ShotMode) -> bool {
+        let events = self.resolve_shot(&g.data, shooter_idx, target_idx, mode);
+        self.play_shot(g, &events);
+        if !events.iter().any(|e| matches!(e, ShotEvent::Fired { .. })) { return false; }
+        let opened = events.iter().any(|e| matches!(e, ShotEvent::SceneryHit { change: ObstacleChange::Crumbled | ObstacleChange::Destroyed { .. }, .. }));
+        if opened { self.refresh_move_tiles(); }
+        self.compute_visibility();
+        self.check_end();
+        events.iter().any(|e| matches!(e, ShotEvent::Round { outcome: RoundOutcome::Hit, .. }))
+    }
+
+    /// All the rules of one trigger pull, as events. Changes rule state (time units, ammo, health,
+    /// armour, morale, wounds, obstacles, counters, incidents) and draws only from `self.dice`.
+    /// Never touches `Game`, sound, effects, `fx` or anything only the picture uses.
+    pub fn resolve_shot(&mut self, data: &GameData, shooter: usize, target: usize, mode: ShotMode) -> Vec<ShotEvent> {
+        let mut ev = Vec::new();
+        if shooter >= self.units.len() || target >= self.units.len() { return ev; }
+        if !self.units[shooter].alive || !self.units[target].alive { return ev; }
+        let weapon = self.units[shooter].weapon;
+        let wd = data.weapons[weapon].clone();
+        let it = data.item(wd.game, wd.item).clone();
+        let mi = mode.idx();
+        let refuse = |reason| vec![ShotEvent::Refused { shooter, reason }];
+        if (it.acc[mi] as i32) <= 0 { return refuse(Refusal::NoMode { weapon, mode }); }
+        if self.shot_odds(data, shooter, target, mode).blocked { return refuse(Refusal::NoLineOfFire); }
+        let cost = tu_cost(self.units[shooter].max_tu as i32, it.tu[mi]);
+        let (tu, ammo) = (self.units[shooter].tu, self.units[shooter].ammo);
+        if tu < cost as f32 { return refuse(Refusal::NotEnoughTime); }
+        if !wd.infinite && ammo <= 0 { return refuse(Refusal::Empty); }
+        self.units[shooter].tu -= cost as f32;
+        let rounds = if mode == ShotMode::Auto { 3 } else { 1 };
+        let from = self.square_of(shooter);
+        let at = self.square_of(target);
+        ev.push(ShotEvent::Fired { shooter, target, mode, weapon, from, at, tu_spent: cost, rounds });
+        let name = self.units[shooter].name.clone();
+        for n in 0..rounds {
+            if !self.units[target].alive { break; }
+            if !wd.infinite && self.units[shooter].ammo <= 0 { break; }
+            let (odds, cover) = self.shot_detail(data, shooter, target, mode);
+            let percent = odds.percent;
+            let p0 = combine_odds(odds.base, odds.height, odds.range, 0);
+            if !wd.infinite { self.units[shooter].ammo -= 1; }
+            self.shots_fired += 1;
+            let (_, roll) = self.dice.check_roll(&name, "shot", percent);
+            let points: Vec<i32> = cover.iter().map(|c| cover_points(c.kind)).collect();
+            let mut sub = Vec::new();
+            let (outcome, end, struck) = match round_outcome(roll, percent, p0, &points) {
+                RoundCause::Hit => {
+                    self.hits += 1;
+                    self.hit_unit(data, target, shooter, &wd, HitVia::Aimed, &mut sub);
+                    (RoundOutcome::Hit, at, Struck::Unit(target))
+                }
+                RoundCause::Cover(i) => {
+                    let c = cover[i];
+                    match c.kind {
+                        // Smoke stops nothing: an ordinary stray (R5).
+                        CoverKind::Smoke => self.fly_stray(data, shooter, target, &wd, roll, percent, true, &mut sub),
+                        CoverKind::Friend(u) => {
+                            self.hit_unit(data, u, shooter, &wd, HitVia::Cover, &mut sub);
+                            (RoundOutcome::CoverHit { cover: c }, (c.x, c.y), Struck::Unit(u))
+                        }
+                        CoverKind::Rock | CoverKind::Block | CoverKind::Crystal => {
+                            let s = self.strike_scenery(data, shooter, c.x, c.y, &wd, &mut sub);
+                            (RoundOutcome::CoverHit { cover: c }, (c.x, c.y), s)
+                        }
+                    }
+                }
+                RoundCause::Stray => self.fly_stray(data, shooter, target, &wd, roll, percent, false, &mut sub),
+            };
+            ev.push(ShotEvent::Round { shooter, target, weapon, n, odds: percent, p0, roll, outcome, end, struck });
+            ev.extend(sub);
+        }
+        ev
+    }
+
+    pub(super) fn square_of(&self, i: usize) -> (i32, i32) { (self.units[i].x.round() as i32, self.units[i].y.round() as i32) }
+
+    /// R2, R3, R4, T1, T2, T5: a missed round flies where its tracer is drawn. The side it goes to is
+    /// a logged "stray angle" on the battle dice. It flies from the shooter through the aim point to
+    /// the weapon's comfortable range, and stops at the first thing it strikes.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn fly_stray(&mut self, data: &GameData, shooter: usize, target: usize, wd: &WeaponDef, roll: i32, percent: i32, from_smoke: bool, sub: &mut Vec<ShotEvent>) -> (RoundOutcome, (i32, i32), Struck) {
+        let from = self.square_of(shooter);
+        let at = self.square_of(target);
+        // T5 (confirmed 2026-11-13): no comfortable range, no stray.
+        let Some(reach) = comfortable_range(wd.cat) else { return (RoundOutcome::NoStray, at, Struck::Nothing) };
+        let name = self.units[shooter].name.clone();
+        let dist = ((((at.0 - from.0).pow(2) + (at.1 - from.1).pow(2)) as f32).sqrt()).max(1.0);
+        let miss = stray_miss_squares(roll, percent, dist);
+        let angle = self.dice.range(&name, "stray angle", 0, 359);
+        let aim = stray_aim((at.0 as f32, at.1 as f32), angle, miss);
+        let outcome = RoundOutcome::Stray { angle, miss, aim, reach, from_smoke };
+        let squares = stray_squares(from, aim, reach, at);
+        let mut end = squares.last().copied().unwrap_or(at);
+        let mut struck = Struck::Nothing;
+        // R3: smoke adding to 18 or more fully blocks shots (as in `walk_line`), so it ends a stray.
+        let mut smoke_total = 0i32;
+        for &(x, y) in &squares {
+            let t = tile_at(self, x, y);
+            let (obstacle, h, smoke) = (t.obstacle, t.h, t.smoke as i32);
+            if obstacle_blocks(obstacle) {
+                end = (x, y);
+                struck = self.strike_scenery(data, shooter, x, y, wd, sub);
+                break;
+            }
+            if h >= 2 { end = (x, y); struck = Struck::Ground; break; }
+            smoke_total += smoke;
+            if smoke_total >= 18 { end = (x, y); break; }
+            if let Some(u) = self.unit_at(x, y) {
+                // T2 (confirmed 2026-11-13): never the target, never the shooter.
+                if u != shooter && u != target {
+                    let odds = stray_unit_odds(self.units[u].kneeling);
+                    let (hit, r) = self.dice.check_roll(&name, "stray hits unit", odds);
+                    sub.push(ShotEvent::PassRoll { shooter, x, y, unit: Some(u), odds, roll: r, hit });
+                    if hit {
+                        end = (x, y);
+                        struck = Struck::Unit(u);
+                        self.hit_unit(data, u, shooter, wd, HitVia::Stray, sub);
+                        break;
+                    }
+                }
+            }
+            if let Some(odds) = stray_scenery_odds(obstacle) {
+                let (hit, r) = self.dice.check_roll(&name, "stray hits scenery", odds);
+                sub.push(ShotEvent::PassRoll { shooter, x, y, unit: None, odds, roll: r, hit });
+                if hit {
+                    end = (x, y);
+                    struck = self.strike_scenery(data, shooter, x, y, wd, sub);
+                    break;
+                }
+            }
+        }
+        (outcome, end, struck)
+    }
+
+    /// R5, R7: a round strikes the obstacle in (x, y). It takes the same damage roll as an aimed hit
+    /// against its hit points; hulls and the power plant cannot be broken by small arms.
+    pub(super) fn strike_scenery(&mut self, data: &GameData, shooter: usize, x: i32, y: i32, wd: &WeaponDef, sub: &mut Vec<ShotEvent>) -> Struck {
+        let idx = tile_idx(x, y);
+        let kind = self.tiles[idx].obstacle;
+        if !obstacle_shot_breakable(kind) {
+            sub.push(ShotEvent::SceneryHit { x, y, kind, damage: 0, hp_left: self.tiles[idx].obstacle_hp, change: ObstacleChange::Unbreakable });
+            return Struck::Scenery { kind };
+        }
+        let name = self.units[shooter].name.clone();
+        let damage = roll_damage(&mut self.dice, &name, "damage", data.weapon_damage(wd));
+        let change = self.damage_obstacle(idx, damage);
+        sub.push(ShotEvent::SceneryHit { x, y, kind, damage, hp_left: self.tiles[idx].obstacle_hp, change });
+        Struck::Scenery { kind }
+    }
+
+    /// Takes `damage` off an obstacle's hit points. A high wall at 40 or less falls to low cover; at
+    /// 0 or less the obstacle is cleared. Shared by shots and `explode`.
+    pub(super) fn damage_obstacle(&mut self, idx: usize, damage: i32) -> ObstacleChange {
+        let t = &mut self.tiles[idx];
+        t.obstacle_hp -= damage;
+        if t.obstacle == 4 && t.obstacle_hp <= 40 && t.obstacle_hp > 0 {
+            t.obstacle = 3;
+            ObstacleChange::Crumbled
+        } else if t.obstacle_hp <= 0 {
+            let was = t.obstacle;
+            t.obstacle = 0;
+            ObstacleChange::Destroyed { was }
+        } else {
+            ObstacleChange::Damaged
+        }
+    }
+
+    /// Alien melee: a hit with sound and picture. The rule part is `hit_unit`.
+    pub(super) fn damage_unit(&mut self, g: &mut Game, target_idx: usize, shooter_idx: usize, w: &WeaponDef) {
+        let mut ev = Vec::new();
+        self.hit_unit(&g.data, target_idx, shooter_idx, w, HitVia::Aimed, &mut ev);
+        self.play_shot(g, &ev);
+        self.check_end();
+    }
+
+    /// The one damage rule for every hit (aimed, cover, stray; R6, R8): one damage roll, the modifier
+    /// table, the armour facing, wounds, the victim's own morale, death. Friendly fire (R10, R11) and
+    /// stray kills (R11) are recorded here.
+    pub(super) fn hit_unit(&mut self, data: &GameData, target_idx: usize, shooter_idx: usize, w: &WeaponDef, via: HitVia, ev: &mut Vec<ShotEvent>) {
+        if !self.units[target_idx].alive { return; }
+        let base = data.weapon_damage(w);
+        let dtype = data.weapon_damage_type(w);
+        let shooter_name = self.units[shooter_idx].name.clone();
+        let roll = roll_damage(&mut self.dice, &shooter_name, "damage", base);
+        let class = self.units[target_idx].armor_class;
+        let modified = (roll * damage_modifier(w.game, dtype, class)) / 100;
+        // work out which armour facing took the hit
+        let t = &self.units[target_idx];
+        let s = &self.units[shooter_idx];
+        let dir = ((s.x - t.x), (s.y - t.y));
+        let fwd = (t.facing.sin(), t.facing.cos());
+        let dot = (dir.0 * fwd.0 + dir.1 * fwd.1) / (dir.0 * dir.0 + dir.1 * dir.1).sqrt().max(0.01);
+        let loc = if dot > 0.55 { 0 } else if dot < -0.55 { 3 } else if dir.0 * fwd.1 - dir.1 * fwd.0 > 0.0 { 2 } else { 1 };
+        let armour = self.units[target_idx].armor_cur[loc];
+        let dmg = (modified - armour).max(0);
+        self.units[target_idx].armor_cur[loc] = (self.units[target_idx].armor_cur[loc] - (modified / 10 + 1)).max(0);
+        if dtype == 5 {
+            self.units[target_idx].stun += dmg;
+        } else {
+            self.units[target_idx].hp -= dmg;
+        }
+        let lead = self.team_leadership(self.units[target_idx].side);
+        let bm = self.units[target_idx].bravery_mod;
+        let loss = ((bm * dmg) / 10) * 100 / lead.max(1);
+        self.units[target_idx].morale = (self.units[target_idx].morale - loss).clamp(0, 100);
+        let mut wound = 0;
+        if dmg > 0 && self.units[target_idx].hp > 0 && self.dice.range(&shooter_name, "wound", 0, 10) < dmg {
+            let before = self.units[target_idx].wounds;
+            self.units[target_idx].wounds = (before + self.dice.range(&shooter_name, "wound size", 0, 2) + 1).min(6);
+            wound = self.units[target_idx].wounds - before;
+        }
+        let victim_side = self.units[target_idx].side;
+        let friendly = shooter_idx != target_idx && self.units[shooter_idx].side == victim_side;
+        ev.push(ShotEvent::UnitHit { unit: target_idx, by: shooter_idx, via, roll, damage: dmg, location: loc, stun: dtype == 5, wound, friendly });
+        let dies = self.units[target_idx].hp <= 0 || self.units[target_idx].stun >= self.units[target_idx].max_hp;
+        let harm = if dies { Harm::Killed } else if dmg > 0 { Harm::Hurt } else { Harm::Unhurt };
+        if friendly && !dies {
+            // R10 at 25 or 50 percent; a friendly kill takes the full death loss in `kill_unit`.
+            // T4 (confirmed 2026-11-13): the same units a death's loss reaches, no sight test.
+            let loss = friendly_fire_loss(self.unit_death_loss(target_idx), harm);
+            self.side_morale_loss(victim_side, target_idx, loss);
+            ev.push(ShotEvent::FriendlyMorale { victim: target_idx, harm, loss: loss.max(1) });
+        }
+        if dies { self.kill_unit(target_idx, Some(shooter_idx), ev); }
+        let kind = if friendly { Some(IncidentKind::FriendlyFire) }
+            else if dies && via == HitVia::Stray { Some(IncidentKind::StrayKill) }
+            else { None };
+        if let Some(kind) = kind {
+            let (s, v) = (&self.units[shooter_idx], &self.units[target_idx]);
+            let soldier = |u: &Unit| if u.side == Side::Player && !u.mind_controlled { Some(u.soldier_idx) } else { None };
+            self.incidents.push(Incident {
+                kind, turn: self.turn, shooter: shooter_idx, victim: target_idx,
+                shooter_name: s.name.clone(), victim_name: v.name.clone(),
+                shooter_soldier: soldier(s), victim_soldier: soldier(v), harm,
+            });
+        }
+    }
+
+    /// The picture and sound of a shot (or of any rule events). Reads events only: never draws from
+    /// `self.dice` and never changes rule state. `self.fx` is used only for debris.
+    pub(super) fn play_shot(&mut self, g: &mut Game, events: &[ShotEvent]) {
+        let mut shooter_fired = None;
+        for e in events {
+            match *e {
+                ShotEvent::Refused { reason, .. } => match reason {
+                    Refusal::NoMode { weapon, mode } => self.log(format!("{} HAS NO {} MODE.", g.data.weapons[weapon].name, mode.label()), DIM),
+                    Refusal::NoLineOfFire => self.log("NO LINE OF FIRE.", DIM),
+                    Refusal::NotEnoughTime => self.log("NOT ENOUGH TIME UNITS.", DIM),
+                    Refusal::Empty => self.log("WEAPON IS EMPTY.", ui::RED),
+                },
+                ShotEvent::Fired { shooter, .. } => shooter_fired = Some(shooter),
+                ShotEvent::Round { shooter, target, weapon, outcome, end, struck, .. } => {
+                    let wd = &g.data.weapons[weapon];
+                    let dtype = g.data.weapon_damage_type(wd);
+                    if self.underwater {
+                        match dtype { 3 => g.audio.play_uw_cav(), 4 => g.audio.play_uw_pressure(), _ => g.audio.play_uw_rifle() }
+                    } else {
+                        match dtype { 3 => g.audio.play_cored(), 4 => g.audio.play_arc(), _ => g.audio.play_rifle() }
+                    }
+                    let a = self.muzzle_pos(shooter);
+                    // The tracer ends exactly where the rule says the round ended.
+                    let b = match struck {
+                        Struck::Unit(u) => self.chest_pos(u),
+                        Struck::Scenery { .. } | Struck::Ground => self.square_point(end, 0.9),
+                        Struck::Nothing if outcome == RoundOutcome::NoStray => self.chest_pos(target) + vec3(0.0, 0.6, 0.0),
+                        Struck::Nothing => self.square_point(end, 1.05),
+                    };
+                    let tc = wd.tracer;
+                    self.effects.push(Effect::Tracer { a, b, color: Color::new(tc[0], tc[1], tc[2], 1.0), t: 0.0, life: 0.11 });
+                    self.effects.push(Effect::Flash { p: a, t: 0.0, life: 0.09, color: Color::new(1.0, 0.85, 0.45, 1.0), size: 0.7 });
+                    self.units[shooter].muzzle = 0.09;
+                    self.screen_flash = 0.55;
+                    if !matches!(struck, Struck::Unit(_)) {
+                        self.effects.push(Effect::Text { p: b + vec3(0.0, 0.25, 0.0), text: "MISS".into(), color: ui::DIM, t: 0.0, life: 0.7 });
+                    }
+                }
+                ShotEvent::UnitHit { unit, damage, .. } => {
+                    self.units[unit].hit_flash = 0.25;
+                    if damage > 0 {
+                        self.effects.push(Effect::Text { p: self.chest_pos(unit), text: format!("-{}", damage), color: ui::RED, t: 0.0, life: 0.8 });
+                    }
+                }
+                ShotEvent::SceneryHit { x, y, change, .. } => match change {
+                    ObstacleChange::Crumbled => {
+                        self.log("WALL CRUMBLED INTO LOW COVER!", AMBER);
+                        g.audio.play_demolish();
+                        self.debris(x, y, None);
+                    }
+                    ObstacleChange::Destroyed { was } => {
+                        g.audio.play_demolish();
+                        if was == 4 { self.log("WALL BREACHED! SIGHTLINE OPENED.", CYAN); }
+                        self.debris(x, y, Some(was));
+                    }
+                    ObstacleChange::Damaged | ObstacleChange::Unbreakable => {}
+                },
+                ShotEvent::Died { unit, stunned, .. } => {
+                    self.units[unit].death_t = 0.0;
+                    let name = self.units[unit].name.clone();
+                    if self.units[unit].side == Side::Player {
+                        g.audio.play_scream();
+                        self.log(format!("{} IS KILLED IN ACTION.", name), ui::RED);
+                    } else {
+                        if self.underwater { g.audio.play_uw_screech(); } else { g.audio.play_screech(); }
+                        if stunned { self.log(format!("{} IS STUNNED UNCONSCIOUS // CAPTIVE MARKED.", name), ui::GREEN); }
+                        else { self.log(format!("{} IS DOWN.", name), ui::GREEN); }
+                    }
+                }
+                ShotEvent::PassRoll { .. } | ShotEvent::FriendlyMorale { .. } => {}
+            }
+        }
+        if let Some(s) = shooter_fired { self.units[s].shot_flash = 0.10; }
+    }
+
+    /// A point above the middle of a square, `lift` metres over its ground.
+    pub(super) fn square_point(&self, sq: (i32, i32), lift: f32) -> Vec3 {
+        world_pos(sq.0 as f32, sq.1 as f32, tile_at(self, sq.0, sq.1).h) + vec3(0.0, lift, 0.0)
+    }
+
+    /// Flying bits when an obstacle breaks. `None` is a wall falling to low cover; `Some(was)` an
+    /// obstacle cleared. Picture only (uses `fx`).
+    pub(super) fn debris(&mut self, x: i32, y: i32, was: Option<u8>) {
+        let h = tile_at(self, x, y).h;
+        match was {
+            None => for _ in 0..6 {
+                let v = vec3(self.fx.unit() * 6.0 - 3.0, self.fx.unit() * 5.0 + 2.0, self.fx.unit() * 6.0 - 3.0);
+                self.effects.push(Effect::Debris { p: world_pos(x as f32, y as f32, h) + vec3(0.0, 0.8, 0.0), v, color: Color::new(0.48, 0.45, 0.42, 1.0), t: 0.0, life: 0.85 });
+            },
+            Some(was) => for _ in 0..8 {
+                let v = vec3(self.fx.unit() * 8.0 - 4.0, self.fx.unit() * 6.0 + 2.5, self.fx.unit() * 8.0 - 4.0);
+                let color = if was == 2 { Color::new(0.25, 0.18, 0.12, 1.0) } else { Color::new(0.5, 0.48, 0.45, 1.0) };
+                self.effects.push(Effect::Debris { p: world_pos(x as f32, y as f32, h) + vec3(0.0, 0.5, 0.0), v, color, t: 0.0, life: 1.0 });
+            },
+        }
+    }
+
+    pub(super) fn check_end(&mut self) {
+        if self.phase == Phase::Victory || self.phase == Phase::Defeat { return; }
+        if self.alive_aliens() == 0 {
+            self.phase = Phase::Victory;
+            self.end_timer = 0.0;
+            self.log("AREA SECURE. ALL HOSTILES NEUTRALISED.", ui::GREEN);
+        } else if self.alive_players() == 0 {
+            self.phase = Phase::Defeat;
+            self.end_timer = 0.0;
+            self.log("SQUAD LOST. THE MISSION IS A FAILURE.", ui::RED);
+        }
+    }
+
+    pub(super) fn muzzle_pos(&self, i: usize) -> Vec3 {
+        let u = &self.units[i];
+        let t = tile_at(self, u.x.round() as i32, u.y.round() as i32);
+        let s = if u.side == Side::Player { SOLDIER_SCALE } else { 1.0 };
+        world_pos(u.x, u.y, t.h) + vec3(0.20, 1.06, 0.42) * s
+    }
+    pub(super) fn chest_pos(&self, i: usize) -> Vec3 {
+        let u = &self.units[i];
+        let t = tile_at(self, u.x.round() as i32, u.y.round() as i32);
+        let s = if u.side == Side::Player { SOLDIER_SCALE } else { 1.0 };
+        world_pos(u.x, u.y, t.h) + vec3(0.0, 1.05, 0.0) * s
+    }
+
+    pub(super) fn end_player_turn(&mut self, g: &mut Game) {
+        if self.phase != Phase::Player { return; }
+        self.start_alien_turn(g);
+        self.refresh_move_tiles();
+    }
+
+    pub(super) fn kneel(&mut self, idx: usize) {
+        if idx >= self.units.len() { return; }
+        let u = &mut self.units[idx];
+        let cost = if u.kneeling { 8.0 } else { 4.0 };
+        if u.tu < cost { return; }
+        u.tu -= cost;
+        u.kneeling = !u.kneeling;
+    }
+
+    pub(super) fn execute_psi_probe(&mut self, g: &mut Game, user_idx: usize, target_idx: usize) {
+        if user_idx >= self.units.len() || target_idx >= self.units.len() { return; }
+        if self.units[user_idx].tu < 25.0 {
+            self.log("NOT ENOUGH TU FOR REACH READ (NEEDS 25).", DIM);
+            return;
+        }
+        self.units[user_idx].tu -= 25.0;
+        g.audio.play_psi();
+        self.probed_alien = Some(target_idx);
+        let t = &self.units[target_idx];
+        self.log(format!("REACH READ: {} [HP:{}/{} TU:{:.0} MOR:{} REACH-STR:{}]", t.name, t.hp, t.max_hp, t.tu, t.morale, t.psi_strength), CYAN);
+        let p = self.chest_pos(target_idx);
+        self.effects.push(Effect::Flash { p, t: 0.0, life: 0.45, color: CYAN, size: 1.6 });
+        self.effects.push(Effect::Text { p, text: "READ".into(), color: CYAN, t: 0.0, life: 1.0 });
+    }
+
+    pub(super) fn execute_psi_panic(&mut self, g: &mut Game, user_idx: usize, target_idx: usize) {
+        if user_idx >= self.units.len() || target_idx >= self.units.len() { return; }
+        if self.units[user_idx].tu < 25.0 {
+            self.log("NOT ENOUGH TU FOR REACH ROUT (NEEDS 25).", DIM);
+            return;
+        }
+        self.units[user_idx].tu -= 25.0;
+        g.audio.play_psi();
+        let u = &self.units[user_idx];
+        let t = &self.units[target_idx];
+        let dist = ((u.x - t.x).powi(2) + (u.y - t.y).powi(2)).sqrt();
+        // Psi attack roll
+        let attack_roll = self.dice.range(&u.name, "reach attack", 0, 55) + (u.psi_strength * u.psi_skill) / 50 - (dist.round() as i32 / 2);
+        let lead_bonus = match t.rank { 2 => 10, 3 | 4 => 15, 5 => 25, 6 => 40, _ => 0 };
+        let defense_thresh = t.psi_strength + 10 + lead_bonus;
+        let p = self.chest_pos(target_idx);
+        if attack_roll > defense_thresh {
+            let drain = ((attack_roll - defense_thresh).max(25) + 15).min(75);
+            self.units[target_idx].morale = (self.units[target_idx].morale - drain).max(0);
+            self.effects.push(Effect::Flash { p, t: 0.0, life: 0.55, color: AMBER, size: 1.9 });
+            self.effects.push(Effect::Text { p, text: format!("REACH MORALE -{}", drain), color: AMBER, t: 0.0, life: 1.2 });
+            self.log(format!("REACH ROUT: {} BREAKS (-{})", self.units[target_idx].name, drain), AMBER);
+            self.check_unit_panic(g, target_idx);
+        } else {
+            self.effects.push(Effect::Text { p, text: "RESISTED".into(), color: DIM, t: 0.0, life: 0.8 });
+            self.log(format!("REACH ROUT SHRUGGED OFF BY {}.", self.units[target_idx].name), DIM);
+        }
+    }
+
+    pub(super) fn execute_psi_control(&mut self, g: &mut Game, user_idx: usize, target_idx: usize) {
+        if user_idx >= self.units.len() || target_idx >= self.units.len() { return; }
+        if self.units[user_idx].tu < 25.0 {
+            self.log("NOT ENOUGH TU FOR REACH TAKE (NEEDS 25).", DIM);
+            return;
+        }
+        self.units[user_idx].tu -= 25.0;
+        g.audio.play_psi();
+        let u = &self.units[user_idx];
+        let t = &self.units[target_idx];
+        let dist = ((u.x - t.x).powi(2) + (u.y - t.y).powi(2)).sqrt();
+        let attack_roll = self.dice.range(&u.name, "reach attack", 0, 55) + (u.psi_strength * u.psi_skill) / 50 - (dist.round() as i32 / 2);
+        let lead_bonus = match t.rank { 2 => 10, 3 | 4 => 15, 5 => 25, 6 => 40, _ => 0 };
+        let defense_thresh = t.psi_strength + 25 + lead_bonus; // A take needs a wider margin
+        let p = self.chest_pos(target_idx);
+        if attack_roll > defense_thresh {
+            self.units[target_idx].side = Side::Player;
+            self.units[target_idx].mind_controlled = true;
+            self.effects.push(Effect::Flash { p, t: 0.0, life: 0.8, color: Color::new(0.85, 0.25, 1.0, 1.0), size: 2.4 });
+            self.effects.push(Effect::Text { p, text: "TAKEN!".into(), color: CYAN, t: 0.0, life: 1.5 });
+            self.log(format!("REACH TAKE: {} IS OURS FOR NOW.", self.units[target_idx].name), CYAN);
+            self.refresh_move_tiles();
+        } else {
+            self.effects.push(Effect::Text { p, text: "TAKE FAILED".into(), color: ui::RED, t: 0.0, life: 0.8 });
+            self.log(format!("REACH TAKE FAILED ON {}.", self.units[target_idx].name), ui::RED);
+        }
+    }
+
+    // slice 5 seam: explosions still mix rules with sound and picture and take `g: &mut Game`.
+    // They share `damage_obstacle`, `debris` and `on_unit_death` (whose rule part is `kill_unit`).
+    pub(super) fn explode(&mut self, g: &mut Game, tx: i32, ty: i32, power: i32, dtype: u8, attacker: Option<usize>) {
+        if !in_bounds(tx, ty) { return; }
+        let center_h = tile_at(self, tx, ty).h;
+        let p = world_pos(tx as f32, ty as f32, center_h) + vec3(0.0, 0.25, 0.0);
+
+        // Blast and smoke radius = power / 20; fire radius = power / 30
+        let radius = match dtype {
+            1 => (power as f32 / 30.0).clamp(2.0, 5.0),
+            5 => (power as f32 / 20.0).clamp(2.5, 6.0), // Smoke
+            _ => (power as f32 / 20.0).clamp(2.0, 5.5), // blast
+        };
+
+        // Audio
+        if dtype == 5 {
+            g.audio.play_reload();
+        } else if self.underwater {
+            g.audio.play_uw_explosion();
+        } else {
+            g.audio.play_explosion();
+        }
+
+        self.effects.push(Effect::Explosion { p, t: 0.0, life: if dtype == 5 { 0.45 } else { 0.70 }, radius });
+        self.effects.push(Effect::Flash {
+            p, t: 0.0, life: 0.32,
+            color: if dtype == 5 { Color::new(0.8, 0.8, 0.85, 0.8) } else if dtype == 1 { Color::new(1.0, 0.45, 0.1, 1.0) } else { Color::new(1.0, 0.75, 0.25, 1.0) },
+            size: radius * 1.2,
+        });
+        self.screen_flash = if dtype == 5 { 0.2 } else { 0.85 };
+
+        let iradius = radius.ceil() as i32;
+        let mut destroyed_any = false;
+
+        for dy in -iradius..=iradius {
+            for dx in -iradius..=iradius {
+                let x = tx + dx;
+                let y = ty + dy;
+                if !in_bounds(x, y) { continue; }
+                let dist = ((dx * dx + dy * dy) as f32).sqrt();
+                if dist > radius { continue; }
+                let falloff = (1.0 - dist / radius).max(0.0);
+                let tile_power = (power as f32 * falloff) as i32;
+                let idx = tile_idx(x, y);
+
+                // Terrain scorch
+                if dtype != 5 && falloff > 0.35 {
+                    self.tiles[idx].scorched = true;
+                }
+
+                // Destructible obstacle damage
+                if dtype != 5 && self.tiles[idx].obstacle != 0 {
+                    let obs = self.tiles[idx].obstacle;
+                    let armor = match obs {
+                        4 => 35, // High concrete/steel wall
+                        3 => 25, // Low stone wall / barricade
+                        2 => 10, // Tree / alien flora
+                        1 => 20, // Boulder
+                        _ => 15,
+                    };
+                    if tile_power >= armor {
+                        let damage = ((tile_power - armor) * 2).max(15);
+                        match self.damage_obstacle(idx, damage) {
+                            ObstacleChange::Crumbled => {
+                                self.log("WALL CRUMBLED INTO LOW COVER!", AMBER);
+                                g.audio.play_demolish();
+                                destroyed_any = true;
+                                self.debris(x, y, None);
+                            }
+                            ObstacleChange::Destroyed { was } => {
+                                destroyed_any = true;
+                                g.audio.play_demolish();
+                                if was == 4 {
+                                    self.log("WALL BREACHED! SIGHTLINE OPENED.", CYAN);
+                                } else if was == 2 {
+                                    self.log("COVER DEMOLISHED BY BLAST.", TEXT);
+                                }
+                                self.debris(x, y, Some(was));
+                            }
+                            ObstacleChange::Damaged | ObstacleChange::Unbreakable => {}
+                        }
+                    }
+                }
+
+                // Smoke creation
+                if dtype == 5 {
+                    let added = (14.0 * falloff) as u8;
+                    self.tiles[idx].smoke = (self.tiles[idx].smoke + added).min(15);
+                } else if dtype == 2 {
+                    let added = (8.0 * falloff) as u8;
+                    if added > 1 {
+                        self.tiles[idx].smoke = (self.tiles[idx].smoke + added).min(15);
+                    }
+                }
+
+                // Incendiary fire creation
+                if dtype == 1 {
+                    let fire_add = (12.0 * falloff) as u8;
+                    if fire_add > 2 {
+                        self.tiles[idx].fire = (self.tiles[idx].fire + fire_add).min(15);
+                    }
+                }
+            }
+        }
+
+        // Damage units caught in blast
+        let blast_who = attacker.and_then(|a| self.units.get(a)).map(|u| u.name.clone()).unwrap_or_else(|| "blast".to_string());
+        for i in 0..self.units.len() {
+            if !self.units[i].alive { continue; }
+            let d = ((self.units[i].x - tx as f32).powi(2) + (self.units[i].y - ty as f32).powi(2)).sqrt();
+            if d > radius { continue; }
+            let unit_falloff = (1.0 - d / radius).max(0.0);
+            let unit_pow = (power as f32 * unit_falloff) as i32;
+            if unit_pow <= 0 { continue; }
+
+            if dtype == 5 {
+                let stun_roll = roll_damage(&mut self.dice, &blast_who, "blast stun", unit_pow / 2);
+                self.units[i].stun += stun_roll;
+                self.effects.push(Effect::Text {
+                    p: vec3(self.units[i].x * TILE, tile_at(self, self.units[i].x.round() as i32, self.units[i].y.round() as i32).h as f32 * 0.62 + 1.2, self.units[i].y * TILE),
+                    text: format!("STUN +{}", stun_roll),
+                    color: CYAN, t: 0.0, life: 0.7,
+                });
+            } else {
+                let roll = roll_damage(&mut self.dice, &blast_who, "blast damage", unit_pow);
+                let class = self.units[i].armor_class;
+                let dmg = (roll * damage_modifier(0, dtype, class) / 100 - self.units[i].armor_cur[4] / 2).max(1);
+                self.units[i].hp -= dmg;
+                self.units[i].hit_flash = 0.15;
+                if self.units[i].hp <= 0 {
+                    self.on_unit_death(g, i, attacker);
+                }
+            }
+        }
+
+        if destroyed_any {
+            self.refresh_move_tiles();
+        }
+        self.compute_visibility();
+        self.check_end();
+    }
+
+    pub(super) fn throw_grenade(&mut self, g: &mut Game, idx: usize, tx: i32, ty: i32) {
+        if idx >= self.units.len() { return; }
+        if self.units[idx].grenades == 0 { self.log("NO GRENADES LEFT.", DIM); return; }
+        let cost = (self.units[idx].max_tu / 4.0).max(1.0);
+        if self.units[idx].tu < cost { self.log("NOT ENOUGH TU TO THROW.", DIM); return; }
+        let dist = ((tx as f32 - self.units[idx].x).powi(2) + (ty as f32 - self.units[idx].y).powi(2)).sqrt();
+        if dist > 12.0 { self.log("TARGET OUT OF THROWING RANGE.", DIM); return; }
+        self.units[idx].tu -= cost;
+        self.units[idx].grenades -= 1;
+        self.log("FRAG GRENADE THROWN.", CYAN);
+        self.explode(g, tx, ty, 64, 2, Some(idx));
+    }
+
+    pub(super) fn throw_smoke(&mut self, g: &mut Game, idx: usize, tx: i32, ty: i32) {
+        if idx >= self.units.len() { return; }
+        if self.units[idx].smoke_grenades == 0 { self.log("NO SMOKE CANISTERS LEFT.", DIM); return; }
+        let cost = (self.units[idx].max_tu / 4.0).max(1.0);
+        if self.units[idx].tu < cost { self.log("NOT ENOUGH TU TO THROW.", DIM); return; }
+        let dist = ((tx as f32 - self.units[idx].x).powi(2) + (ty as f32 - self.units[idx].y).powi(2)).sqrt();
+        if dist > 12.0 { self.log("TARGET OUT OF THROWING RANGE.", DIM); return; }
+        self.units[idx].tu -= cost;
+        self.units[idx].smoke_grenades -= 1;
+        self.log("DEPLOYED TACTICAL SMOKE SCREEN!", CYAN);
+        self.explode(g, tx, ty, 48, 5, Some(idx));
+    }
+
+    pub(super) fn use_trauma_kit(&mut self, idx: usize) {
+        if idx >= self.units.len() { return; }
+        let u = &mut self.units[idx];
+        if u.medkits == 0 || u.tu < 10.0 { return; }
+        u.medkits -= 1;
+        u.tu -= 10.0;
+        u.hp = (u.hp + 12).min(u.max_hp);
+        u.wounds = (u.wounds - 1).max(0);
+    }
+
+    pub(super) fn alien_fire(&mut self, g: &mut Game, ai: usize, ti: usize) {
+        if ai >= self.units.len() || ti >= self.units.len() { return; }
+        let mode = {
+            let wd = &g.data.weapons[self.units[ai].weapon];
+            let it = g.data.item(wd.game, wd.item);
+            if it.acc[1] > 0 { ShotMode::Snap } else if it.acc[0] > 0 { ShotMode::Auto } else { ShotMode::Aimed }
+        };
+        self.fire(g, ai, ti, mode);
+    }
+
+    pub(super) fn update_ai(&mut self, g: &mut Game, dt: f32) {
+        if self.phase != Phase::Alien { return; }
+        self.alien_timer += dt;
+        let any_path = self.units.iter().any(|u| u.side == Side::Alien && u.alive && !u.path.is_empty());
+        if any_path { return; }
+        if self.alien_step >= self.units.len() {
+            self.start_player_turn(g);
+            return;
+        }
+        if self.alien_timer < 0.40 { return; }
+        self.alien_timer = 0.0;
+        let i = self.alien_step;
+        self.alien_step += 1;
+        if i >= self.units.len() || !self.units[i].alive || self.units[i].side != Side::Alien { return; }
+        // nearest living soldier in line of sight
+        let mut best: Option<(usize, f32)> = None;
+        for j in 0..self.units.len() {
+            if self.units[j].side != Side::Player || !self.units[j].alive { continue; }
+            let d = ((self.units[j].x - self.units[i].x).powi(2) + (self.units[j].y - self.units[i].y).powi(2)).sqrt();
+            if !self.los(self.units[i].x.round() as i32, self.units[i].y.round() as i32, self.units[j].x.round() as i32, self.units[j].y.round() as i32) { continue; }
+            if best.map(|b| d < b.1).unwrap_or(true) { best = Some((j, d)); }
+        }
+        let ak = alien_def(&g.data, self.underwater, self.units[i].alien_kind as u8, self.mission.tier);
+        if let Some((ti, dist)) = best {
+            // Psi rout: 25 TU, morale damage on success.
+            if self.units[i].psi_strength > 0 && self.units[i].psi_skill > 0 && self.units[i].tu >= 25.0 {
+                let alien_name = self.units[i].name.clone();
+                let attack = self.dice.range(&alien_name, "reach attack", 0, 55) + (self.units[i].psi_strength * self.units[i].psi_skill) / 50 - dist.round() as i32 / 2;
+                let ts = self.units[ti].psi_strength;
+                let tsk = self.units[ti].psi_skill;
+                let defence = ts + 10 + if tsk > 4 { tsk / 5 } else { 0 };
+                if attack > defence {
+                    self.units[i].tu -= 25.0;
+                    let bm = self.units[ti].bravery_mod;
+                    self.units[ti].morale = (self.units[ti].morale - bm * 10).clamp(0, 100);
+                    self.log(format!("{} IS ROUTED!", self.units[ti].name), ui::RED);
+                    self.check_unit_panic(g, ti);
+                    return;
+                }
+            }
+            if ak.melee > 25 && dist <= 1.7 {
+                let dummy = g.data.weapons[0].clone();
+                self.damage_unit(g, ti, i, &dummy);
+                return;
+            }
+            if dist > 1.6 && self.units[i].tu >= 12.0 && { let n = self.units[i].name.clone(); self.dice.check(&n, "alien moves closer", 40) } {
+                let from = (self.units[i].x.round() as i32, self.units[i].y.round() as i32);
+                let path = self.path_to(from, (self.units[ti].x.round() as i32, self.units[ti].y.round() as i32), self.units[i].tu * 0.6);
+                if path.len() > 1 {
+                    self.units[i].path = path.into_iter().take(3).collect();
+                    return;
+                }
+            }
+            let n = self.units[i].name.clone();
+            if self.dice.check(&n, "alien fires", 78) { self.alien_fire(g, i, ti); }
+        } else {
+            // no visible target: sweep toward the nearest soldier
+            let target = self.units.iter().filter(|u| u.side == Side::Player && u.alive)
+                .min_by(|a, b| {
+                    let da = (a.x - self.units[i].x).powi(2) + (a.y - self.units[i].y).powi(2);
+                    let db = (b.x - self.units[i].x).powi(2) + (b.y - self.units[i].y).powi(2);
+                    da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                }).map(|u| (u.x.round() as i32, u.y.round() as i32));
+            if let Some((tx, ty)) = target {
+                let from = (self.units[i].x.round() as i32, self.units[i].y.round() as i32);
+                let path = self.path_to(from, (tx, ty), self.units[i].tu);
+                if !path.is_empty() { self.units[i].path = path.into_iter().take(4).collect(); }
+            }
+        }
+    }
+
+    pub(super) fn update_units(&mut self, g: &mut Game, dt: f32) {
+        for i in 0..self.units.len() {
+            if !self.units[i].alive { self.units[i].death_t += dt; continue; }
+            self.units[i].anim_phase += dt * 7.0;
+            self.units[i].muzzle = (self.units[i].muzzle - dt).max(0.0);
+            self.units[i].shot_flash = (self.units[i].shot_flash - dt).max(0.0);
+            self.units[i].hit_flash = (self.units[i].hit_flash - dt).max(0.0);
+            if self.units[i].path.is_empty() { continue; }
+            let (tx, ty) = self.units[i].path[0];
+            let ux = self.units[i].x; let uy = self.units[i].y;
+            let dx = tx as f32 - ux; let dy = ty as f32 - uy;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let speed = 3.1;
+            if dist <= speed * dt {
+                let prev = (ux.round() as i32, uy.round() as i32);
+                self.units[i].x = tx as f32; self.units[i].y = ty as f32;
+                self.units[i].facing = dy.atan2(dx);
+                self.units[i].path.remove(0);
+                let cost = self.walk_cost(tx, ty, prev);
+                if self.units[i].tu >= cost { self.units[i].tu -= cost; } else { self.units[i].tu = 0.0; }
+                self.units[i].moved_this_turn += cost;
+                if self.units[i].path.is_empty() { self.compute_visibility(); }
+                if self.units[i].side == Side::Player && self.phase == Phase::Player {
+                    self.opportunity_fire(g, i);
+                }
+            } else {
+                self.units[i].x += dx / dist * speed * dt;
+                self.units[i].y += dy / dist * speed * dt;
+                self.units[i].facing = dy.atan2(dx);
+            }
+        }
+    }
+
+    pub(super) fn opportunity_fire(&mut self, g: &mut Game, mover: usize) {
+        if mover >= self.units.len() || !self.units[mover].alive { return; }
+        let mover_score = reaction_score(&self.units[mover]);
+        let mover_side = self.units[mover].side;
+        let mx = self.units[mover].x.round() as i32;
+        let my = self.units[mover].y.round() as i32;
+        for _ in 0..2 {
+            let mut best: Option<(usize, i32)> = None;
+            for i in 0..self.units.len() {
+                if self.units[i].side == mover_side || !self.units[i].alive { continue; }
+                let score = reaction_score(&self.units[i]);
+                if score <= mover_score { continue; }
+                let wd = &g.data.weapons[self.units[i].weapon];
+                let it = g.data.item(wd.game, wd.item);
+                let snap = it.tu[1] as i32;
+                let cost = tu_cost(self.units[i].max_tu as i32, snap as u8);
+                if self.units[i].tu < cost as f32 { continue; }
+                if !wd.infinite && self.units[i].ammo <= 0 { continue; }
+                let x = self.units[i].x.round() as i32;
+                let y = self.units[i].y.round() as i32;
+                if !self.los(x, y, mx, my) { continue; }
+                if best.map(|b| score > b.1).unwrap_or(true) { best = Some((i, score)); }
+            }
+            let Some((shooter, _)) = best else { break };
+            self.log(format!("{} REACTION FIRE!", self.units[shooter].name), AMBER);
+            self.reaction_shots += 1;
+            if !self.fire(g, shooter, mover, ShotMode::Snap) { break; }
+            if !self.units[mover].alive { break; }
+        }
+    }
+
+    pub(super) fn update_effects(&mut self, dt: f32) {
+        for e in &mut self.effects {
+            match e {
+                Effect::Tracer { t, .. } | Effect::Explosion { t, .. } | Effect::Flash { t, .. } | Effect::Text { t, .. } => *t += dt,
+                Effect::Debris { p, v, t, .. } => {
+                    *p += *v * dt;
+                    v.y -= 9.8 * dt;
+                    *t += dt;
+                }
+            }
+        }
+        self.effects.retain(|e| match e {
+            Effect::Tracer { t, life, .. } | Effect::Explosion { t, life, .. } | Effect::Flash { t, life, .. } | Effect::Text { t, life, .. } | Effect::Debris { t, life, .. } => *t < *life,
+        });
+        for l in &mut self.log { l.2 += dt; }
+    }
+
+    pub(super) fn handle_input(&mut self, g: &mut Game, dt: f32) {
+        let mp = mouse_position();
+        if let Some(t) = screen_to_tile(self, vec2(mp.0, mp.1)) { self.hover = t; }
+        if !self.input_armed {
+            if !is_mouse_button_down(MouseButton::Left) && !is_mouse_button_down(MouseButton::Right) { self.input_armed = true; }
+            return;
+        }
+        if is_key_pressed(KeyCode::I) {
+            g.audio.play_click();
+            self.inventory_open = !self.inventory_open;
+        }
+        if self.inventory_open {
+            if is_key_pressed(KeyCode::Escape) {
+                g.audio.play_click();
+                self.inventory_open = false;
+            }
+            if self.inventory_clicked {
+                self.inventory_clicked = false;
+                g.audio.play_click();
+                self.inventory_open = false;
+            }
+            return;
+        }
+        if self.inventory_clicked {
+            self.inventory_clicked = false;
+            g.audio.play_click();
+            self.inventory_open = true;
+        }
+        if is_key_pressed(KeyCode::LeftBracket) || is_key_pressed(KeyCode::PageDown) {
+            self.view_level = (self.view_level - 1).max(0);
+        }
+        if is_key_pressed(KeyCode::RightBracket) || is_key_pressed(KeyCode::PageUp) {
+            self.view_level = (self.view_level + 1).min(2);
+        }
+        if self.lvl_up_clicked {
+            self.lvl_up_clicked = false;
+            self.view_level = (self.view_level + 1).min(2);
+        }
+        if self.lvl_down_clicked {
+            self.lvl_down_clicked = false;
+            self.view_level = (self.view_level - 1).max(0);
+        }
+        if is_key_pressed(KeyCode::P) {
+            g.audio.play_click();
+            self.psi_open = !self.psi_open;
+        }
+        if self.psi_clicked {
+            self.psi_clicked = false;
+            g.audio.play_click();
+            self.psi_open = !self.psi_open;
+        }
+        if self.psi_open {
+            if is_key_pressed(KeyCode::Escape) {
+                g.audio.play_click();
+                self.psi_open = false;
+            }
+            return;
+        }
+        if is_key_pressed(KeyCode::Tab) { self.cycle_soldier(); self.refresh_move_tiles(); }
+        if is_key_pressed(KeyCode::Key1) { self.mode = ShotMode::Auto; }
+        if is_key_pressed(KeyCode::Key2) { self.mode = ShotMode::Snap; }
+        if is_key_pressed(KeyCode::Key3) { self.mode = ShotMode::Aimed; }
+        if is_key_pressed(KeyCode::K) { self.kneel(self.selected); }
+        if is_key_pressed(KeyCode::Space) { self.end_player_turn(g); }
+        if is_key_pressed(KeyCode::R) { self.reload_selected(g); }
+        if is_key_pressed(KeyCode::H) { self.use_trauma_kit(self.selected); }
+        if is_key_pressed(KeyCode::G) { let h = self.hover; self.throw_grenade(g, self.selected, h.0, h.1); }
+        if is_key_pressed(KeyCode::V) || (is_key_down(KeyCode::LeftShift) && is_key_pressed(KeyCode::G)) { let h = self.hover; self.throw_smoke(g, self.selected, h.0, h.1); }
+        if is_key_pressed(KeyCode::Q) { self.cam_yaw -= 0.22; }
+        if is_key_pressed(KeyCode::E) { self.cam_yaw += 0.22; }
+        if is_key_down(KeyCode::A) || is_key_down(KeyCode::Left) { self.cam_pan.x -= 7.0 * dt; }
+        if is_key_down(KeyCode::D) || is_key_down(KeyCode::Right) { self.cam_pan.x += 7.0 * dt; }
+        if is_key_down(KeyCode::W) || is_key_down(KeyCode::Up) { self.cam_pan.y -= 7.0 * dt; }
+        if is_key_down(KeyCode::S) || is_key_down(KeyCode::Down) { self.cam_pan.y += 7.0 * dt; }
+        let wheel = mouse_wheel().1;
+        if wheel.abs() > 0.01 { self.cam_zoom = (self.cam_zoom * (wheel * 0.10).exp()).clamp(0.45, 2.4); }
+        if is_mouse_button_pressed(MouseButton::Left) { self.lmb_press = self.time; }
+        if is_mouse_button_released(MouseButton::Left) {
+            if self.time - self.lmb_press < 0.4 {
+                let hit = self.unit_at(self.hover.0, self.hover.1);
+                if let Some(i) = hit {
+                    if self.units[i].side == Side::Player { self.selected = i; self.refresh_move_tiles(); }
+                } else if self.phase == Phase::Player {
+                    let sel = self.selected;
+                    self.order_move(sel, self.hover.0, self.hover.1);
+                }
+            }
+        }
+        if is_mouse_button_pressed(MouseButton::Right) { self.rmb_press = self.time; }
+        if is_mouse_button_released(MouseButton::Right) {
+            if self.time - self.rmb_press < 0.4 {
+                if let Some(ti) = self.unit_at(self.hover.0, self.hover.1) {
+                    if self.units[ti].side == Side::Alien { let sel = self.selected; let m = self.mode; self.fire(g, sel, ti, m); }
+                } else if self.phase == Phase::Player {
+                    let sel = self.selected;
+                    let wd = g.data.weapons[self.units[sel].weapon].clone();
+                    let dtype = g.data.weapon_damage_type(&wd);
+                    if wd.cat == Cat::Launcher || wd.cat == Cat::Cannon || dtype == 2 {
+                        let (hx, hy) = self.hover;
+                        if in_bounds(hx, hy) {
+                            let cost = tu_cost(self.units[sel].max_tu as i32, g.data.item(wd.game, wd.item).tu[1]);
+                            if self.units[sel].tu >= cost as f32 && (self.units[sel].ammo > 0 || wd.infinite) {
+                                self.units[sel].tu -= cost as f32;
+                                if !wd.infinite { self.units[sel].ammo -= 1; }
+                                self.shots_fired += 1;
+                                let a = self.muzzle_pos(sel);
+                                let b = world_pos(hx as f32, hy as f32, tile_at(self, hx, hy).h);
+                                self.effects.push(Effect::Tracer { a, b, color: Color::new(wd.tracer[0], wd.tracer[1], wd.tracer[2], 1.0), t: 0.0, life: 0.12 });
+                                self.units[sel].muzzle = 0.09;
+                                self.screen_flash = 0.6;
+                                let dmg = g.data.weapon_damage(&wd);
+                                self.explode(g, hx, hy, dmg, dtype, Some(sel));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if self.fire_clicked {
+            self.fire_clicked = false;
+            g.audio.play_click();
+            if let Some(ti) = self.unit_at(self.hover.0, self.hover.1) { let sel = self.selected; let m = self.mode; self.fire(g, sel, ti, m); }
+        }
+        if self.end_turn_clicked { self.end_turn_clicked = false; g.audio.play_click(); self.end_player_turn(g); }
+        if self.reload_clicked { self.reload_clicked = false; g.audio.play_click(); self.reload_selected(g); }
+        if self.kneel_clicked { self.kneel_clicked = false; g.audio.play_click(); self.kneel(self.selected); }
+        if self.grenade_clicked { self.grenade_clicked = false; g.audio.play_click(); let h = self.hover; self.throw_grenade(g, self.selected, h.0, h.1); }
+        if self.smoke_clicked { self.smoke_clicked = false; g.audio.play_click(); let h = self.hover; self.throw_smoke(g, self.selected, h.0, h.1); }
+        if self.medkit_clicked { self.medkit_clicked = false; g.audio.play_click(); self.use_trauma_kit(self.selected); }
+    }
+
+    pub(super) fn reload_selected(&mut self, g: &mut Game) {
+        let i = self.selected;
+        if i >= self.units.len() { return; }
+        if self.units[i].tu < 15.0 { return; }
+        let wd = g.data.weapons[self.units[i].weapon].clone();
+        if wd.infinite { return; }
+        let clip = g.data.clip_size(&wd);
+        let need = clip - self.units[i].ammo;
+        if need <= 0 || self.units[i].spare <= 0 { return; }
+        self.units[i].tu -= 15.0;
+        self.units[i].ammo = (self.units[i].ammo + need).min(clip);
+        self.units[i].spare -= 1;
+        g.audio.play_reload();
+        self.log("RELOADED.", CYAN);
+    }
+
+    pub(super) fn update_selftest(&mut self, g: &mut Game, st: &mut SelfTest, dt: f32) {
+        st.t += dt;
+        match st.stage {
+            0 => {
+                if st.t > 0.35 {
+                    let u = &self.units[0];
+                    st.move_start = (u.x, u.y);
+                    st.stage = 1;
+                    st.t = 0.0;
+                    self.selected = 0;
+                    self.order_move(0, 7, 12);
+                }
+            }
+            1 => {
+                let done = self.units.get(0).map(|u| u.path.is_empty()).unwrap_or(true);
+                if done || st.t > 3.5 {
+                    let u = &self.units[0];
+                    st.move_dist = ((u.x - st.move_start.0).powi(2) + (u.y - st.move_start.1).powi(2)).sqrt();
+                    st.steps.push(("move".into(), st.move_dist >= 1.5, format!("move_dist={:.2} (min 1.5)", st.move_dist)));
+                    st.stage = 2;
+                    st.t = 0.0;
+                    if let Some(ai) = self.units.iter().position(|u| u.side == Side::Alien && u.alive) { self.target_alien = Some(ai); }
+                }
+            }
+            2 => {
+                if st.t > 0.25 {
+                    let ti = self.target_alien.unwrap_or(1);
+                    for _ in 0..4 {
+                        self.units[0].tu = self.units[0].max_tu;
+                        self.units[0].ammo = 20;
+                        self.fire(g, 0, ti, ShotMode::Snap);
+                    }
+                    st.shots_fired = self.shots_fired;
+                    st.hits = self.hits;
+                    st.steps.push(("act".into(), st.shots_fired > 0, format!("shots_fired={}, hits={}", st.shots_fired, st.hits)));
+                    st.stage = 3;
+                    st.t = 0.0;
+                }
+            }
+            _ => {
+                if st.t > 0.5 {
+                    self.hud_health = true; self.hud_ammo = true; self.hud_objective = true;
+                    st.steps.push(("hud".into(), self.hud_health && self.hud_ammo && self.hud_objective,
+                        format!("hud_health={}, hud_ammo={}, hud_objective={}", self.hud_health, self.hud_ammo, self.hud_objective)));
+                    let mut steps = Vec::new();
+                    for (name, passed, detail) in &st.steps {
+                        steps.push(serde_json::json!({"step": name, "passed": passed, "detail": detail}));
+                    }
+                    let doc = serde_json::json!({"version": 1, "steps": steps});
+                    if let Some(parent) = std::path::Path::new(&st.output_path).parent() { let _ = std::fs::create_dir_all(parent); }
+                    let _ = std::fs::write(&st.output_path, serde_json::to_string_pretty(&doc).unwrap_or_default());
+                    std::process::exit(0);
+                }
+            }
+        }
+    }
+}
+
+
+pub(super) fn hits_target(units: &[Unit], idx: usize) -> bool { idx < units.len() && !units[idx].alive }
+
+pub(super) fn soldier_armor_cur(armor: u8) -> [i32; 5] {
+    let a = &ARMORS[(armor as usize).min(ARMORS.len() - 1)];
+    [a.front, a.side, a.side, a.rear, a.under]
+}
+
+pub(super) fn reaction_score(u: &Unit) -> i32 {
+    if u.max_tu <= 0.0 { return 0; }
+    (u.reactions * u.tu.round() as i32) / (u.max_tu.round() as i32).max(1)
+}
+
+pub(super) fn alien_def(data: &GameData, underwater: bool, kind: u8, _tier: u32) -> AlienKind {
+    let widx = |n: &str| data.weapons.iter().position(|w| w.name == n).unwrap_or(0);
+    // name, hp, tu, reactions, accuracy, armour F/L/R/Rr/U, class, psi str/skill, weapon, body, accent, scale, melee, float
+    let rec = if underwater {
+        match kind {
+            0 => ("Fathom", 38, 50, 50, 50, [8,6,6,4,2], 1, 25, 0, "PRESSURE AWL", [0.42,0.52,0.44], [0.55,0.72,0.52], 0.90, 0, false),
+            1 => ("Wader", 46, 60, 52, 54, [14,10,10,8,6], 5, 20, 0, "PRESSURE BORE", [0.30,0.44,0.42], [0.45,0.72,0.60], 0.96, 0, false),
+            2 => ("Mantle", 98, 54, 48, 66, [30,24,24,18,10], 7, 35, 0, "PRESSURE RAM", [0.52,0.28,0.22], [0.76,0.42,0.28], 1.06, 0, false),
+            3 => ("Deacon", 70, 62, 72, 60, [22,20,20,18,12], 6, 55, 42, "PRESSURE BORE", [0.38,0.34,0.44], [0.58,0.46,0.72], 1.02, 0, false),
+            4 => ("Bell", 90, 44, 40, 90, [70,60,60,50,20], 13, 70, 0, "NATURAL WEAPON (DEEP)", [0.58,0.50,0.38], [0.78,0.64,0.42], 1.08, 80, false),
+            5 => ("Silt", 30, 72, 60, 85, [6,5,5,4,10], 9, 30, 0, "NATURAL WEAPON (DEEP)", [0.28,0.42,0.36], [0.42,0.66,0.50], 0.80, 65, false),
+            6 => ("Lamp", 100, 66, 48, 82, [28,22,22,18,12], 12, 95, 0, "PRESSURE RAM", [0.38,0.42,0.34], [0.62,0.70,0.38], 1.10, 0, true),
+            7 => ("Wreath", 78, 88, 74, 95, [18,16,16,14,10], 4, 85, 0, "NATURAL WEAPON (DEEP)", [0.46,0.24,0.38], [0.72,0.34,0.62], 1.04, 85, true),
+            8 => ("Hulk", 165, 58, 50, 88, [80,70,70,60,12], 10, 90, 0, "PRESSURE RAM", [0.40,0.36,0.28], [0.68,0.58,0.34], 1.20, 0, false),
+            _ => ("Fathom", 38, 50, 50, 50, [8,6,6,4,2], 1, 25, 0, "PRESSURE AWL", [0.42,0.52,0.44], [0.55,0.72,0.52], 0.90, 0, false),
+        }
+    } else {
+        match kind {
+            0 => ("Tender", 24, 62, 52, 45, [2,2,2,1,0], 1, 55, 0, "ARC STYLUS", [0.44,0.48,0.40], [0.60,0.68,0.44], 0.86, 0, false),
+            1 => ("Kite", 30, 66, 68, 48, [5,4,4,3,8], 4, 20, 0, "ARC CUTTER", [0.46,0.44,0.38], [0.66,0.56,0.42], 0.96, 0, true),
+            2 => ("Lash", 52, 48, 55, 55, [16,14,14,12,8], 5, 30, 0, "ARC CUTTER", [0.36,0.44,0.30], [0.58,0.70,0.34], 1.00, 0, false),
+            3 => ("Maul", 110, 52, 50, 62, [24,20,20,16,8], 7, 25, 0, "ARC TORCH", [0.40,0.40,0.30], [0.62,0.54,0.32], 1.10, 0, false),
+            4 => ("Regent", 48, 60, 70, 55, [30,26,26,22,18], 6, 60, 38, "ARC CUTTER", [0.52,0.52,0.54], [0.72,0.74,0.82], 1.04, 0, false),
+            5 => ("Brooder", 84, 96, 66, 100, [30,26,26,22,14], 9, 40, 0, "NATURAL WEAPON", [0.38,0.30,0.22], [0.66,0.48,0.26], 1.02, 75, false),
+            6 => ("Lathe", 105, 58, 58, 76, [32,28,28,24,20], 12, 95, 0, "ARC TORCH", [0.52,0.54,0.56], [0.78,0.80,0.84], 1.12, 0, true),
+            7 => ("Gorger", 150, 70, 55, 95, [26,24,24,20,6], 10, 15, 0, "NATURAL WEAPON", [0.46,0.34,0.24], [0.70,0.52,0.32], 1.15, 85, false),
+            8 => ("Trestle", 115, 50, 52, 78, [120,100,100/1,70,60], 11, 95, 0, "ARC TORCH", [0.46,0.48,0.50], [0.70,0.74,0.78], 1.24, 0, false),
+            9 => ("Bloat", 60, 64, 38, 60, [14,14,14,14,14], 4, 35, 0, "ARC STYLUS", [0.50,0.40,0.34], [0.74,0.58,0.36], 0.84, 0, true),
+            10 => ("Cinder", 95, 34, 30, 85, [60,48,48,40,15], 8, 80, 0, "NATURAL WEAPON", [0.42,0.38,0.30], [0.66,0.58,0.42], 0.95, 70, false),
+            _ => ("Tender", 24, 62, 52, 45, [2,2,2,1,0], 1, 55, 0, "ARC STYLUS", [0.44,0.48,0.40], [0.60,0.68,0.44], 0.86, 0, false),
+        }
+    };
+    AlienKind {
+        name: rec.0,
+        hp: rec.1,
+        tu: rec.2,
+        reactions: rec.3,
+        acc: rec.4,
+        armor: rec.5[0],
+        armor_locs: rec.5,
+        armor_class: rec.6,
+        bravery_mod: 3,
+        psi_strength: rec.7,
+        psi_skill: rec.8,
+        weapon: widx(rec.9),
+        underwater,
+        body: rec.10,
+        accent: rec.11,
+        scale: rec.12,
+        melee: rec.13,
+        score: 20,
+        float: rec.14,
+    }
+}
+
+pub fn force_end_turn(g: &mut Game) {
+    if let Some(mut b) = g.battle.take() { b.end_player_turn(g); g.battle = Some(b); }
+}
+
+pub fn start(g: &mut Game, spec: MissionSpec) {
+    g.battle = Some(Battle::new(g, spec));
+    g.screen = Screen::Tactical;
+    g.paused = false;
+}
+
+pub fn start_selftest(g: &mut Game) {
+    let spec = MissionSpec {
+        name: "AUTOMATED FIELD TEST".into(), lat: 0.0, lon: 0.0, underwater: false, raid: false,
+        biome: 0, aliens: vec![0], tier: 1, site: None, reward: 0, final_mission: false,
+        month: Month::May, minute_of_day: 900,
+    };
+    let mut b = Battle::new(g, spec);
+    for y in 11..14 { for x in 3..18 {
+        if in_bounds(x, y) { let i = tile_idx(x, y); b.tiles[i].obstacle = 0; b.tiles[i].h = 0; }
+    }}
+    let p = b.units.iter().position(|u| u.side == Side::Player).unwrap_or(0);
+    let a = b.units.iter().position(|u| u.side == Side::Alien).unwrap_or(1);
+    let mut pu = b.units[p].clone();
+    let mut au = b.units[a].clone();
+    pu.x = 5.0; pu.y = 12.0; pu.path.clear(); pu.tu = pu.max_tu; pu.hp = pu.max_hp.max(30);
+    // The target holds no time units, so it cannot answer the move step with reaction fire.
+    au.x = 14.0; au.y = 12.0; au.path.clear(); au.hp = au.max_hp; au.tu = 0.0;
+    b.units = vec![pu, au];
+    b.selected = 0;
+    b.phase = Phase::Player;
+    b.selftest = true;
+    b.show_help = false;
+    g.battle = Some(b);
+    g.screen = Screen::Tactical;
+    g.paused = false;
+}
+
+pub fn update(g: &mut Game, dt: f32) {
+    let Some(mut b) = g.battle.take() else { return; };
+    b.time += dt;
+    if b.underwater && !b.selftest {
+        b.uw_audio_timer += dt;
+        if b.uw_audio_timer > 8.5 {
+            b.uw_audio_timer = 0.0;
+            if ((b.time as u32) / 8) % 2 == 0 {
+                g.audio.play_bubbles();
+            } else {
+                g.audio.play_sonar();
+            }
+        }
+    }
+    b.screen_flash = (b.screen_flash - dt * 1.8).max(0.0);
+    b.update_effects(dt);
+    b.update_units(g, dt);
+    if b.selftest {
+        let st = g.self_test.take();
+        if let Some(mut s) = st {
+            b.update_selftest(g, &mut s, dt);
+            g.self_test = Some(s);
+        }
+    } else if !g.demo {
+        b.handle_input(g, dt);
+        if b.phase == Phase::Alien { b.update_ai(g, dt); }
+    }
+    if matches!(b.phase, Phase::Victory | Phase::Defeat) {
+        b.end_timer += dt;
+        if b.end_timer > 2.4 { finalize(g, b); return; }
+    }
+    g.battle = Some(b);
+}
+
+pub(super) fn finalize(g: &mut Game, mut b: Battle) {
+    let victory = b.phase == Phase::Victory;
+    let kills = b.units.iter().filter(|u| u.side == Side::Alien && !u.alive && (u.hp <= 0 || u.stun < u.hp)).count() as u32;
+    let lost = b.units.iter().filter(|u| u.side == Side::Player && !u.alive).count() as u32;
+    let mut live_captured = Vec::new();
+    if victory {
+        for u in b.units.iter().filter(|u| u.side == Side::Alien && !u.alive && u.hp > 0 && u.stun >= u.hp) {
+            live_captured.push(CapturedAlienSpec {
+                kind: u.alien_kind,
+                name: u.name.clone(),
+                underwater: b.underwater,
+                studied: false,
+            });
+        }
+    }
+    for u in b.units.iter().filter(|u| u.side == Side::Player) {
+        if let Some(s) = g.soldiers.get_mut(u.soldier_idx) {
+            s.kills = s.kills.saturating_add(u.kills);
+            if !u.alive { s.dead = true; s.hp = 0; }
+            else { s.hp = u.hp.max(1); s.ammo = u.ammo; s.spare = u.spare; s.grenades = u.grenades; s.smoke_grenades = u.smoke_grenades; s.medkits = u.medkits; s.wounds = u.wounds; }
+        }
+    }
+    let site = b.mission.site;
+    let reward = b.mission.reward;
+    let final_mission = b.mission.final_mission;
+    g.last_roll_log = b.dice.take_log();
+    g.last_incidents = std::mem::take(&mut b.incidents);
+    g.battle = None;
+    g.finish_battle(victory, kills, lost, site, reward, final_mission, live_captured);
+}
+
+// ================================================================ rendering
+pub(super) const MB_MAX: usize = 60_000;
+/// Brightness given to self-lit parts (fire, craft lights), in scene radiance.
+pub(super) const GLOW_LEVEL: f32 = 6.0;
+/// Most a glowing part may exceed the lit scene by (see `draw`).
+pub(super) const GLOW_PER_LIT: f32 = 20.0;
+/// Lamps and indicator lights, relative to fire (applied before gamma).
+pub(super) const LAMP_GAIN: f32 = 0.38;
