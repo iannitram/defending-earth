@@ -984,6 +984,21 @@ impl Game {
     }
 
     pub fn finish_battle(&mut self, victory: bool, kills: u32, lost: u32, site: Option<usize>, reward: i64, final_mission: bool, live_captured: Vec<CapturedAlienSpec>) {
+        self.finish_battle_for_deployed(victory, kills, lost, site, reward, final_mission, live_captured, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_battle_for_deployed(
+        &mut self,
+        victory: bool,
+        kills: u32,
+        lost: u32,
+        site: Option<usize>,
+        reward: i64,
+        final_mission: bool,
+        live_captured: Vec<CapturedAlienSpec>,
+        deployed_survivors: Option<&[usize]>,
+    ) {
         self.last_kills = kills;
         self.last_lost = lost;
         self.last_reward = if victory { reward } else { 0 };
@@ -1011,7 +1026,11 @@ impl Game {
                 }
             }
             // Package 1a: update mission history, sickbay rest, and victory stat gains for deployed survivors
-            update_deployed_survivors_after_battle(&mut self.soldiers, true, lost);
+            if let Some(indices) = deployed_survivors {
+                update_specific_survivors_after_battle(&mut self.soldiers, indices, true, lost, false);
+            } else {
+                update_deployed_survivors_after_battle(&mut self.soldiers, true, lost);
+            }
             // Materials and enemy tools brought back go into the active base
             if let Some(b) = self.bases.get_mut(self.selected_base) {
                 b.add_item("ALIEN CORPSE", kills as i32);
@@ -1068,7 +1087,11 @@ impl Game {
             }
         } else {
             // Package 1a: surviving deployed soldiers still served on the mission and rest if wounded
-            update_deployed_survivors_after_battle(&mut self.soldiers, false, lost);
+            if let Some(indices) = deployed_survivors {
+                update_specific_survivors_after_battle(&mut self.soldiers, indices, false, lost, false);
+            } else {
+                update_deployed_survivors_after_battle(&mut self.soldiers, false, lost);
+            }
             self.score -= 60;
             if let Some(s_idx) = site {
                 if let Some(s) = self.sites.get(s_idx) {
@@ -2501,11 +2524,23 @@ pub(crate) fn roll_alien_with_dice(dice: &mut Dice, underwater: bool, tier: u32)
 
 /// Updates mission count, service history, post-battle sickbay rest, and victory stat gains for
 /// the deployed survivors (`assigned && !dead && wounded_days == 0`, capped at `DEPLOYED_SQUAD_CAP`).
-pub(crate) fn update_deployed_survivors_after_battle(soldiers: &mut [Soldier], victory: bool, lost: u32) {
-    for s in soldiers.iter_mut().filter(|s| s.assigned && !s.dead && s.wounded_days == 0).take(DEPLOYED_SQUAD_CAP) {
+pub(crate) fn update_specific_survivors_after_battle(
+    soldiers: &mut [Soldier],
+    survivor_indices: &[usize],
+    victory: bool,
+    lost: u32,
+    increment_missions: bool,
+) {
+    for &idx in survivor_indices {
+        let Some(s) = soldiers.get_mut(idx) else { continue };
+        if s.dead {
+            continue;
+        }
         let rest = recovery_days_for_soldier(s.hp, s.stats.health, s.wounds);
-        s.missions = s.missions.saturating_add(1);
-        s.history.missions = s.missions;
+        if increment_missions {
+            s.missions = s.missions.saturating_add(1);
+            s.history.missions = s.missions;
+        }
         if lost > 0 {
             s.history.friends_lost = s.history.friends_lost.saturating_add(lost);
         }
@@ -2528,6 +2563,17 @@ pub(crate) fn update_deployed_survivors_after_battle(soldiers: &mut [Soldier], v
             s.history.times_wounded = s.history.times_wounded.saturating_add(1);
         }
     }
+}
+
+pub(crate) fn update_deployed_survivors_after_battle(soldiers: &mut [Soldier], victory: bool, lost: u32) {
+    let indices: Vec<usize> = soldiers
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.assigned && !s.dead && s.wounded_days == 0)
+        .take(DEPLOYED_SQUAD_CAP)
+        .map(|(i, _)| i)
+        .collect();
+    update_specific_survivors_after_battle(soldiers, &indices, victory, lost, true);
 }
 
 #[allow(clippy::too_many_arguments)]
