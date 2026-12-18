@@ -52,7 +52,75 @@ pub struct WithdrawSummary {
     pub taken: Vec<usize>,
 }
 
-/// Full post-battle roster resolution distinguishing returned survivors, soldiers lost alive, and KIA (Package 1a-2).
+// Package 2a & 2d named close-quarters and battlefield loot constants (tuned via `--bench`).
+pub const SHOTGUN_PELLETS: u32 = 5;
+pub const RANGE_SHOTGUN: i32 = 5;
+pub const SHOTGUN_PENALTY_PER_SQUARE: i32 = 6;
+
+pub const BASE_WRECK_SPINE: i32 = 4;
+pub const BASE_RAID_SPINE: i32 = 2;
+pub const BASE_CORE_GLOW: i32 = 3;
+pub const BASE_RAID_GLOW: i32 = 2;
+pub const GLOW_PER_POOL_TILE: i32 = 2;
+pub const SPINE_PER_ORGANIC_CORPSE: i32 = 1;
+pub const SPINE_PER_MACHINE_WRECK: i32 = 3;
+pub const SLAG_MAUL_EMPTY: i32 = 1;
+pub const SLAG_MAUL_PER_FULLNESS: i32 = 1;
+pub const SLAG_MAUL_MAX: i32 = 4;
+pub const SLAG_CINDER_PER_FULLNESS: i32 = 1;
+pub const SLAG_CINDER_MAX: i32 = 2;
+pub const GORGER_MEAT_PER_CORPSE: i32 = 4;
+
+/// Real battlefield salvage recovered on tactical victory (Package 2d).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BattleLoot {
+    pub spine_or_nacre: i32,
+    pub glow_or_brine: i32,
+    pub slag: i32,
+    pub gorger_meat: i32,
+    pub pool_tiles_collected: u32,
+    pub corpses_by_kind: [u32; 12],
+}
+
+/// Maps `(underwater, alien_kind)` to the fixed-order species corpse/wreck item name (`50..=60` land, `50..=58` sea).
+pub fn corpse_item_name(underwater: bool, kind: usize) -> Option<&'static str> {
+    if underwater {
+        match kind {
+            0 => Some("FATHOM CORPSE"),
+            1 => Some("WADER CORPSE"),
+            2 => Some("MANTLE CORPSE"),
+            3 => Some("DEACON CORPSE"),
+            4 => Some("BELL CORPSE"),
+            5 => Some("SILT CORPSE"),
+            6 => Some("LAMP WRECK"),
+            7 => Some("WREATH CORPSE"),
+            8 => Some("HULK CORPSE"),
+            _ => None,
+        }
+    } else {
+        match kind {
+            0 => Some("TENDER CORPSE"),
+            1 => Some("KITE CORPSE"),
+            2 => Some("LASH CORPSE"),
+            3 => Some("MAUL CORPSE"),
+            4 => Some("REGENT CORPSE"),
+            5 => Some("BROODER CORPSE"),
+            6 => Some("LATHE WRECK"),
+            7 => Some("GORGER CORPSE"),
+            8 => Some("TRESTLE WRECK"),
+            9 => Some("BLOAT CORPSE"),
+            10 => Some("CINDER CORPSE"),
+            _ => None,
+        }
+    }
+}
+
+pub fn is_machine_wreck_kind(underwater: bool, kind: usize) -> bool {
+    let _ = underwater;
+    matches!(kind, 6 | 8)
+}
+
+/// Full post-battle roster resolution distinguishing returned survivors, soldiers lost alive, KIA, and loot (Packages 1a-2 & 2d).
 #[derive(Clone, Debug, Default)]
 pub struct PostBattleOutcome {
     pub victory: bool,
@@ -63,6 +131,7 @@ pub struct PostBattleOutcome {
     pub live_captured: Vec<CapturedAlienSpec>,
     pub deployed_survivors: Vec<usize>,
     pub lost_alive: Vec<(usize, LostKind)>,
+    pub loot: BattleLoot,
 }
 
 #[derive(Clone)]
@@ -73,6 +142,7 @@ pub struct Tile {
     pub obstacle_hp: i32,
     pub smoke: u8,
     pub fire: u8,
+    pub pool: u8,
     pub scorched: bool,
     pub visible: bool,
     pub explored: bool,
@@ -124,6 +194,7 @@ pub struct Unit {
     pub grenades: u8,
     pub smoke_grenades: u8,
     pub medkits: u8,
+    pub has_knife: bool,
     pub wounds: i32,
     pub soldier_idx: usize,
     pub kills: u32,
@@ -255,6 +326,7 @@ pub struct Battle {
     pub grenade_clicked: bool,
     pub smoke_clicked: bool,
     pub medkit_clicked: bool,
+    pub melee_clicked: bool,
     pub inventory_open: bool,
     pub inventory_selected_slot: usize,
     pub inventory_clicked: bool,
@@ -511,6 +583,15 @@ pub(super) fn odds_text(percent: i32, mode: ShotMode) -> String {
     if mode == ShotMode::Auto { format!("{}% x3", percent) } else { format!("{}%", percent) }
 }
 
+/// Weapon-aware HUD odds string: `SHOTGUN` Snap/Aimed shows `"N% x5"`, Auto shows `"N% x3"`.
+pub(super) fn odds_text_for_weapon(percent: i32, mode: ShotMode, wd: &WeaponDef) -> String {
+    if is_shotgun(wd) && mode != ShotMode::Auto {
+        format!("{}% x{}", percent, SHOTGUN_PELLETS)
+    } else {
+        odds_text(percent, mode)
+    }
+}
+
 /// Adds the parts of a shot's odds together and clamps to 0..=100. No other limits.
 pub(super) fn combine_odds(base: i32, height: i32, range: i32, cover: i32) -> i32 {
     (base + height + range + cover).clamp(0, 100)
@@ -548,6 +629,22 @@ pub(super) fn range_penalty(cat: Cat, squares: i32) -> i32 {
     match comfortable_range(cat) {
         Some(r) => -RANGE_PENALTY_PER_SQUARE * (squares - r).max(0),
         None => 0,
+    }
+}
+
+pub(super) fn comfortable_range_for_weapon(wd: &WeaponDef) -> Option<i32> {
+    if is_shotgun(wd) {
+        Some(RANGE_SHOTGUN)
+    } else {
+        comfortable_range(wd.cat)
+    }
+}
+
+pub(super) fn range_penalty_for_weapon(wd: &WeaponDef, squares: i32) -> i32 {
+    if is_shotgun(wd) {
+        -SHOTGUN_PENALTY_PER_SQUARE * (squares - RANGE_SHOTGUN).max(0)
+    } else {
+        range_penalty(wd.cat, squares)
     }
 }
 
@@ -1110,7 +1207,7 @@ impl Battle {
                 }
                 if x < 9 { obs = 0; h = 0; }
                 let obs_hp = match obs { 4 => 80, 3 => 60, 2 => 40, 1 => 50, _ => 0 };
-                tiles.push(Tile { h, kind, obstacle: obs, obstacle_hp: obs_hp, smoke: 0, fire: 0, scorched: false, visible: false, explored: false });
+                tiles.push(Tile { h, kind, obstacle: obs, obstacle_hp: obs_hp, smoke: 0, fire: 0, pool: 0, scorched: false, visible: false, explored: false });
             }
         }
         // guaranteed cover-cover and a few readable lanes
@@ -1252,9 +1349,9 @@ impl Battle {
             biome: spec.biome, weather, weather_desc, sun_dir, sun_col, ambient, fog_col, time: 0.0, alien_timer: 0.0, alien_step: 0, end_timer: 0.0,
             shots_fired: 0, hits: 0, reaction_shots: 0, pending_reaction: None, lmb_press: -10.0, rmb_press: -10.0, input_armed: false, hud_health: false, hud_ammo: false, hud_objective: false,
             selftest: false, target_alien: None, show_help: false, last_click: 0.0,
-            move_tiles: Vec::new(), screen_flash: 0.0, victory_applied: false,
+            move_tiles: Vec::new(), screen_flash: 0.0, victory_applied: bool::default(),
             end_turn_clicked: false, fire_clicked: false, reload_clicked: false,
-            kneel_clicked: false, grenade_clicked: false, smoke_clicked: false, medkit_clicked: false,
+            kneel_clicked: false, grenade_clicked: false, smoke_clicked: false, medkit_clicked: false, melee_clicked: false,
             inventory_open: false, inventory_selected_slot: 0, inventory_clicked: false,
             view_level: 2, psi_open: false, psi_target: None, probed_alien: None,
             lvl_up_clicked: false, lvl_down_clicked: false, psi_clicked: false,
@@ -1289,7 +1386,7 @@ impl Battle {
                 acc: s.stats.firing, throwing: s.stats.throwing, reactions: s.stats.reactions, armor,
                 armor_class: ARMORS[armor as usize % ARMORS.len()].armor_class,
                 armor_cur: soldier_armor_cur(armor),
-                morale: 100,
+                morale: starting_battle_morale(s.unfed_days),
                 bravery_mod: (11 - s.stats.bravery / 10).clamp(1, 10),
                 psi_strength: s.stats.psi_strength,
                 psi_skill: s.stats.psi_skill,
@@ -1297,7 +1394,7 @@ impl Battle {
                 weapon, ammo: if s.ammo <= 0 { data.clip_size(&data.weapons[weapon]) } else { s.ammo },
                 spare: s.spare, kneeling: false, alive: true, path: Vec::new(), anim_phase: b.fx.unit() * 6.28,
                 muzzle: 0.0, hit_flash: 0.0, death_t: 0.0, name: s.name.clone(), rank: s.rank, look: s.look,
-                alien_kind: 0, grenades: s.grenades, smoke_grenades: s.smoke_grenades, medkits: s.medkits, wounds: s.wounds,
+                alien_kind: 0, grenades: s.grenades, smoke_grenades: s.smoke_grenades, medkits: s.medkits, has_knife: s.has_knife, wounds: s.wounds,
                 soldier_idx: ci, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false,
                 mind_controlled: false, overwatch: false, status: CreatureStatus::default(),
                 vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
@@ -1325,7 +1422,7 @@ impl Battle {
                 ammo: 99, spare: 0, kneeling: false, alive: true, path: Vec::new(),
                 anim_phase: b.fx.unit() * 6.28, muzzle: 0.0, hit_flash: 0.0, death_t: 0.0,
                 name: ak.name.to_string(), rank: 0, look: Look::random(&mut look_rng), alien_kind: *kind as usize,
-                grenades: 0, smoke_grenades: 0, medkits: 0, wounds: 0, soldier_idx: 0, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false,
+                grenades: 0, smoke_grenades: 0, medkits: 0, has_knife: false, wounds: 0, soldier_idx: 0, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false,
                 mind_controlled: false, overwatch: false, status: initial_creature_status(b.underwater, *kind as usize),
                 vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
             };
@@ -1444,7 +1541,7 @@ impl Battle {
         let (sh, th) = (tile_at(self, sx, sy).h, tile_at(self, tx, ty).h);
         let height = if sh > th { 10 } else if sh < th { -10 } else { 0 };
         let squares = (((tx - sx).pow(2) + (ty - sy).pow(2)) as f32).sqrt().round() as i32;
-        let range = range_penalty(data.weapons[s.weapon].cat, squares);
+        let range = range_penalty_for_weapon(&data.weapons[s.weapon], squares);
         let cover = cover_penalty(line.light, line.heavy);
         (ShotOdds { percent: combine_odds(base, height, range, cover), blocked, base, height, range, cover }, line.cover)
     }
@@ -2391,13 +2488,13 @@ mod odds_tests {
             psi_strength: 0, psi_skill: 0, stun: 0, weapon, ammo: 30, spare: 0, kneeling: false, alive: true,
             path: Vec::new(), anim_phase: 0.0, muzzle: 0.0, hit_flash: 0.0, death_t: 0.0, name: format!("U{}{}", x, y),
             rank: 0, look: Look::random(&mut Rng::new(1)), alien_kind: 0, grenades: 0, smoke_grenades: 0, medkits: 0,
-            wounds: 0, soldier_idx: 0, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false, mind_controlled: false,
+            has_knife: false, wounds: 0, soldier_idx: 0, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false, mind_controlled: false,
             overwatch: false, status: CreatureStatus::default(), vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
         }
     }
 
     pub(super) fn open_battle(seed: u64, units: Vec<Unit>) -> Battle {
-        let tiles = (0..TW * TH).map(|_| Tile { h: 0, kind: 0, obstacle: 0, obstacle_hp: 0, smoke: 0, fire: 0, scorched: false, visible: false, explored: false }).collect();
+        let tiles = (0..TW * TH).map(|_| Tile { h: 0, kind: 0, obstacle: 0, obstacle_hp: 0, smoke: 0, fire: 0, pool: 0, scorched: false, visible: false, explored: false }).collect();
         let mission = MissionSpec {
             name: "TEST".into(), lat: 0.0, lon: 0.0, underwater: false, raid: false, biome: 0, aliens: vec![], tier: 1,
             site: None, reward: 0, final_mission: false, month: Month::May, minute_of_day: 600,
@@ -2411,7 +2508,7 @@ mod odds_tests {
             reaction_shots: 0, pending_reaction: None, lmb_press: 0.0, rmb_press: 0.0, input_armed: false, hud_health: false,
             hud_ammo: false, hud_objective: false, selftest: false, target_alien: None, show_help: false, last_click: 0.0,
             move_tiles: Vec::new(), screen_flash: 0.0, victory_applied: false, end_turn_clicked: false, fire_clicked: false,
-            reload_clicked: false, kneel_clicked: false, grenade_clicked: false, smoke_clicked: false, medkit_clicked: false,
+            reload_clicked: false, kneel_clicked: false, grenade_clicked: false, smoke_clicked: false, medkit_clicked: false, melee_clicked: false,
             inventory_open: false, inventory_selected_slot: 0, inventory_clicked: false, view_level: 2, psi_open: false,
             psi_target: None, probed_alien: None, lvl_up_clicked: false, lvl_down_clicked: false, psi_clicked: false,
             uw_audio_timer: 0.0, gfx_ready: false, dbg_view: 0, lamp_dark: 0, lamp_bright: 0, active_flash_mask: 0, incidents: Vec::new(),
@@ -3366,6 +3463,8 @@ mod odds_tests {
             smoke_grenades: 1,
             medkits: 1,
             tu: 55,
+            has_knife: true,
+            unfed_days: 0,
         };
         let mut soldiers = vec![
             mk_soldier(1, "SGT HARPER", 40, &mut rng),
@@ -3991,4 +4090,293 @@ mod odds_tests {
         assert_eq!((lost_soldiers[1].id, lost_soldiers[1].kind, lost_soldiers[1].missions), (ids[2], LostKind::Taken, 1));
         assert_eq!((lost_soldiers[2].id, lost_soldiers[2].kind, lost_soldiers[2].missions), (ids[3], LostKind::LeftBehind, 1));
     }
+
+    #[test]
+    pub(super) fn fixed_order_tables_preserve_all_existing_indices_and_append_shotgun_and_knife() {
+        let data = GameData::load();
+        assert_eq!(data.item(0, 0).name, "SERVICE PISTOL");
+        assert_eq!(data.item(0, 2).name, "SERVICE RIFLE");
+        assert_eq!(data.item(0, 4).name, "HEAVY RIFLE");
+        assert_eq!(data.item(0, 5).name, ".50 MAGAZINE");
+        assert_eq!(data.item(0, 6).name, "SHOTGUN");
+        assert_eq!((data.item(0, 6).acc, data.item(0, 6).tu, data.item(0, 6).weight), ([0, 74, 92], [0, 26, 48], 5));
+        assert_eq!(data.item(0, 7).name, "SHOTGUN SHELLS");
+        assert_eq!((data.item(0, 7).damage, data.item(0, 7).damage_type, data.item(0, 7).clip_size, data.item(0, 7).weight), (18, 0, 8, 1));
+        assert_eq!(data.item(0, 8).name, "MACHINE GUN");
+        assert_eq!(data.item(0, 9).name, "7.62 BELT");
+        assert_eq!(data.item(0, 10).name, "KNIFE");
+        assert_eq!((data.item(0, 10).damage, data.item(0, 10).damage_type, data.item(0, 10).acc, data.item(0, 10).tu, data.item(0, 10).weight), (24, 6, [0, 110, 0], [0, 14, 0], 1));
+        assert_eq!(data.item(0, 11).name, "RESERVED");
+        assert_eq!(data.item(0, 12).name, "AT LAUNCHER");
+        assert_eq!(data.item(0, 58).name, "TRESTLE WRECK");
+        assert_eq!(data.item(0, 69).name, "DISABLED TRESTLE");
+        assert_eq!(data.item(0, 72).name, "SPINE");
+        assert_eq!(data.item(0, 73).name, "GLOW");
+        assert_eq!(data.item(0, 74).name, "SLAG");
+        assert_eq!(data.item(0, 74).weight, 4);
+
+        assert_eq!(data.weapons.len(), 34);
+        for (idx, name) in [
+            (0, "SERVICE PISTOL"),
+            (1, "SERVICE RIFLE"),
+            (2, "HEAVY RIFLE"),
+            (13, "STUN BATON"),
+            (14, "DIVE PISTOL"),
+            (21, "DIVE KNIFE"),
+            (29, "IMPLOSION POD"),
+            (30, "NATURAL WEAPON"),
+            (31, "NATURAL WEAPON (DEEP)"),
+            (32, "SHOTGUN"),
+            (33, "KNIFE"),
+        ] {
+            assert_eq!(data.weapons[idx].name, name, "weapon index {} drifted", idx);
+        }
+        for (idx, wd) in data.weapons.iter().enumerate() {
+            assert_eq!(is_shotgun(wd), idx == 32);
+        }
+    }
+
+    #[test]
+    pub(super) fn shotgun_close_quarters_range_dropoff_stray_cap_and_five_pellet_single_shell_resolution() {
+        let data = GameData::load();
+        let shg_idx = data.weapons.iter().position(|w| w.name == "SHOTGUN").expect("SHOTGUN");
+        let shg_def = &data.weapons[shg_idx];
+        let rif_idx = rifle(&data);
+        let rif_def = &data.weapons[rif_idx];
+
+        assert_eq!(comfortable_range_for_weapon(shg_def), Some(RANGE_SHOTGUN));
+        assert_eq!(comfortable_range_for_weapon(rif_def), Some(RANGE_RIFLE));
+        for d in 0..=5 {
+            assert_eq!(range_penalty_for_weapon(shg_def, d), 0);
+        }
+        assert_eq!(range_penalty_for_weapon(shg_def, 6), -6);
+        assert_eq!(range_penalty_for_weapon(shg_def, 10), -30);
+        assert_eq!(range_penalty_for_weapon(shg_def, 15), -60);
+        assert_eq!(range_penalty_for_weapon(rif_def, 15), 0);
+        assert_eq!(odds_text_for_weapon(74, ShotMode::Snap, shg_def), "74% x5");
+        assert_eq!(odds_text_for_weapon(92, ShotMode::Aimed, shg_def), "92% x5");
+
+        let mut shooter = unit(Side::Player, 5, 10, shg_idx);
+        shooter.ammo = 8;
+        shooter.max_tu = 100.0;
+        shooter.tu = 100.0;
+        shooter.acc = 80;
+        let close_target = unit(Side::Alien, 8, 10, rif_idx);
+        let far_target = unit(Side::Alien, 17, 10, rif_idx);
+        let mut b = open_battle(2026_1218, vec![shooter, close_target, far_target]);
+
+        let close_odds = b.shot_odds(&data, 0, 1, ShotMode::Snap);
+        let far_odds = b.shot_odds(&data, 0, 2, ShotMode::Snap);
+        assert_eq!(close_odds.range, 0);
+        assert_eq!(far_odds.range, -42);
+        assert!(close_odds.percent > far_odds.percent + 30);
+
+        let auto_ev = b.resolve_shot(&data, 0, 1, ShotMode::Auto);
+        assert_eq!(auto_ev, vec![ShotEvent::Refused { shooter: 0, reason: Refusal::NoMode { weapon: shg_idx, mode: ShotMode::Auto } }]);
+        assert_eq!(b.units[0].ammo, 8);
+        assert_eq!(b.dice.log().len(), 0);
+
+        let snap_ev = b.resolve_shot(&data, 0, 1, ShotMode::Snap);
+        assert_eq!(b.units[0].ammo, 7, "5-pellet blast must spend 1 shell, not 5");
+        assert!((b.units[0].tu - 74.0).abs() < 1e-5);
+        assert_eq!(b.shots_fired, 1);
+        assert!(b.hits <= b.shots_fired);
+        assert!(snap_ev.iter().any(|e| matches!(e, ShotEvent::Fired { rounds: 5, tu_spent: 26, .. })));
+        assert_eq!(snap_ev.iter().filter(|e| matches!(e, ShotEvent::Round { .. })).count(), SHOTGUN_PELLETS as usize);
+
+        // Carbon regression: frail 1 HP target killed on pellet 0 still resolves all 5 simultaneously-fired pellets downrange.
+        let mut frail = unit(Side::Alien, 7, 10, rif_idx);
+        frail.hp = 1;
+        frail.max_hp = 1;
+        frail.armor_cur = [0; 5];
+        let mut b_frail = open_battle(77, vec![b.units[0].clone(), frail]);
+        b_frail.units[0].tu = 100.0;
+        b_frail.units[0].acc = 120;
+        b_frail.tiles[tile_idx(9, 10)].obstacle = 4;
+        b_frail.tiles[tile_idx(9, 10)].obstacle_hp = 80;
+        let frail_ev = b_frail.resolve_shot(&data, 0, 1, ShotMode::Aimed);
+        assert!(!b_frail.units[1].alive);
+        assert_eq!(frail_ev.iter().filter(|e| matches!(e, ShotEvent::Round { .. })).count(), SHOTGUN_PELLETS as usize);
+        assert_eq!(frail_ev.iter().filter(|e| matches!(e, ShotEvent::UnitHit { unit: 1, .. })).count(), 1);
+        assert_eq!(b_frail.shots_fired, 1);
+        assert_eq!(b_frail.hits, 1);
+
+        let aimed_far_ev = b.resolve_shot(&data, 0, 2, ShotMode::Aimed);
+        assert_eq!(b.units[0].ammo, 6);
+        assert_eq!(b.shots_fired, 2);
+        for e in &aimed_far_ev {
+            if let ShotEvent::Round { outcome: RoundOutcome::Stray { reach, .. }, end, .. } = *e {
+                assert_eq!(reach, RANGE_SHOTGUN);
+                let dist = (((end.0 - 5).pow(2) + (end.1 - 10).pow(2)) as f32).sqrt().round() as i32;
+                assert!(dist <= RANGE_SHOTGUN);
+            }
+        }
+    }
+
+    #[test]
+    pub(super) fn knife_sidearm_strikes_adjacent_hostile_for_14pct_tu_zero_ammo_and_refuses_distant_or_unarmed() {
+        let data = GameData::load();
+        let rif_idx = rifle(&data);
+        let knf_idx = data.weapons.iter().position(|w| w.name == "KNIFE").expect("KNIFE");
+        let dive_knf_idx = data.weapons.iter().position(|w| w.name == "DIVE KNIFE").expect("DIVE KNIFE");
+
+        let mut s = unit(Side::Player, 10, 10, rif_idx);
+        s.has_knife = true;
+        s.ammo = 17;
+        s.max_tu = 60.0;
+        s.tu = 60.0;
+        s.acc = 100;
+
+        let mut adj_foe = unit(Side::Alien, 11, 11, rif_idx);
+        adj_foe.hp = 120;
+        adj_foe.max_hp = 120;
+        let dist_foe = unit(Side::Alien, 12, 10, rif_idx);
+        let mut b = open_battle(9911, vec![s, adj_foe, dist_foe]);
+
+        assert!(b.can_melee_sidearm(&data, 0));
+        assert_eq!(b.melee_tu_cost(&data, 0), Some(tu_cost(60, 14)));
+
+        let far_ev = b.resolve_melee(&data, 0, 2);
+        assert_eq!(far_ev, vec![ShotEvent::Refused { shooter: 0, reason: Refusal::NoLineOfFire }]);
+        assert_eq!(b.units[0].ammo, 17);
+        assert_eq!(b.dice.log().len(), 0);
+
+        let adj_ev = b.resolve_melee(&data, 0, 1);
+        assert!(adj_ev.iter().any(|e| matches!(e, ShotEvent::Fired { weapon, tu_spent: 8, rounds: 1, .. } if *weapon == knf_idx)));
+        assert_eq!(b.units[0].ammo, 17);
+        assert!((b.units[0].tu - 52.0).abs() < 1e-5);
+        assert!(b.units[1].hp < 120);
+        assert_eq!(b.units[1].stun, 0);
+
+        // Unarmed without sidearm knife -> Refusal::NoMode
+        b.units[0].has_knife = false;
+        assert!(!b.can_melee_sidearm(&data, 0));
+        let no_knf_ev = b.resolve_melee(&data, 0, 1);
+        assert_eq!(no_knf_ev, vec![ShotEvent::Refused { shooter: 0, reason: Refusal::NoMode { weapon: rif_idx, mode: ShotMode::Snap } }]);
+
+        // Underwater sidearm uses DIVE KNIFE
+        b.underwater = true;
+        b.units[0].has_knife = true;
+        let sea_ev = b.resolve_melee(&data, 0, 1);
+        assert!(sea_ev.iter().any(|e| matches!(e, ShotEvent::Fired { weapon, .. } if *weapon == dive_knf_idx)));
+    }
+
+    #[test]
+    pub(super) fn battlefield_loot_counts_glow_pools_corpses_wrecks_maul_cinder_slag_and_gorger_meat() {
+        let data = GameData::load();
+        let rif_idx = rifle(&data);
+
+        let mut p = unit(Side::Player, 4, 12, rif_idx);
+        p.has_knife = true;
+
+        let mk_dead_alien = |kind: usize, fullness: u8| {
+            let mut a = unit(Side::Alien, 18, 12, rif_idx);
+            a.alien_kind = kind;
+            a.alive = false;
+            a.hp = 0;
+            a.status.fullness = fullness;
+            a
+        };
+
+        // Slain: Maul fullness=0 (1 Slag), Maul fullness=2 (3 Slag), Maul fullness=9 (capped 4 Slag),
+        // Cinder fullness=2 (2 Slag), Lathe machine wreck (3 Spine), Gorger (1 Spine + 4 meat),
+        // plus 1 stun-captured Tender (excluded from dead corpse/Slag/Spine loot).
+        let mut stunned_tender = unit(Side::Alien, 19, 13, rif_idx);
+        stunned_tender.alien_kind = 0;
+        stunned_tender.alive = false;
+        stunned_tender.hp = 20;
+        stunned_tender.max_hp = 20;
+        stunned_tender.stun = 25;
+
+        let mut b = open_battle(
+            4242,
+            vec![
+                p,
+                mk_dead_alien(3, 0),
+                mk_dead_alien(3, 2),
+                mk_dead_alien(3, 9),
+                mk_dead_alien(10, 2),
+                mk_dead_alien(6, 0),
+                mk_dead_alien(7, 0),
+                stunned_tender,
+            ],
+        );
+        b.phase = Phase::Victory;
+        b.tiles[tile_idx(12, 12)].pool = 1;
+        b.tiles[tile_idx(13, 12)].pool = 2;
+        b.tiles[tile_idx(14, 12)].pool = 1;
+
+        let mut rng = Rng::new(55);
+        let mut soldiers = vec![Soldier {
+            id: 1,
+            name: "Operative".into(),
+            look: Look::random(&mut rng),
+            stats: Stats::recruit(&mut rng),
+            rank: 0,
+            missions: 0,
+            kills: 0,
+            history: SoldierHistory::default(),
+            weapon: rif_idx,
+            ammo: 30,
+            spare: 2,
+            armor: 0,
+            hp: 40,
+            stun: 0,
+            wounds: 0,
+            dead: false,
+            wounded_days: 0,
+            assigned: true,
+            grenades: 2,
+            smoke_grenades: 1,
+            medkits: 1,
+            tu: 60,
+            has_knife: false,
+            unfed_days: 0,
+        }];
+
+        let out = b.resolve_post_battle_outcome(&mut soldiers);
+        assert!(out.victory);
+        assert!(soldiers[0].has_knife, "returning survivor persists has_knife");
+        assert_eq!(out.live_captured.len(), 1);
+        assert_eq!(out.loot.pool_tiles_collected, 3);
+        assert_eq!(out.loot.glow_or_brine, BASE_CORE_GLOW + 3 * GLOW_PER_POOL_TILE); // 3 + 6 = 9
+        // Spine: 4 base wreck + 5 organic corpses (3 Mauls + 1 Cinder + 1 Gorger) * 1 + 1 Lathe wreck * 3 = 12
+        assert_eq!(out.loot.spine_or_nacre, 12);
+        // Slag: Maul(1 + 3 + 4) + Cinder(2) = 10
+        assert_eq!(out.loot.slag, 10);
+        assert_eq!(out.loot.gorger_meat, GORGER_MEAT_PER_CORPSE);
+        assert_eq!(out.loot.corpses_by_kind[0], 0, "stunned captive must not double-count as dead corpse");
+        assert_eq!(out.loot.corpses_by_kind[3], 3);
+        assert_eq!(out.loot.corpses_by_kind[6], 1);
+        assert_eq!(out.loot.corpses_by_kind[7], 1);
+        assert_eq!(out.loot.corpses_by_kind[10], 1);
+
+        // Defeat or WITHDRAW yields zero battlefield loot.
+        b.withdrawn = true;
+        let withdrawn_out = b.resolve_post_battle_outcome(&mut soldiers);
+        assert_eq!(withdrawn_out.loot, BattleLoot::default());
+    }
+
+    #[test]
+    pub(super) fn non_shotgun_combat_and_bench_preserve_exact_zero_dice_drift() {
+        let cfg = crate::bench::BenchConfig {
+            battles: 6,
+            seed: 2027,
+            tier: None,
+            underwater: false,
+            max_turns: 40,
+            out_path: None,
+        };
+        let rep = crate::bench::run_bench(&cfg);
+        assert_eq!(rep.hearth_wins, 6);
+        assert_eq!(rep.total_turns, 28);
+        assert_eq!(rep.shots_fired, 296);
+        assert_eq!(rep.aimed_hits, 66);
+        assert_eq!(rep.stray_rounds, 212);
+        assert_eq!(rep.overwatch_reaction_shots, 58);
+        assert_eq!(rep.total_logged_rolls, 1071);
+        assert!(rep.spine_or_nacre_recovered > 0);
+        assert!(rep.glow_or_brine_recovered > 0);
+    }
+
 }
