@@ -55,7 +55,7 @@ pub fn draw(g: &mut Game) {
     let centre = vec3((TW as f32 * 0.5 - 0.5) * TILE, 0.6, (TH as f32 * 0.5 - 0.5) * TILE);
     gfx.set_lamps_round(&lamps, cam.target, round);
     gfx.set_sky_lamp(sky_lamp);
-    let smoke = !lamps.is_empty() && b.tiles.iter().any(|t| t.smoke > 0);
+    let smoke = !lamps.is_empty() && b.tiles.iter().any(|t| t.cloud_density() > 0);
     if lamps.is_empty() {
         gfx.set_air(0.0, None);
     } else {
@@ -103,9 +103,10 @@ pub fn draw(g: &mut Game) {
     if b.phase == Phase::Player {
         // Unseen aliens (in fog) must not be revealed by the readout.
         let hovered = b.unit_at(b.hover.0, b.hover.1)
-            .filter(|&t| tile_at(&b, b.units[t].x.round() as i32, b.units[t].y.round() as i32).visible);
+            .filter(|&t| !b.units[t].status.buried
+                && tile_at(&b, b.units[t].x.round() as i32, b.units[t].y.round() as i32).visible);
         if let Some(ti) = hovered {
-            if b.units[ti].side == Side::Alien {
+            if b.units[ti].is_player_hostile() {
                 let (mx, my) = mouse_position();
                 let u = b.units[b.selected].clone();
                 let wd = g.data.weapons[u.weapon].clone();
@@ -169,7 +170,7 @@ pub fn draw(g: &mut Game) {
         let lines = [
             "LEFT CLICK a soldier to select. LEFT CLICK a tile to move.",
             "RIGHT CLICK an alien to fire. 1 / 2 / 3 choose auto, snap, aimed.",
-            "K kneel (+15% aim). F knife/melee. O overwatch. R reload. H trauma kit. G grenade.",
+            "K kneel (+15% aim). F knife/melee. C radar/sonar scan. O overwatch. R reload. H kit. G grenade.",
             "TAB next soldier. OVERWATCH uses the snap-shot TU you leave unspent.",
             "SPACE ends your turn. X withdraws to the craft (press twice). Q / E rotate. W A S D pans.",
             "Mouse wheel zooms. The selected soldier is the camera anchor.",
@@ -224,7 +225,8 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
             let wa = g.data.item(wdef.game, wdef.item).acc[mi] as i32;
             let cost = g.data.item(wdef.game, wdef.item).tu[mi];
             let target = b.unit_at(b.hover.0, b.hover.1)
-                .filter(|&t| b.units[t].side == Side::Alien
+                .filter(|&t| b.units[t].is_player_hostile()
+                    && !b.units[t].status.buried
                     && tile_at(b, b.units[t].x.round() as i32, b.units[t].y.round() as i32).visible);
             // No target, no number: only the real shot_odds figure is ever shown.
             let chance = match target {
@@ -249,21 +251,28 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
         let can_blade = b.can_melee_sidearm(&g.data, b.selected)
             && b.melee_tu_cost(&g.data, b.selected).map(|c| u.tu >= c as f32).unwrap_or(false);
         let blade_label = if wdef.cat == Cat::Melee { "MELEE [F]" } else { "KNIFE [F]" };
-        if button(&g.ui, Rect::new(bx + 2.0, y0 + 60.0, 46.0, 26.0), "FIRE", Btn::Danger, true) { b.fire_clicked = true; }
-        if button(&g.ui, Rect::new(bx + 50.0, y0 + 60.0, 58.0, 26.0), blade_label, Btn::Normal, can_blade) { b.melee_clicked = true; }
-        if button(&g.ui, Rect::new(bx + 110.0, y0 + 60.0, 50.0, 26.0), "RELOAD", Btn::Normal, true) { b.reload_clicked = true; }
-        if button(&g.ui, Rect::new(bx + 162.0, y0 + 60.0, 46.0, 26.0), "KNEEL", Btn::Normal, true) { b.kneel_clicked = true; }
-        if button(&g.ui, Rect::new(bx + 210.0, y0 + 60.0, 54.0, 26.0), "GRENADE", Btn::Normal, b.units[b.selected].grenades > 0) { b.grenade_clicked = true; }
-        if button(&g.ui, Rect::new(bx + 266.0, y0 + 60.0, 46.0, 26.0), "SMOKE", Btn::Normal, b.units[b.selected].smoke_grenades > 0) { b.smoke_clicked = true; }
-        if button(&g.ui, Rect::new(bx + 314.0, y0 + 60.0, 54.0, 26.0), "GEAR [I]", if b.inventory_open { Btn::Amber } else { Btn::Primary }, true) { b.inventory_clicked = true; }
-        if button(&g.ui, Rect::new(bx + 370.0, y0 + 60.0, 48.0, 26.0), "REACH", if b.psi_open { Btn::Amber } else { Btn::Primary }, true) { b.psi_clicked = true; }
+        let can_scan = b.phase == Phase::Player && u.alive && u.has_scanner && u.tu >= RADAR_SCAN_TU as f32;
+        if button(&g.ui, Rect::new(bx + 2.0, y0 + 60.0, 42.0, 26.0), "FIRE", Btn::Danger, true) { b.fire_clicked = true; }
+        if button(&g.ui, Rect::new(bx + 46.0, y0 + 60.0, 54.0, 26.0), blade_label, Btn::Normal, can_blade) { b.melee_clicked = true; }
+        if button(&g.ui, Rect::new(bx + 102.0, y0 + 60.0, 46.0, 26.0), "RELOAD", Btn::Normal, true) { b.reload_clicked = true; }
+        if button(&g.ui, Rect::new(bx + 150.0, y0 + 60.0, 42.0, 26.0), "KNEEL", Btn::Normal, true) { b.kneel_clicked = true; }
+        if button(&g.ui, Rect::new(bx + 194.0, y0 + 60.0, 50.0, 26.0), "GRENADE", Btn::Normal, b.units[b.selected].grenades > 0) { b.grenade_clicked = true; }
+        if button(&g.ui, Rect::new(bx + 246.0, y0 + 60.0, 42.0, 26.0), "SMOKE", Btn::Normal, b.units[b.selected].smoke_grenades > 0) { b.smoke_clicked = true; }
+        if button(&g.ui, Rect::new(bx + 290.0, y0 + 60.0, 48.0, 26.0), "SCAN [C]", Btn::Normal, can_scan) {
+            b.withdraw_armed = false;
+            g.audio.play_click();
+            let sel = b.selected;
+            b.radar_scan(g, sel);
+        }
+        if button(&g.ui, Rect::new(bx + 340.0, y0 + 60.0, 48.0, 26.0), "GEAR [I]", if b.inventory_open { Btn::Amber } else { Btn::Primary }, true) { b.inventory_clicked = true; }
+        if button(&g.ui, Rect::new(bx + 390.0, y0 + 60.0, 44.0, 26.0), "REACH", if b.psi_open { Btn::Amber } else { Btn::Primary }, true) { b.psi_clicked = true; }
 
         // -------- squad strip
         let players: Vec<usize> = b.units.iter().enumerate()
             .filter(|(_, u)| u.side == Side::Player)
             .map(|(i, _)| i).collect();
         if !players.is_empty() {
-            let sq_x = (bx + 424.0).max(740.0);
+            let sq_x = (bx + 440.0).max(740.0);
             let sq_label_y = y0 + 10.0;
             g.ui.label(sq_x, sq_label_y, 8.0, DIM, "SQUAD");
             let right_edge = w - 318.0;
@@ -315,7 +324,13 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
             format!("ENV // {}", b.weather_desc)
         };
         g.ui.text(rx, y0 + 44.0, 7.5, if b.underwater { CYAN } else { DIM }, &g.ui.fit(7.5, &env, 292.0, false));
-        g.ui.text(rx, y0 + 56.0, 8.0, DIM, &format!("TURN {}  HOSTILES {}  REACTIONS {}", b.turn, b.alive_aliens(), b.reaction_shots));
+        let wild_n = b.alive_wild();
+        let hostiles_line = if wild_n > 0 {
+            format!("TURN {}  HOSTILES {} (+{} WILD)  REACTIONS {}", b.turn, b.alive_aliens(), wild_n, b.reaction_shots)
+        } else {
+            format!("TURN {}  HOSTILES {}  REACTIONS {}", b.turn, b.alive_aliens(), b.reaction_shots)
+        };
+        g.ui.text(rx, y0 + 56.0, 8.0, DIM, &hostiles_line);
         let can_cmd = b.phase == Phase::Player && !b.inventory_open && !b.psi_open;
         let can_ow_btn = can_cmd
             && b.units.get(b.selected).map(|su| su.alive && (su.overwatch || b.can_overwatch(&g.data, b.selected))).unwrap_or(false);
@@ -357,7 +372,7 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
 
     // small control hint, tucked under the top banner on its own dark strip
     draw_rectangle(0.0, 46.0, w, 15.0, Color { r: 0.01, g: 0.02, b: 0.03, a: 0.55 });
-    g.ui.text(10.0, 57.0, 7.5, Color { a: 0.85, ..TEXT }, "LMB MOVE  RMB FIRE  1-3 MODE  K KNEEL  O OVERWATCH  R RELOAD  H KIT  G GRENADE  I GEAR  P REACH  X WITHDRAW  [/] LEVEL  TAB NEXT  SPACE END TURN  Q/E ROTATE  WASD PAN");
+    g.ui.text(10.0, 57.0, 7.5, Color { a: 0.85, ..TEXT }, "LMB MOVE  RMB FIRE  1-3 MODE  K KNEEL  F MELEE  C SCAN  O OVERWATCH  R RELOAD  H KIT  G GRENADE  I GEAR  P REACH  X WITHDRAW  [/] LEVEL  TAB NEXT  SPACE END TURN");
 }
 
 pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
@@ -519,7 +534,12 @@ pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
     let l_leg = Rect::new(grid_x + 204.0, leg_y, 196.0, 44.0);
     panel(l_leg, Color { a: 0.6, ..PANEL }, CYAN_DIM);
     g.ui.bold(l_leg.x + 8.0, l_leg.y + 14.0, 9.0, CYAN, "LEFT THIGH POUCH");
-    g.ui.text(l_leg.x + 8.0, l_leg.y + 28.0, 8.5, TEXT, "UTILITY / FLARE (-4 TU)");
+    let scanner_txt = if u.has_scanner {
+        if b.underwater { "HANDHELD SONAR [C] (15 TU)" } else { "HANDHELD RADAR [C] (15 TU)" }
+    } else {
+        "UTILITY / FLARE (-4 TU)"
+    };
+    g.ui.text(l_leg.x + 8.0, l_leg.y + 28.0, 8.5, if u.has_scanner { CYAN } else { TEXT }, scanner_txt);
 
     // -------------------------------------------------------------
     // RIGHT COLUMN: BACKPACK COMPARTMENTS & FIELD ACTIONS
@@ -653,7 +673,7 @@ pub(super) fn draw_tactical_psi(g: &mut Game, b: &mut Battle) {
     draw_rectangle_lines(px + 12.0, list_y, pw - 24.0, list_h, 1.0, Color { a: 0.3, ..CYAN_DIM });
 
     let hostiles: Vec<usize> = b.units.iter().enumerate()
-        .filter(|(_, u)| u.side == Side::Alien && u.alive)
+        .filter(|(_, u)| u.is_player_hostile() && u.alive && !u.status.buried)
         .map(|(i, _)| i).collect();
 
     let mut row_y = list_y + 8.0;
