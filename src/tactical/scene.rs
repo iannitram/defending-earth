@@ -1368,9 +1368,9 @@ pub(super) fn draw_underwater_fx(b: &Battle, cam: &Camera3D) {
     // 4. Diver respiration bubble streams from living player units
     for u in &b.units {
         if u.side == Side::Player && u.alive {
-            let wx = (u.x - TW as f32 * 0.5) * 1.65;
-            let wz = (u.y - TH as f32 * 0.5) * 1.65;
-            if let Some(sp) = project(cam, vec3(wx, 1.3, wz)) {
+            let th = tile_at(b, u.x.round() as i32, u.y.round() as i32).h;
+            let breath_p = world_pos(u.x, u.y, th) + vec3(0.0, 1.3 * SOLDIER_SCALE, 0.0);
+            if let Some(sp) = project(cam, breath_p) {
                 let phase = (b.time * 0.85 + u.x * 3.1).fract();
                 if phase < 0.55 {
                     for bi in 0..4 {
