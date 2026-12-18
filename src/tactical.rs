@@ -17,6 +17,46 @@ pub enum Phase { Player, Alien, Victory, Defeat }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Side { Player, Alien }
 
+/// Per-unit status block for species abilities and field conditions (Package 1c).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CreatureStatus {
+    pub dazed: u8,
+    pub marked_by_kite: bool,
+    pub melt: u8,
+    pub buried: bool,
+    pub fullness: u8,
+    pub work_turns: u8,
+    pub spike_intact: bool,
+}
+
+pub fn initial_creature_status(underwater: bool, alien_kind: usize) -> CreatureStatus {
+    CreatureStatus {
+        spike_intact: !underwater && alien_kind == 3,
+        ..CreatureStatus::default()
+    }
+}
+
+/// Summary returned by pure window-free `Battle::resolve_withdraw` (Package 1a-2).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WithdrawSummary {
+    pub boarded: Vec<usize>,
+    pub left_behind: Vec<usize>,
+    pub taken: Vec<usize>,
+}
+
+/// Full post-battle roster resolution distinguishing returned survivors, soldiers lost alive, and KIA (Package 1a-2).
+#[derive(Clone, Debug, Default)]
+pub struct PostBattleOutcome {
+    pub victory: bool,
+    pub withdrawn: bool,
+    pub kills: u32,
+    pub kia: u32,
+    pub lost: u32,
+    pub live_captured: Vec<CapturedAlienSpec>,
+    pub deployed_survivors: Vec<usize>,
+    pub lost_alive: Vec<(usize, LostKind)>,
+}
+
 #[derive(Clone)]
 pub struct Tile {
     pub h: i32,
@@ -89,6 +129,8 @@ pub struct Unit {
     pub mind_controlled: bool,
     /// True when placed on OVERWATCH to answer enemy movement with snap reaction fire.
     pub overwatch: bool,
+    /// Per-creature and status-condition block (Package 1c).
+    pub status: CreatureStatus,
     /// Drawing only: interpolated position while playing back a resolved move.
     pub(super) vis_pos: Option<(f32, f32)>,
     /// Drawing only: interpolated facing while playing back a resolved move.
@@ -230,6 +272,10 @@ pub struct Battle {
     pub active_flash_mask: u64,
     /// Friendly-fire hits and stray kills this battle (R11). Handed to `Game.last_incidents` at the end.
     pub incidents: Vec<Incident>,
+    /// True once the squad has evacuated via tactical `WITHDRAW` (Package 1a-2).
+    pub withdrawn: bool,
+    /// Two-press confirmation guard for HUD `WITHDRAW` / key `X` during `Phase::Player`.
+    pub withdraw_armed: bool,
 }
 
 pub(super) fn tile_idx(x: i32, y: i32) -> usize { (y * TW + x) as usize }
@@ -1169,32 +1215,27 @@ impl Battle {
         (tiles, player_spawns, alien_spawns)
     }
 
-    pub(super) fn new(g: &mut Game, mut spec: MissionSpec) -> Self {
-        // debug overrides (`--biome`, `--clock`); never set in normal play
-        if let Some((la, lo)) = g.dbg_site {
-            spec.lat = la; spec.lon = lo;
-            if !spec.underwater { spec.biome = g.data.terrain_at(la, lo); }
+    /// Window-free constructor shared by `Battle::new` and `src/bench.rs` (Package 0 Step 6).
+    /// Requires no `Game`, `Ui`, `Globe`, or `SoundEffects`.
+    pub(crate) fn new_headless(
+        data: &GameData,
+        campaign_seed: u64,
+        battle_number: u32,
+        soldiers: &[Soldier],
+        mut spec: MissionSpec,
+        fx_seed: u64,
+    ) -> Self {
+        if spec.gravity <= 0.0 {
+            spec.gravity = spec.kind.default_gravity();
         }
-        if let (Some(bi), false) = (g.dbg_biome, spec.underwater) { spec.biome = bi; }
-        if let Some(c) = g.dbg_clock {
-            spec.month = [Month::Jan, Month::Feb, Month::Mar, Month::Apr, Month::May, Month::Jun, Month::Jul, Month::Aug, Month::Sep, Month::Oct, Month::Nov, Month::Dec][(c.month - 1).clamp(0, 11) as usize];
-            spec.minute_of_day = (c.minute - spec.lon * 4.0).rem_euclid(1440.0) as i32;
-        }
-        // This battle's own dice, from the campaign seed and the battle's number.
-        g.battles_started += 1;
-        let mut dice = Dice::for_battle(g.campaign_seed, g.battles_started);
+        let mut dice = Dice::for_battle(campaign_seed, battle_number);
         let mut map_rng = dice.generator("map");
         let mut weather_rng = dice.generator("weather");
         let mut look_rng = dice.generator("alien looks");
-        let fx = Rng::new(crate::clock_seed() ^ 0xF00D_5EED);
+        let fx = Rng::new(fx_seed);
         let (tiles, ps, aspa) = Self::gen_map(&spec, &mut map_rng);
-        let (mut weather, mut weather_desc, sun_dir, sun_col, ambient, fog_col) = compute_environment(&spec, &mut weather_rng);
-        if let (Some(wo), false) = (g.dbg_weather, spec.underwater) {
-            weather = wo & 15;
-            let name = match wo { 1 => "OVERCAST RAIN", 2 => "LIGHT SNOW", 3 => "BLOWING DUST", 17 => "RAIN STORM", 18 => "BLIZZARD", 19 => "DUST STORM", _ => "CLEAR SKIES" };
-            let head = weather_desc.rsplit_once(" // ").map(|(h, _)| h.to_string()).unwrap_or_default();
-            weather_desc = format!("{} // {}", head, name);
-        }
+        let (weather, weather_desc, sun_dir, sun_col, ambient, fog_col) = compute_environment(&spec, &mut weather_rng);
+        let weapon_idx = |name: &str| data.weapons.iter().position(|w| w.name == name).unwrap_or(0);
         let mut b = Self {
             dice, fx,
             tiles, units: Vec::new(), selected: 0, mode: ShotMode::Snap, phase: Phase::Player,
@@ -1209,26 +1250,28 @@ impl Battle {
             inventory_open: false, inventory_selected_slot: 0, inventory_clicked: false,
             view_level: 2, psi_open: false, psi_target: None, probed_alien: None,
             lvl_up_clicked: false, lvl_down_clicked: false, psi_clicked: false,
-            uw_audio_timer: 0.0, gfx_ready: false, dbg_view: g.dbg_view, lamp_dark: 0, lamp_bright: 0, active_flash_mask: 0,
+            uw_audio_timer: 0.0, gfx_ready: false, dbg_view: 0, lamp_dark: 0, lamp_bright: 0, active_flash_mask: 0,
             incidents: Vec::new(),
+            withdrawn: false,
+            withdraw_armed: false,
         };
         // soldiers
         let mut k = 0;
-        for (ci, s) in g.soldiers.iter().enumerate() {
+        for (ci, s) in soldiers.iter().enumerate() {
             if !s.assigned || s.dead || s.wounded_days > 0 { continue; }
             if k >= ps.len() { break; }
             let (x, y) = ps[k];
             let mut weapon = s.weapon;
             let mut armor = s.armor;
             if spec.underwater {
-                if g.data.weapons[weapon].env == Env::Surface {
-                    weapon = g.weapon_index("DIVE RIFLE");
+                if data.weapons[weapon].env == Env::Surface {
+                    weapon = weapon_idx("DIVE RIFLE");
                 }
                 if !ARMORS[armor as usize].underwater { armor = 3; }
             } else {
                 // Dive gear is not worn on land.
-                if g.data.weapons[weapon].env == Env::Underwater {
-                    weapon = g.weapon_index("SERVICE RIFLE");
+                if data.weapons[weapon].env == Env::Underwater {
+                    weapon = weapon_idx("SERVICE RIFLE");
                 }
                 if ARMORS[armor as usize].underwater { armor = 0; }
             }
@@ -1243,12 +1286,12 @@ impl Battle {
                 psi_strength: s.stats.psi_strength,
                 psi_skill: s.stats.psi_skill,
                 stun: 0,
-                weapon, ammo: if s.ammo <= 0 { g.data.clip_size(&g.data.weapons[weapon]) } else { s.ammo },
+                weapon, ammo: if s.ammo <= 0 { data.clip_size(&data.weapons[weapon]) } else { s.ammo },
                 spare: s.spare, kneeling: false, alive: true, path: Vec::new(), anim_phase: b.fx.unit() * 6.28,
                 muzzle: 0.0, hit_flash: 0.0, death_t: 0.0, name: s.name.clone(), rank: s.rank, look: s.look,
                 alien_kind: 0, grenades: s.grenades, smoke_grenades: s.smoke_grenades, medkits: s.medkits, wounds: s.wounds,
                 soldier_idx: ci, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false,
-                mind_controlled: false, overwatch: false,
+                mind_controlled: false, overwatch: false, status: CreatureStatus::default(),
                 vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
             };
             u.facing = facing_angle(1.0, 0.0);
@@ -1259,7 +1302,7 @@ impl Battle {
         for (ai, kind) in spec.aliens.iter().enumerate() {
             if ai >= aspa.len() { break; }
             let (x, y) = aspa[ai];
-            let ak = alien_def(&g.data, b.underwater, *kind, spec.tier);
+            let ak = alien_def(data, b.underwater, *kind, spec.tier);
             let mut u = Unit {
                 side: Side::Alien, orig_side: Side::Alien, x: x as f32, y: y as f32, facing: facing_angle(-1.0, 0.0),
                 hp: ak.hp, max_hp: ak.hp, tu: ak.tu as f32, max_tu: ak.tu as f32,
@@ -1275,7 +1318,7 @@ impl Battle {
                 anim_phase: b.fx.unit() * 6.28, muzzle: 0.0, hit_flash: 0.0, death_t: 0.0,
                 name: ak.name.to_string(), rank: 0, look: Look::random(&mut look_rng), alien_kind: *kind as usize,
                 grenades: 0, smoke_grenades: 0, medkits: 0, wounds: 0, soldier_idx: 0, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false,
-                mind_controlled: false, overwatch: false,
+                mind_controlled: false, overwatch: false, status: initial_creature_status(b.underwater, *kind as usize),
                 vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
             };
             u.armor = ak.armor.min(255) as u8;
@@ -1287,12 +1330,43 @@ impl Battle {
         b
     }
 
+    pub(super) fn new(g: &mut Game, mut spec: MissionSpec) -> Self {
+        // debug overrides (`--biome`, `--clock`); never set in normal play
+        if let Some((la, lo)) = g.dbg_site {
+            spec.lat = la; spec.lon = lo;
+            if !spec.underwater { spec.biome = g.data.terrain_at(la, lo); }
+        }
+        if let (Some(bi), false) = (g.dbg_biome, spec.underwater) { spec.biome = bi; }
+        if let Some(c) = g.dbg_clock {
+            spec.month = [Month::Jan, Month::Feb, Month::Mar, Month::Apr, Month::May, Month::Jun, Month::Jul, Month::Aug, Month::Sep, Month::Oct, Month::Nov, Month::Dec][(c.month - 1).clamp(0, 11) as usize];
+            spec.minute_of_day = (c.minute - spec.lon * 4.0).rem_euclid(1440.0) as i32;
+        }
+        // This battle's own dice, from the campaign seed and the battle's number.
+        g.battles_started += 1;
+        let mut b = Self::new_headless(
+            &g.data,
+            g.campaign_seed,
+            g.battles_started,
+            &g.soldiers,
+            spec,
+            crate::clock_seed() ^ 0xF00D_5EED,
+        );
+        if let (Some(wo), false) = (g.dbg_weather, b.underwater) {
+            b.weather = wo & 15;
+            let name = match wo { 1 => "OVERCAST RAIN", 2 => "LIGHT SNOW", 3 => "BLOWING DUST", 17 => "RAIN STORM", 18 => "BLIZZARD", 19 => "DUST STORM", _ => "CLEAR SKIES" };
+            let head = b.weather_desc.rsplit_once(" // ").map(|(h, _)| h.to_string()).unwrap_or_default();
+            b.weather_desc = format!("{} // {}", head, name);
+        }
+        b.dbg_view = g.dbg_view;
+        b
+    }
+
     pub(super) fn player_units(&self) -> impl Iterator<Item = &Unit> { self.units.iter().filter(|u| u.side == Side::Player) }
     pub(super) fn alien_units(&self) -> impl Iterator<Item = &Unit> { self.units.iter().filter(|u| u.side == Side::Alien) }
     pub fn alive_players(&self) -> usize { self.player_units().filter(|u| u.alive).count() }
     pub fn alive_aliens(&self) -> usize { self.alien_units().filter(|u| u.alive).count() }
 
-    pub(super) fn compute_visibility(&mut self) {
+    pub(crate) fn compute_visibility(&mut self) {
         for t in self.tiles.iter_mut() { t.visible = false; }
         let players: Vec<(f32, f32)> = self.units.iter().filter(|u| u.side == Side::Player && u.alive).map(|u| (u.x, u.y)).collect();
         for (px, py) in players {
@@ -1313,7 +1387,7 @@ impl Battle {
     }
 
     /// Sight test. True when nothing stops the line. Same answer as `line_of_fire(..).blocked == false`.
-    pub(super) fn los(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
+    pub(crate) fn los(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
         !self.line_of_fire(x0, y0, x1, y1, None).blocked
     }
 
@@ -1809,6 +1883,64 @@ impl Battle {
     /// Package 3f extension hook: bond proximity morale modifiers (Q41). No-op until Package 3f bonds land.
     pub(super) fn apply_bond_turn_hook(&mut self, _unit_idx: usize) {}
 
+    /// True for open playable squares inside the Heron/Gannet transport bay and rear deployment ramp (`x: 2..=8, y: 11..=14`).
+    pub fn is_in_evac_zone(&self, x: i32, y: i32) -> bool {
+        (2..=8).contains(&x)
+            && (11..=14).contains(&y)
+            && in_bounds(x, y)
+            && self.tiles[tile_idx(x, y)].obstacle == 0
+    }
+
+    /// Maximum grenade / canister throw distance in squares (`12.0` on Earth/sea at `gravity == 1.0`,
+    /// scaling up to `22.0` in lunar low gravity).
+    pub fn max_throw_range(&self) -> f32 {
+        let g = self.mission.gravity;
+        if (g - 1.0).abs() < 1e-4 {
+            12.0
+        } else {
+            (12.0 / g.max(0.1).sqrt()).min(22.0)
+        }
+    }
+
+    /// Package 1c pure window-free turn-start status & species behaviour hook:
+    /// - `melt > 0` wears `1` point per melt stack off `armor_cur[0..4]` and decrements `melt`.
+    /// - `dazed > 0` halves `tu` and decrements `dazed`.
+    /// - Dispatches `(self.underwater, alien_kind)` for `is_alien_roster()` units (draws zero dice).
+    pub(super) fn apply_creature_turn_hook(&mut self, unit_idx: usize) {
+        if unit_idx >= self.units.len() || !self.units[unit_idx].alive {
+            return;
+        }
+        let melt = self.units[unit_idx].status.melt;
+        if melt > 0 {
+            let wear = melt as i32;
+            for slot in &mut self.units[unit_idx].armor_cur[0..4] {
+                *slot = (*slot - wear).max(0);
+            }
+            self.units[unit_idx].status.melt = melt.saturating_sub(1);
+        }
+        let dazed = self.units[unit_idx].status.dazed;
+        if dazed > 0 {
+            self.units[unit_idx].tu *= 0.5;
+            self.units[unit_idx].status.dazed = dazed.saturating_sub(1);
+        }
+        if self.units[unit_idx].is_alien_roster() {
+            match (self.underwater, self.units[unit_idx].alien_kind) {
+                (false, 0) => {}  // Tender
+                (false, 1) => {}  // Kite
+                (false, 2) => {}  // Lash
+                (false, 3) => {}  // Maul
+                (false, 4) => {}  // Regent
+                (false, 5) => {}  // Brooder
+                (false, 6) => {}  // Lathe
+                (false, 7) => {}  // Gorger
+                (false, 8) => {}  // Reserved (former Trestle)
+                (false, 9) => {}  // Bloat
+                (false, 10) => {} // Cinder
+                _ => {}
+            }
+        }
+    }
+
     /// Pure tile-only fire-to-smoke decay and smoke diffusion (once per round at Player turn start).
     pub(super) fn tick_fire_and_smoke_tiles(&mut self) {
         for y in 0..TH {
@@ -1855,6 +1987,7 @@ impl Battle {
     /// 5. Panic check (`morale < 50`, `"panic hold"` odds `morale * 2`).
     pub fn resolve_turn_start(&mut self, side: Side) -> Vec<TurnEvent> {
         let mut events = Vec::new();
+        self.withdraw_armed = false;
         if side == Side::Player {
             self.turn += 1;
             self.phase = Phase::Player;
@@ -1871,6 +2004,13 @@ impl Battle {
                 if self.units[i].alive {
                     self.units[i].morale = (self.units[i].morale - 30).max(0);
                     events.push(TurnEvent::MindControlEnded { unit: i, morale_left: self.units[i].morale });
+                }
+            }
+        }
+        if side == Side::Alien {
+            for u in &mut self.units {
+                if u.side == Side::Player || !u.is_alien_roster() {
+                    u.status.marked_by_kite = false;
                 }
             }
         }
@@ -1944,11 +2084,12 @@ impl Battle {
             events.push(TurnEvent::MoraleRecovered { unit: i, before, after });
         }
 
-        // 4. Package 3b fear hook (with steadying-light check) & Package 3f bond hook.
+        // 4. Package 1c creature/status hook, Package 3b fear hook (with steadying-light check), & Package 3f bond hook.
         for i in 0..self.units.len() {
             if !self.units[i].alive || self.units[i].side != side {
                 continue;
             }
+            self.apply_creature_turn_hook(i);
             let steadied = self.unit_in_steadying_light(i);
             self.apply_fear_turn_hook(i, steadied);
             self.apply_bond_turn_hook(i);
@@ -2042,6 +2183,7 @@ mod lighting;
 mod hud;
 
 pub use actions::{force_end_turn, start, start_selftest, update};
+pub(crate) use actions::alien_def;
 pub use hud::draw;
 pub(crate) use lighting::{battle_season, battle_weather_heavy, battle_wind_dir, tile_ground_color};
 use actions::*;
@@ -2238,7 +2380,7 @@ mod odds_tests {
             path: Vec::new(), anim_phase: 0.0, muzzle: 0.0, hit_flash: 0.0, death_t: 0.0, name: format!("U{}{}", x, y),
             rank: 0, look: Look::random(&mut Rng::new(1)), alien_kind: 0, grenades: 0, smoke_grenades: 0, medkits: 0,
             wounds: 0, soldier_idx: 0, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false, mind_controlled: false,
-            overwatch: false, vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
+            overwatch: false, status: CreatureStatus::default(), vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
         }
     }
 
@@ -2247,6 +2389,7 @@ mod odds_tests {
         let mission = MissionSpec {
             name: "TEST".into(), lat: 0.0, lon: 0.0, underwater: false, raid: false, biome: 0, aliens: vec![], tier: 1,
             site: None, reward: 0, final_mission: false, month: Month::May, minute_of_day: 600,
+            kind: MissionKind::Normal, gravity: EARTH_GRAVITY,
         };
         Battle {
             dice: Dice::from_seed(seed), fx: Rng::new(1), tiles, units, selected: 0, mode: ShotMode::Snap, phase: Phase::Player,
@@ -2260,6 +2403,7 @@ mod odds_tests {
             inventory_open: false, inventory_selected_slot: 0, inventory_clicked: false, view_level: 2, psi_open: false,
             psi_target: None, probed_alien: None, lvl_up_clicked: false, lvl_down_clicked: false, psi_clicked: false,
             uw_audio_timer: 0.0, gfx_ready: false, dbg_view: 0, lamp_dark: 0, lamp_bright: 0, active_flash_mask: 0, incidents: Vec::new(),
+            withdrawn: false, withdraw_armed: false,
         }
     }
 
@@ -3397,5 +3541,307 @@ mod odds_tests {
         assert_eq!(soldiers[8].history.friends_lost, 0);
         assert_eq!(soldiers[8].stats.firing, standby_stats_before.firing);
         assert_eq!(soldiers[8].stats.bravery, standby_stats_before.bravery);
+    }
+
+    #[test]
+    pub(super) fn withdraw_evacuates_craft_bay_and_moves_outside_and_taken_to_lost_soldiers_without_index_shift() {
+        let data = GameData::load();
+        let w = rifle(&data);
+        let mut dice = Dice::from_seed(1101);
+        let mut next_id = 1;
+        let mut soldiers: Vec<Soldier> = (0..7)
+            .map(|_| crate::make_soldier_with_dice(&mut dice, &mut next_id, &data))
+            .collect();
+        for (i, s) in soldiers.iter_mut().enumerate() {
+            s.name = format!("SOLDIER_{}", i);
+        }
+        let s1_id = soldiers[1].id;
+        let s3_id = soldiers[3].id;
+        let s5_id = soldiers[5].id;
+        let s6_id = soldiers[6].id;
+        let s0_id = soldiers[0].id;
+        let s2_id = soldiers[2].id;
+        let s4_id = soldiers[4].id;
+
+        // Deploy indices 0..6 (`soldiers[6]` stays on standby at base):
+        // 0: living outside Heron bay at (10, 12) -> LeftBehind
+        // 1: living inside Heron bay at (4, 12), wounded (-9 HP, 1 open wound) -> evacuates & gets sickbay rest 5 days
+        // 2: living inside Heron bay at (5, 12) BUT mind_controlled by Regent -> Taken
+        // 3: KIA (`hp = 0, alive = false`) at (6, 12) -> stays in `soldiers` as `dead = true`
+        // 4: stun-unconscious (`hp = 12, stun = 60, alive = false`) inside (3, 12) -> LeftBehind (unconscious, not carried)
+        // 5: living on deployment ramp at (8, 13), unhurt -> evacuates with `wounded_days == 0`
+        let mut u0 = unit(Side::Player, 10, 12, w);
+        u0.soldier_idx = 0; u0.hp = soldiers[0].stats.health; u0.max_hp = soldiers[0].stats.health; u0.kills = 2;
+        u0.kills_by_kind[1] = 2;
+
+        let mut u1 = unit(Side::Player, 4, 12, w);
+        u1.soldier_idx = 1; u1.max_hp = soldiers[1].stats.health; u1.hp = (u1.max_hp - 9).max(1); u1.wounds = 1;
+
+        let mut u2 = unit(Side::Alien, 5, 12, w);
+        u2.orig_side = Side::Player; u2.mind_controlled = true;
+        u2.soldier_idx = 2; u2.hp = soldiers[2].stats.health; u2.max_hp = soldiers[2].stats.health;
+
+        let mut u3 = unit(Side::Player, 6, 12, w);
+        u3.soldier_idx = 3; u3.hp = 0; u3.max_hp = soldiers[3].stats.health; u3.alive = false;
+
+        let mut u4 = unit(Side::Player, 3, 12, w);
+        u4.soldier_idx = 4; u4.hp = 12; u4.max_hp = soldiers[4].stats.health; u4.stun = u4.max_hp + 10; u4.alive = false;
+        assert!(u4.is_stun_knockout());
+
+        let mut u5 = unit(Side::Player, 8, 13, w);
+        u5.soldier_idx = 5; u5.hp = soldiers[5].stats.health; u5.max_hp = soldiers[5].stats.health;
+
+        let mut regent = unit(Side::Alien, 20, 12, w);
+        regent.alien_kind = 4;
+
+        let mut b = open_battle(1102, vec![u0, u1, u2, u3, u4, u5, regent]);
+        // Construct Heron hull walls around (1..=6, 10 & 15) and nose (1, 11..=14) to verify evac zone geometry.
+        for x in 1..=6 {
+            b.tiles[tile_idx(x, 10)].obstacle = 10;
+            b.tiles[tile_idx(x, 15)].obstacle = 10;
+        }
+        for y in 11..=14 {
+            b.tiles[tile_idx(1, y)].obstacle = 10;
+        }
+        assert!(b.is_in_evac_zone(2, 11));
+        assert!(b.is_in_evac_zone(8, 14));
+        assert!(!b.is_in_evac_zone(1, 12), "nose hull wall is not playable evac zone");
+        assert!(!b.is_in_evac_zone(4, 10), "side hull wall is not playable evac zone");
+        assert!(!b.is_in_evac_zone(9, 12), "outside ramp is not evac zone");
+
+        let summary = b.resolve_withdraw();
+        assert!(b.withdrawn);
+        assert_eq!(b.phase, Phase::Defeat);
+        assert_eq!(summary.boarded, vec![1, 5]);
+        assert_eq!(summary.taken, vec![2]);
+        assert_eq!(summary.left_behind, vec![0, 4]);
+
+        let outcome = b.resolve_post_battle_outcome(&mut soldiers);
+        assert!(!outcome.victory);
+        assert!(outcome.withdrawn);
+        assert_eq!(outcome.kia, 1);
+        assert_eq!(outcome.lost, 4, "1 KIA + 3 lost alive must count toward 4 total squad losses");
+        assert_eq!(outcome.deployed_survivors, vec![1, 5]);
+        assert_eq!(
+            outcome.lost_alive,
+            vec![(0, LostKind::LeftBehind), (2, LostKind::Taken), (4, LostKind::LeftBehind)]
+        );
+
+        let mut lost_soldiers = Vec::new();
+        crate::apply_post_battle_outcome_to_roster(&mut soldiers, &mut lost_soldiers, &outcome, "CRASH SITE // BURR");
+
+        // 3 lost-alive soldiers moved to `lost_soldiers` in squad order with +1 mission & battle kills preserved:
+        assert_eq!(lost_soldiers.len(), 3);
+        assert_eq!((lost_soldiers[0].id, lost_soldiers[0].kind, lost_soldiers[0].missions, lost_soldiers[0].kills), (s0_id, LostKind::LeftBehind, 1, 2));
+        assert_eq!(lost_soldiers[0].history.kills_by_kind[1], 2);
+        assert_eq!(lost_soldiers[0].mission_name, "CRASH SITE // BURR");
+        assert_eq!((lost_soldiers[1].id, lost_soldiers[1].kind, lost_soldiers[1].missions), (s2_id, LostKind::Taken, 1));
+        assert_eq!((lost_soldiers[2].id, lost_soldiers[2].kind, lost_soldiers[2].missions), (s4_id, LostKind::LeftBehind, 1));
+
+        // Remaining `soldiers` holds [Soldier 1, Soldier 3 (KIA), Soldier 5, Standby Soldier 6] with ZERO index-shift corruption:
+        assert_eq!(soldiers.len(), 4);
+        assert_eq!(soldiers[0].id, s1_id);
+        assert!(!soldiers[0].dead);
+        assert_eq!(soldiers[0].missions, 1);
+        assert_eq!(soldiers[0].history.friends_lost, 4);
+        assert_eq!(soldiers[0].wounded_days, 5, "ceil(9/5) + 1*3 = 2 + 3 = 5 days sickbay rest");
+
+        assert_eq!(soldiers[1].id, s3_id);
+        assert!(soldiers[1].dead);
+        assert_eq!(soldiers[1].hp, 0);
+        assert_eq!(soldiers[1].missions, 1);
+
+        assert_eq!(soldiers[2].id, s5_id);
+        assert!(!soldiers[2].dead);
+        assert_eq!(soldiers[2].missions, 1);
+        assert_eq!(soldiers[2].history.friends_lost, 4);
+        assert_eq!(soldiers[2].wounded_days, 0);
+
+        assert_eq!(soldiers[3].id, s6_id);
+        assert!(!soldiers[3].dead);
+        assert_eq!(soldiers[3].missions, 0, "standby soldier at base must remain untouched");
+        assert_eq!(soldiers[3].history.friends_lost, 0);
+    }
+
+    #[test]
+    pub(super) fn defeat_moves_stun_knockout_soldiers_to_abducted_instead_of_kia() {
+        let data = GameData::load();
+        let w = rifle(&data);
+        let mut dice = Dice::from_seed(1201);
+        let mut next_id = 1;
+        let mut soldiers: Vec<Soldier> = (0..3)
+            .map(|_| crate::make_soldier_with_dice(&mut dice, &mut next_id, &data))
+            .collect();
+        let s0_id = soldiers[0].id;
+        let s1_id = soldiers[1].id;
+        let s2_id = soldiers[2].id;
+
+        // Soldier 0: KIA (`hp = 0, alive = false`)
+        let mut u0 = unit(Side::Player, 6, 12, w);
+        u0.soldier_idx = 0; u0.hp = 0; u0.max_hp = 40; u0.alive = false;
+        // Soldier 1: stun-unconscious (`hp = 16 > 0 && stun >= max_hp`) -> Abducted!
+        let mut u1 = unit(Side::Player, 7, 12, w);
+        u1.soldier_idx = 1; u1.hp = 16; u1.max_hp = 38; u1.stun = 40; u1.alive = false;
+        assert!(u1.is_stun_knockout());
+        // Soldier 2: Reach-taken by enemy Regent (`hp = 30 > 0, mind_controlled = true`) -> Taken!
+        let mut u2 = unit(Side::Alien, 9, 12, w);
+        u2.orig_side = Side::Player; u2.mind_controlled = true;
+        u2.soldier_idx = 2; u2.hp = 30; u2.max_hp = 36;
+
+        let foe = unit(Side::Alien, 18, 12, w);
+        let mut b = open_battle(1202, vec![u0, u1, u2, foe]);
+        b.check_end();
+        assert_eq!(b.phase, Phase::Defeat);
+        assert!(!b.withdrawn);
+
+        let outcome = b.resolve_post_battle_outcome(&mut soldiers);
+        assert!(!outcome.victory);
+        assert_eq!(outcome.kia, 1);
+        assert_eq!(outcome.lost, 3);
+        assert!(outcome.deployed_survivors.is_empty());
+        assert_eq!(
+            outcome.lost_alive,
+            vec![(1, LostKind::Abducted), (2, LostKind::Taken)]
+        );
+
+        let mut lost_soldiers = Vec::new();
+        crate::apply_post_battle_outcome_to_roster(&mut soldiers, &mut lost_soldiers, &outcome, "LANDED CRAFT // BURR");
+
+        assert_eq!(soldiers.len(), 1, "only KIA soldier stays on main roster for memorial record");
+        assert_eq!(soldiers[0].id, s0_id);
+        assert!(soldiers[0].dead);
+        assert_eq!(soldiers[0].hp, 0);
+
+        assert_eq!(lost_soldiers.len(), 2);
+        assert_eq!((lost_soldiers[0].id, lost_soldiers[0].kind, lost_soldiers[0].missions), (s1_id, LostKind::Abducted, 1));
+        assert_eq!((lost_soldiers[1].id, lost_soldiers[1].kind, lost_soldiers[1].missions), (s2_id, LostKind::Taken, 1));
+    }
+
+    #[test]
+    pub(super) fn moon_low_gravity_extends_throw_range_and_slows_debris_while_earth_stays_12() {
+        let data = GameData::load();
+        let w = rifle(&data);
+        let mut thrower = unit(Side::Player, 2, 12, w);
+        thrower.grenades = 3;
+        thrower.throwing = 90;
+        let foe = unit(Side::Alien, 24, 24, w);
+
+        let mut b = open_battle(1301, vec![thrower, foe]);
+        assert_eq!(b.mission.kind, MissionKind::Normal);
+        assert!((b.mission.gravity - EARTH_GRAVITY).abs() < 1e-6);
+        assert!((b.max_throw_range() - 12.0).abs() < 1e-6);
+
+        // On Earth (`gravity = 1.0`), an 18-tile throw `(2, 12) -> (20, 12)` is refused with 0 dice drawn.
+        assert_eq!(
+            b.resolve_throw(&data, 0, 20, 12, false),
+            vec![ThrowEvent::Refused { thrower: 0, smoke: false, reason: ThrowRefusal::OutOfRange }]
+        );
+        assert_eq!(b.units[0].grenades, 3);
+        assert!(b.dice.log().is_empty());
+
+        // Switch to lunar low gravity (`MissionKind::Moon`, `gravity = 0.166`): range extends to `22.0`.
+        b.mission.kind = MissionKind::Moon;
+        b.mission.gravity = MOON_GRAVITY;
+        assert!((b.max_throw_range() - 22.0).abs() < 1e-6);
+
+        let ok = b.resolve_throw(&data, 0, 20, 12, false);
+        assert!(matches!(ok[0], ThrowEvent::Thrown { aimed_at: (20, 12), .. }));
+        assert_eq!(b.units[0].grenades, 2);
+
+        // Beyond 22.0 tiles (`(2, 12) -> (25, 12)` = 23 tiles) is still refused on the Moon.
+        b.units[0].tu = 100.0;
+        assert_eq!(
+            b.resolve_throw(&data, 0, 25, 12, false),
+            vec![ThrowEvent::Refused { thrower: 0, smoke: false, reason: ThrowRefusal::OutOfRange }]
+        );
+
+        // Debris downward acceleration scales with `mission.gravity`.
+        let mut b_earth = open_battle(1302, Vec::new());
+        b_earth.effects.push(Effect::Debris { p: vec3(0.0, 5.0, 0.0), v: vec3(0.0, 0.0, 0.0), color: ui::WHITE, t: 0.0, life: 2.0 });
+        let mut b_moon = open_battle(1302, Vec::new());
+        b_moon.mission.kind = MissionKind::Moon;
+        b_moon.mission.gravity = MOON_GRAVITY;
+        b_moon.effects.push(Effect::Debris { p: vec3(0.0, 5.0, 0.0), v: vec3(0.0, 0.0, 0.0), color: ui::WHITE, t: 0.0, life: 2.0 });
+
+        b_earth.update_effects(0.5);
+        b_moon.update_effects(0.5);
+        let Effect::Debris { v: ve, .. } = b_earth.effects[0] else { panic!("expected debris") };
+        let Effect::Debris { v: vm, .. } = b_moon.effects[0] else { panic!("expected debris") };
+        assert!((ve.y - (-4.9)).abs() < 1e-4);
+        assert!((vm.y - (-9.8 * MOON_GRAVITY * 0.5)).abs() < 1e-4);
+        assert!(vm.y > ve.y, "lunar debris must accelerate downward slower than Earth debris");
+    }
+
+    #[test]
+    pub(super) fn creature_status_maul_spike_dazed_melt_kite_mark_and_zero_dice_hooks() {
+        let data = GameData::load();
+        let w = rifle(&data);
+
+        // 1. Maul `spike_intact` initializes `true` only for land kind 3 (`Maul`), never sea kind 3 (`Deacon`) or other kinds.
+        assert!(initial_creature_status(false, 3).spike_intact);
+        assert!(!initial_creature_status(true, 3).spike_intact);
+        for k in 0..=10 {
+            if k != 3 {
+                assert!(!initial_creature_status(false, k).spike_intact, "land kind {} should not start with Maul spike", k);
+            }
+        }
+
+        // 2. Build a battle with a player soldier (dazed=2, melt=2, marked_by_kite=true) and all land creatures 0..=10.
+        let mut p = unit(Side::Player, 4, 12, w);
+        p.max_tu = 60.0;
+        p.tu = 60.0;
+        p.armor_cur = [10, 8, 1, 5, 12];
+        p.status.dazed = 2;
+        p.status.melt = 2;
+        p.status.marked_by_kite = true;
+
+        let mut units = vec![p];
+        for k in 0..=10usize {
+            let mut a = unit(Side::Alien, 15 + (k as i32 % 8), 10 + (k as i32 / 8), w);
+            a.alien_kind = k;
+            a.status = initial_creature_status(false, k);
+            units.push(a);
+        }
+        let mut b = open_battle(1401, units);
+
+        // While `dazed > 0`, `can_overwatch` is suppressed.
+        assert!(!b.can_overwatch(&data, 0));
+
+        // Player turn 1 start:
+        // - `melt = 2` wears 2 points off `armor_cur[0..4]` -> `[8, 6, 0, 3, 12]` (under-armour `12` untouched) and decays to `1`.
+        // - `dazed = 2` halves refilled `60.0` TU -> `30.0` and decays to `1`.
+        // - `marked_by_kite` remains `true` until the next Alien turn start.
+        b.resolve_turn_start(Side::Player);
+        assert_eq!(b.units[0].armor_cur, [8, 6, 0, 3, 12]);
+        assert_eq!(b.units[0].status.melt, 1);
+        assert!((b.units[0].tu - 30.0).abs() < 1e-5);
+        assert_eq!(b.units[0].status.dazed, 1);
+        assert!(b.units[0].status.marked_by_kite);
+        assert!(!b.can_overwatch(&data, 0));
+
+        // Alien turn start: clears `marked_by_kite = false` on player units and runs all species hooks with ZERO dice draws!
+        let dice_before = b.dice.log().len();
+        b.resolve_turn_start(Side::Alien);
+        assert!(!b.units[0].status.marked_by_kite, "Side::Alien turn start must clear marked_by_kite");
+        for idx in 1..b.units.len() {
+            assert!(!b.apply_creature_ai_hook(&data, idx));
+        }
+        assert_eq!(b.dice.log().len(), dice_before, "Package 1c creature hooks must draw zero dice");
+        assert!(b.units[1 + 3].status.spike_intact, "Maul spike_intact must persist across turns");
+
+        // Player turn 2 start:
+        // - `melt = 1` wears 1 point off `armor_cur[0..4]` -> `[7, 5, 0, 2, 12]` and decays to `0`.
+        // - `dazed = 1` halves refilled `60.0` TU -> `30.0` and decays to `0`.
+        b.resolve_turn_start(Side::Player);
+        assert_eq!(b.units[0].armor_cur, [7, 5, 0, 2, 12]);
+        assert_eq!(b.units[0].status.melt, 0);
+        assert!((b.units[0].tu - 30.0).abs() < 1e-5);
+        assert_eq!(b.units[0].status.dazed, 0);
+        assert!(b.can_overwatch(&data, 0), "overwatch must re-enable once dazed reaches 0");
+
+        // Player turn 3 start: `melt == 0` and `dazed == 0` leave armour at `[7, 5, 0, 2, 12]` and TU at full `60.0`.
+        b.resolve_turn_start(Side::Player);
+        assert_eq!(b.units[0].armor_cur, [7, 5, 0, 2, 12]);
+        assert!((b.units[0].tu - 60.0).abs() < 1e-5);
     }
 }
