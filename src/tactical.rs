@@ -1302,6 +1302,91 @@ impl Battle {
         Vec::new()
     }
 
+    /// Full-map 8-direction approach pathfinder for AI movement toward an occupied or distant
+    /// square `target`. Runs Dijkstra over the full 26x26 grid without a single-turn cutoff,
+    /// picks the reachable square closest in Euclidean distance to `target` (tie-broken by
+    /// shortest TU cost, then `(y, x)`), and returns the prefix of steps affordable within `max_tu`.
+    /// If `start` is already as close to `target` as any reachable unoccupied square, returns empty.
+    pub fn path_toward(&self, start: (i32, i32), target: (i32, i32), max_tu: f32) -> Vec<(i32, i32)> {
+        if !in_bounds(start.0, start.1) || !in_bounds(target.0, target.1) || start == target || max_tu <= 0.0 {
+            return Vec::new();
+        }
+        const N: usize = (TW * TH) as usize;
+        let mut dist = [f32::INFINITY; N];
+        let mut settled = [false; N];
+        let mut came = [(0i32, 0i32); N];
+        let mut open = vec![start];
+        dist[tile_idx(start.0, start.1)] = 0.0;
+        let mut best_sq = start;
+        let mut best_d2 = (start.0 - target.0).pow(2) + (start.1 - target.1).pow(2);
+        let mut best_cost = 0.0f32;
+
+        while !open.is_empty() {
+            let mut best = 0;
+            let mut bestg = f32::INFINITY;
+            for (i, p) in open.iter().enumerate() {
+                let g = dist[tile_idx(p.0, p.1)];
+                if g < bestg || (g == bestg && (p.1, p.0) < (open[best].1, open[best].0)) {
+                    bestg = g;
+                    best = i;
+                }
+            }
+            let cur = open.swap_remove(best);
+            let cidx = tile_idx(cur.0, cur.1);
+            if settled[cidx] { continue; }
+            settled[cidx] = true;
+            let base = dist[cidx];
+
+            let d2 = (cur.0 - target.0).pow(2) + (cur.1 - target.1).pow(2);
+            if d2 < best_d2
+                || (d2 == best_d2 && base < best_cost)
+                || (d2 == best_d2 && base == best_cost && (cur.1, cur.0) < (best_sq.1, best_sq.0))
+            {
+                best_d2 = d2;
+                best_cost = base;
+                best_sq = cur;
+            }
+
+            for (dx, dy) in [(-1,0),(1,0),(0,-1),(0,1),(-1,-1),(1,-1),(-1,1),(1,1)] {
+                let (nx, ny) = (cur.0 + dx, cur.1 + dy);
+                if !self.can_step_between(cur, nx, ny) { continue; }
+                let nidx = tile_idx(nx, ny);
+                if settled[nidx] { continue; }
+                let nc = base + self.walk_cost(nx, ny, cur);
+                if nc < dist[nidx] {
+                    dist[nidx] = nc;
+                    came[nidx] = cur;
+                    open.push((nx, ny));
+                }
+            }
+        }
+
+        if best_sq == start {
+            return Vec::new();
+        }
+        let mut full = Vec::new();
+        let mut c = best_sq;
+        while c != start {
+            full.push(c);
+            c = came[tile_idx(c.0, c.1)];
+        }
+        full.reverse();
+
+        let mut out = Vec::new();
+        let mut spent = 0.0f32;
+        let mut prev = start;
+        for step in full {
+            let step_cost = self.walk_cost(step.0, step.1, prev);
+            if spent + step_cost > max_tu + 1e-5 {
+                break;
+            }
+            spent += step_cost;
+            out.push(step);
+            prev = step;
+        }
+        out
+    }
+
     /// Full 8-direction Dijkstra search matching `path_to` (`walk_cost`, diagonal corner rules,
     /// elevation, polar cost, obstacles, and occupied tiles) with no `.take(90)` truncation.
     pub fn reachable(&self, start: (i32, i32), tu: f32) -> Vec<(i32, i32)> {
@@ -1466,7 +1551,21 @@ impl Battle {
         if !self.underwater {
             let m = sky::Moment::new(2027, self.mission.month as i32 + 1, 15, self.mission.minute_of_day as f32);
             if m.sun_at(self.mission.lat, self.mission.lon).elevation.to_degrees() >= FLASH_SUN_DEG {
-                return true;
+                let heavy = weather_heavy(self);
+                let (cover, storm) = match self.weather {
+                    1 => (1.0, if heavy { 0.8 } else { 0.3 }),
+                    2 => (if heavy { 1.0 } else { 0.9 }, if heavy { 0.35 } else { 0.0 }),
+                    3 => (if heavy { 0.55 } else { 0.25 }, 0.0),
+                    _ => (match self.biome { 2 | 6 => 0.2, _ => 0.0 }, 0.0),
+                };
+                let snow = snow_amount(self);
+                let ga = ground_average(self);
+                let gv = vec3(ga.r, ga.g, ga.b).lerp(vec3(0.80, 0.84, 0.88), snow);
+                let l0 = gfx::light_at(m, self.mission.lat, self.mission.lon, cover, storm, gv * 0.5);
+                let morning = m.solar_minute(self.mission.lon) < 720.0;
+                if l0.level() > gfx::clear_level_at(FLASH_SUN_DEG, morning, l0.ground) {
+                    return true;
+                }
             }
         }
         let u = &self.units[unit_idx];
@@ -1482,11 +1581,12 @@ impl Battle {
                 }
             }
         }
-        // Teammate weapon-mounted flashlight cone / close spill on surface missions.
+        // Teammate weapon-mounted flashlight cone / close spill on surface missions
+        // (excluding Reach mind-controlled aliens, which carry no Hearth rifle lamp).
         if !self.underwater {
             let cone_cos = FLASH_OUTER_DEG.to_radians().cos();
             for (j, other) in self.units.iter().enumerate() {
-                if j == unit_idx || !other.alive || other.side != Side::Player {
+                if j == unit_idx || !other.alive || other.side != Side::Player || other.mind_controlled {
                     continue;
                 }
                 let (dx, dy) = (u.x - other.x, u.y - other.y);
@@ -2462,5 +2562,66 @@ mod odds_tests {
             assert_eq!(ev_a, ev_b);
         }
         assert_eq!(b.dice.log().len(), b_ref.dice.log().len());
+    }
+
+    #[test]
+    pub(super) fn ai_path_toward_approaches_occupied_and_distant_targets() {
+        let data = GameData::load();
+        let w = rifle(&data);
+        // Soldier at (3, 12) (occupied), alien far away at (22, 12) inside an enclosure with a south gap.
+        let soldier = unit(Side::Player, 3, 12, w);
+        let alien = unit(Side::Alien, 22, 12, w);
+        let mut b = open_battle(105, vec![soldier, alien]);
+        // Block direct West exit at x=20, y=10..=14 except doorway at (20, 15).
+        for y in 10..=14 {
+            b.tiles[tile_idx(20, y)].obstacle = 12;
+        }
+        // `path_to` returns empty because (3, 12) is occupied AND > 24 TU away.
+        assert!(b.path_to((22, 12), (3, 12), 24.0).is_empty());
+        // `path_toward` routes around the wall via the doorway and returns the prefix affordable in 24 TU.
+        let steps = b.path_toward((22, 12), (3, 12), 24.0);
+        assert!(!steps.is_empty(), "expected non-empty approach path");
+        let mut total = 0.0;
+        let mut prev = (22, 12);
+        for &st in &steps {
+            assert!(b.can_step_between(prev, st.0, st.1));
+            total += b.walk_cost(st.0, st.1, prev);
+            prev = st;
+        }
+        assert!(total <= 24.0 + 1e-5);
+        // Already adjacent to occupied target: must return empty rather than oscillating sideways.
+        assert!(b.path_toward((4, 12), (3, 12), 24.0).is_empty());
+    }
+
+    #[test]
+    pub(super) fn steadying_light_respects_storm_darkness_and_excludes_mind_controlled_aliens() {
+        let data = GameData::load();
+        let w = rifle(&data);
+        let u0 = unit(Side::Player, 5, 5, w);
+        let mut mc_alien = unit(Side::Player, 8, 5, w);
+        mc_alien.mind_controlled = true;
+        mc_alien.facing = facing_angle(-1.0, 0.0); // facing directly toward u0
+        let mut b = open_battle(106, vec![u0, mc_alien]);
+        b.mission.minute_of_day = 0; // midnight
+        // Mind-controlled alien has no Hearth flashlight, so u0 is NOT steadied.
+        assert!(!b.unit_in_steadying_light(0));
+        assert!(!flashlight_on(&b, 1, 1));
+        // Real Hearth soldier facing u0 DOES steady u0.
+        b.units[1].mind_controlled = false;
+        assert!(b.unit_in_steadying_light(0));
+
+        // Low-sun heavy rain storm (`weather = 1`, `"RAIN STORM"`) drops scene illumination below
+        // the `FLASH_SUN_DEG = -2.0` clear-sky threshold even when the sun is slightly above -2 deg.
+        b.units[1].facing = facing_angle(1.0, 0.0); // aim flashlight away from u0
+        b.mission.lat = 0.0;
+        b.mission.lon = 0.0;
+        b.mission.month = Month::Mar;
+        b.mission.minute_of_day = 362; // ~6:02am solar, sun just above horizon (~0 deg > -2 deg)
+        b.weather = 0;
+        b.weather_desc = "CLEAR SKIES".into();
+        assert!(b.unit_in_steadying_light(0), "clear dawn above -2 deg should count as light");
+        b.weather = 1;
+        b.weather_desc = "RAIN STORM".into();
+        assert!(!b.unit_in_steadying_light(0), "heavy rain storm at low sun should count as dark");
     }
 }
