@@ -39,8 +39,12 @@ could not have recorded.
   from within. Headlamps draw visible cones only when there is something in
   the air to scatter them (rain, fog, smoke, dust), never in clear air.
   *As built 2026-11-13:* rain, snow and dust are drawn in 3D as thin streaks,
-  flakes and low blowing sheets, with extra haze added to the air. They are
-  not lit volumes yet. Lamps and flares come in graphics phase 3.
+  flakes and low blowing sheets, with extra haze added to the air. Weapon
+  flashlights and the two flares (hand flare and sky flare, shown via
+  `--fx flare,skyflare`) are built in graphics phase 3, and lamp beams draw as
+  soft cones where rain, snow, dust or smoke is in the air. Smoke, rain and
+  fog are not full lit volumes yet; fire, Glow lights and the three missing
+  skies are next in phase 3.
 - Lightning lights the whole map for 2–3 frames, overexposes, and the exposure
   takes a second to recover.
   *As built 2026-11-13:* lightning happens only in heavy rain and brightens
@@ -171,8 +175,17 @@ open with the MCP add-on started.
   yet.
 - Night is dark. Moon phase follows the date; a new moon under cloud is nearly
   black and the squad's lights are the picture.
-- Suit lights switch on when scene luminance at the soldier falls below a
-  threshold, staggered by a few frames per soldier, not all at once.
+- Weapon flashlights (decided 2026-11-13, tenth session; replaces "suit
+  lights"): each soldier's flashlight is mounted under the weapon barrel,
+  points where the soldier faces, and switches on automatically in the dark
+  and indoors, staggered by a few frames per soldier, not all at once. The
+  beam shows as a cone only in rain, fog, smoke or dust.
+  *As built 2026-11-13:* weapon flashlights switch on automatically when the
+  battlefield is dark (`--lights auto|on|off`), staggered by 3 to 9 frames
+  per soldier, and draw cones in rain, snow, dust and smoke. There are no
+  indoor maps yet. Two flares (a thrown red-white hand flare on the ground
+  and a parachute sky flare overhead) also draw under `--fx flare,skyflare`;
+  flares as carried items and rules are not built yet.
 
 ### Situation map
 - Day and night follow the game clock and date. The terminator is a soft band
@@ -229,10 +242,13 @@ Visual language, shared by every enemy so they read as one maker's work:
   equipment: seams, plugs, a limb replaced with something that works but is
   not the same species.
 - **Glow.** The taker's fluid (the material the game calls GLOW) gives off
-  its own light. It is a light source: it lights the ground, the pools it
-  leaves and the people it has hit. It is built with the lights in graphics
-  phase 3 and follows the exposure rules in section 1, like every other
-  light source.
+  its own light in a sick yellow-green (`(0.78, 0.90, 0.12)` in `G4`,
+  decided 2026-11-13, tenth session; see `LORE.md`) that nothing else on the
+  battlefield has. It stays distinct from amber Registrar hardware and from
+  orange fire, the Maul and Cinders. It is a light source: it lights the
+  ground, the pools it leaves and the people it has hit. It is built with the
+  lights in graphics phase 3 and follows the exposure rules in section 1,
+  like every other light source.
 - **Electrical life.** Faint, irregular discharge at joints and along the
   back, visible mainly at night. It is a symptom, not decoration, and it
   flickers out when the creature dies.
@@ -267,8 +283,9 @@ and not in the land roster in `LORE.md`, which mentions Husks only as an
 open multiplayer idea. Later in the campaign `LORE.md` adds one more kind,
 the human worker (decided, not built).
 
-Fixed in the third lore session (2026-11-13). None of it is drawn yet.
-Anything `LORE.md` does not say is marked "to settle":
+Fixed in the third and tenth lore sessions (2026-11-13; see `LORE.md`). None
+of it is in the game yet (first Blender creature models are in
+`source_assets/blender/creatures/`):
 - **Two cubes, never confused.** The Cinder is cube-shaped, and the cube is
   also the Registrar's sign for reading and taking apart (the taker's core,
   the Seed's core). The likeness is a coincidence and the two must never
@@ -276,20 +293,26 @@ Anything `LORE.md` does not say is marked "to settle":
   - *Cinder:* rough, rounded, orange, tumbling. A glowing rock that rolls
     around, almost cute. It grows bigger as it eats.
   - *Registrar cube:* black, exact, still.
-- **Cinders are wild.** Nothing controls them. To settle with the user:
-  whether that means a Cinder shows none of the Registrar's marks (ring
-  segments, amber lenses, frame).
+- **Cinders are wild.** Nothing controls them, and a Cinder carries no
+  Registrar marks at all: no ring segments, no amber lenses, no frame, pure
+  living stone (decided 2026-11-13, tenth session; see `LORE.md`).
 - **The Maul's control spike.** A piece of Registrar hardware driven into
   the Maul's molten core. The player can destroy it, so it has to be
   visible and has to read as the Registrar's work, not as part of the
   stone. With the spike gone the Maul is wild and attacks whoever is
-  nearest. To settle: the spike's shape and where on the body it shows.
-- **Buried Gorger signs.** A buried Gorger gives itself away by shifting
-  ground and dust. A careful soldier can spot them from a few tiles away.
-  To settle: how strong the signs look on screen.
+  nearest. The spike is a black, exact, square-sided stake driven down into
+  the top of the back between the crystal clusters, standing about 1 m proud
+  with a broken ring-segment collar and amber lenses, seen from the high
+  camera from every side (decided 2026-11-13, tenth session; see `LORE.md`).
+- **Buried Gorger signs.** A buried Gorger gives itself away by faint signs
+  that are fair once you know them: about one square of slowly heaving soil
+  with a thin wisp of dust every few seconds (decided 2026-11-13, tenth
+  session; see `LORE.md`). A careful soldier can spot them from a few tiles
+  away.
 - **Refugee harnesses.** Freed Regents, Tenders and Lashes cannot wear
-  human armour. The workshop makes each kind its own harness. To settle:
-  what each harness looks like.
+  human armour. The workshop makes each kind its own harness. Their designs
+  wait until the Regent, Tender and Lash bodies are judged and accepted
+  (decided 2026-11-13, tenth session; see `LORE.md`).
 
 The final site is the Seed, on the far side of the Moon. A hive that looks
 biological and is not. Ribbed, resin-like
@@ -316,16 +339,25 @@ From `LORE.md`:
 - The close-up portrait changes with service (decided 2026-11-13, not yet in
   the game). A soldier with no missions looks new and jittery. A soldier with
   fifty has the thousand-yard stare.
-  - **Six stages**, from new recruit to the thousand-yard stare. What each
-    of the six looks like is not designed yet.
+  - **Six stages**, from new recruit to the thousand-yard stare (decided
+    2026-11-13, tenth session; see `LORE.md`). Wear builds on the same face
+    shape; the shape never changes, only skin, eyes, grime and light:
+    1. New: clean, even light, eyes wide and off-centre.
+    2. Blooded: first grime, jaw set.
+    3. Seasoned: weathered skin, steady eyes.
+    4. Worn: dark under the eyes, hollower cheeks.
+    5. Hard: lines set, flat mouth, harder side light.
+    6. The stare: eyes fixed past the camera, colour drained.
   - **Marks from events** come on top of the stage: scars from wounds, and
     changes that come with earned traits.
-  - **Soldier pool heads** (sixth session, 2026-11-13). A soldier made on
-    the soldier pool page is built in the character designer from slider
-    values. The game builds a 3D head from them once, when the soldier
-    loads. The close-up portrait is a picture of that head. The six stages
-    and event marks apply to the head: lighting, grime, darker eyes, and
-    scars from wounds. How wear shows on the head is to settle.
+  - **Soldier pool heads** (sixth and tenth sessions, 2026-11-13). A soldier
+    made on the soldier pool page is built in the character designer from
+    about 24 face sliders in six groups of four plus age and weight, on
+    MPFB2's CC0 base shapes (decided 2026-11-13, tenth session; see
+    `LORE.md`). The game builds a 3D head from them once, when the soldier
+    loads. The close-up portrait is a picture of that head, and the six
+    stages above plus event marks apply to it without changing its face
+    shape.
   - Pool slider values and names stay on the player's machine. They are
     never put in the public repository. No picture is stored for a pool
     soldier. Screenshots kept in `shots/` are part of the repository, so no

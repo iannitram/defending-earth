@@ -433,21 +433,38 @@ designed yet.
 | "start with me" | Tick box on the pool page | Guarantees that pool soldier a place in the starting squad |
 | pool picture | Term | Replaced in the sixth session (2026-11-13): a pool soldier no longer has a stored picture. Its 3D head is built from saved slider values and the portrait is a picture of that head. The six portrait stages and event marks apply to the head. Any photo is read once and thrown away. Names and slider values stay on the player's machine. They are never put in the public repository (the project's shared online folder) |
 
-### Ribbons and citations (sixth session, 2026-11-13)
+### Ribbons and citations (sixth session; names decided 2026-11-13, tenth session)
 
-Ribbon and citation names beyond the four below are to settle. The capitals
-are a working screen spelling. `LORE.md` writes them in plain words.
+The eleven ribbon names, `RIBBON BOARD`, `CITATION` and `BOOK OF CITATIONS`
+are final on-screen names (decided 2026-11-13, tenth session; not yet in the
+game). Ribbons replace jobs: there are no classes. Each ribbon is a woven
+cloth bar in its own two or three colours and has five levels on the same
+cloth with added dull metal: level 1 is bare cloth, levels 2 to 4 add one,
+two, then three small metal studs, and level 5 keeps the three metal studs
+inside a thin metal frame round the whole bar (55 designs in all; see `LORE.md`). More citation names beyond
+the four starting ones below, and exact citation and `CHARMED` effects, are
+still to settle.
 
 | Name | Kind | What it is |
 |---|---|---|
-| ribbon | Term (name to settle) | What a soldier earns by doing one kind of thing again and again. Ten to start: rifle, shotgun, knife, explosives, medic, scout, overwatch, Reach, survivor, creatures. Five levels each. Ribbons replace jobs: there are no classes. Names and designs of each ribbon are to settle |
-| luck ribbon | Term (working name, to settle) | The eleventh ribbon, added in the ninth session. It grows from stray kills, hits made at very low odds, and living through shots that should have hit. Five levels. What it gives the soldier is to settle |
-| ribbon board | Term (name to settle) | The board on the dress uniform where a soldier's ribbons are worn. A higher level replaces the lower one |
-| citation | Term (name to settle) | A hidden ability a soldier earns from a mix of ribbons. It stays hidden until one of the player's soldiers earns it, then shows in a book of citations (name to settle) with how it was earned, and stays known in every later campaign |
-| RANGER | Citation | Rifle plus scout. Sees further, and gets one overwatch shot each turn that costs no time units. Exact effects to settle |
-| BREACHER | Citation | Shotgun plus explosives. The first shot after going through a door or a blown wall costs no time units. Exact effects to settle. Shares a word with BREACHER MISSILE, BREACHER TORPEDO and BREACHER BATTERY; to settle whether that is a clash |
-| GUARDIAN | Citation | Medic plus overwatch. A free reaction shot at anything that attacks a soldier they healed this battle. Exact effects to settle |
-| GHOST | Citation | Knife plus scout. Enemies that have not spotted them cannot take reaction shots at them, and they leave no footprints. Exact effects to settle |
+| RIFLE | Ribbon (decided, not yet in the game) | Earned by fighting with rifles. Five levels |
+| SHOTGUN | Ribbon (decided, not yet in the game) | Earned by fighting with shotguns. Five levels. Shares its name with the planned `SHOTGUN` weapon above |
+| KNIFE | Ribbon (decided, not yet in the game) | Earned by close-combat blade work. Five levels. Shares its name with the planned `KNIFE` weapon above |
+| EXPLOSIVES | Ribbon (decided, not yet in the game) | Earned with grenades, charges and launchers that hurt something. Five levels |
+| MEDIC | Ribbon (decided, not yet in the game) | Earned by healing real wounds in the field. Five levels |
+| SCOUT | Ribbon (decided, not yet in the game) | Earned by spotting enemies first. Five levels |
+| OVERWATCH | Ribbon (decided, not yet in the game) | Earned through reaction shots taken on overwatch. Five levels. Shares its name with the planned `OVERWATCH` battle command above |
+| REACH | Ribbon (decided, not yet in the game) | Earned by using Reach in battle. Five levels |
+| SURVIVOR | Ribbon (decided, not yet in the game) | Earned by living through heavy damage; gives a defence bonus over time. Five levels |
+| CREATURES | Ribbon (decided, not yet in the game) | Earned from kills of enemy beasts and machines, live captures of enemy people (Tender, Lash, Regent), and saving citizens on missions. Five levels |
+| CHARMED | Ribbon (decided, not yet in the game) | The eleventh ribbon (the luck ribbon, added in the ninth session and named 2026-11-13, tenth session). Grows from stray kills, hits made at very low odds, and living through shots that should have hit. Five levels. What it gives the soldier is to settle |
+| RIBBON BOARD | Screen / uniform element (decided, not yet in the game) | The board on the left chest of the dress uniform where a soldier's ribbons are worn, and where ribbon history is read. A higher level replaces the lower one |
+| CITATION | Ability kind (decided, not yet in the game) | A hidden ability a soldier earns from a mix of ribbons. It stays hidden until one of the player's soldiers earns it |
+| BOOK OF CITATIONS | Screen / record (decided, not yet in the game) | Where every earned `CITATION` is recorded with how it was unlocked, staying known in every later campaign |
+| RANGER | Citation | `RIFLE` plus `SCOUT`. Sees further, and gets one overwatch shot each turn that costs no time units. Exact effects to settle |
+| BREACHER | Citation | `SHOTGUN` plus `EXPLOSIVES`. The first shot after going through a door or a blown wall costs no time units. Exact effects to settle. Shares a word with BREACHER MISSILE, BREACHER TORPEDO and BREACHER BATTERY; to settle whether that is a clash |
+| GUARDIAN | Citation | `MEDIC` plus `OVERWATCH` (and shielding a friend). A free reaction shot at anything that attacks a soldier they healed this battle. Exact effects to settle |
+| GHOST | Citation | `KNIFE` plus `SCOUT`. Enemies that have not spotted them cannot take reaction shots at them, and they leave no footprints. Exact effects to settle |
 
 ### Stories players find themselves (seventh session, 2026-11-13)
 

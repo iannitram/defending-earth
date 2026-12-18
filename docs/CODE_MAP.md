@@ -1,11 +1,12 @@
 # Defending Earth — Code Map
 
-Written 2026-11-13, 3pm, and checked against the code again later that day,
-after graphics phase 2. Checked a third time that day, after the on-screen
-renames (SPINE, GLOW, REACH, BREACHER BATTERY, the Moon), and the two new
-sections were then checked once more against `LORE.md`. For whoever
-(person or Claude session) picks the work up next. Line numbers are as of
-that last check and drift; find things again with
+Written 2026-11-13, 3pm, and checked against `main` again on 2026-12-17
+after graphics phase 3 jobs G1 (flashlights) and G2 (flares), package 0
+step 1 (`src/dice.rs` and `ShotOdds`), ninth-session slice 1 (shot rules,
+stray shots, cover hits, friendly fire), and the tenth-session design
+fan-out (`docs/LORE.md`). For whoever (person or AI session) picks the work
+up next. Line numbers match `main` (`b50f9db`) and drift when code moves;
+find things again with
 `grep -n "^fn \|^pub fn \|^pub struct " src/<file>.rs`.
 
 Two sections near the end are new: "On screen / in code" (the words the
@@ -120,41 +121,44 @@ Defending Earth/
 
 | File | Lines | What it is |
 |---|---|---|
-| `main.rs` | 2508 | `Game` struct (all campaign state, plus the `dbg_*` debug settings), `Screen` enum, `Base`, `Site`, `Ufo`, `MissionSpec`; `Game::update` (1318) and `Game::draw` (1534, one big match on screen, situation map drawn here); daily/monthly ticks; argument parsing and main loop (2288–2456), which starts by setting the draw buffer size; `window_conf` (1920×1080, 4× MSAA, no vsync). |
-| `dice.rs` | 177 | Rule dice. `Dice` logs every draw (`Roll`: who, what, odds, number, passed). `check` is a percent check on 0..=99. `range` and `index` are logged picks. `generator` hands out a plain `Rng` for building things (map, weather, faces, names) and logs one draw for it. `for_battle(campaign_seed, battle_number)` gives each battle its own dice. Has unit tests. A battle replays only from the same campaign seed, battle number, mission spec and roster: the campaign dice are drawn on clock and click timing, so the roster itself can differ between runs with the same `--seed`. |
-| `data.rs` | 1257 | Tables and rules: `Rng` (seeded), item tables (surface/water), `WeaponDef`, `GameData::load` (decodes `earth_data.png` into land/biome/coast maps), `world_index` (318, turns latitude and longitude into a place in those maps; used by `terrain_at`, `coast_at`, `is_water`), soldiers (`Look`, `Stats`, `Soldier`, name lists), armour, `Month`/`Date` (starts 2027-01-01; `minute` is minute of day, UTC), hit chance, damage tables, facilities, craft, research, workshop, nations, borders, promotions. |
-| `tactical.rs` | 5109 | The battle: simulation AND drawing in one file. See below. |
-| `base.rs` | 1984 | Base screens (soldiers, facilities, research, workshop, market, fleet, finances, launch) and the soldier editor. 2D, uses `ui.rs`. |
-| `dogfight.rs` | 798 | Interception minigame. |
-| `globe.rs` | 463 | Situation-map globe: one full-screen GLSL 100 shader (ray-sphere), `Globe::project`, `screen_to_latlon`, zoom animation. Sun comes from `Globe.sun`, set every frame in `Game::draw` from the campaign clock (`sky::globe_sun_dir`); city lights from `assets/earth_lights.png`, brighter places switching on first as night deepens. A shader that fails to compile prints `globe shader failed` and falls back to a flat disc. |
-| `ui.rs` | 386 | Colours, fonts, panels, buttons, `glow`, `grad_v`, `vignette`, `scanlines`, soldier `portrait`. |
-| `audio.rs` | 424 | Every sound is generated in code (`gen_*` → WAV bytes). |
-| `gfx.rs` | 1355 | The lighting pipeline. Used by `tactical::draw` since 2026-11-13 (`Game.gfx`). See below. |
-| `examples/lightlab.rs` | 203 | The lighting test scene, a separate small program. Builds its own test site and drives `gfx.rs` and `sky.rs` directly. |
-| `sky.rs` | 417 | Sun/moon position from date, time, place; sky-state blending; clock parsing. Used by the battle light and the globe sun. |
+| `main.rs` | 2526 | `Screen` enum (23), `SiteKind` (26), `Site` (29), `UfoKind` (44), `Ufo` (47), `BaseFacility` (63), `CraftInstance` (71), `ActiveResearch` (84), `ActiveProduction` (92), `Base` (100–119), `MissionSpec` (343–357), `Game` struct (359–467, all campaign state plus `dbg_*` debug settings); `monthly_tick` (1070) and `daily_tick` (1175); `Game::update` (1355) and `Game::draw` (1571, one big match on screen, situation map at `draw_situation_map` 1755); argument parsing and `main` loop (2325–2509), which starts by setting the draw buffer size (2326); `window_conf` (2511: 1920×1080, 4× MSAA, no vsync). |
+| `dice.rs` | 177 | Rule dice. `Roll` (10), `Dice` (37): logs every draw (who, what, odds, roll, passed). `from_seed` (43), `for_battle(campaign_seed, battle_number)` (49), `check` (60) and `check_roll` (65, percent check on `0..=99`), `range` (73), `index` (80), `generator` (90, hands out a plain `Rng` for building maps, weather, faces or names and logs one 30-bit draw for it), `log` (99), `take_log` (101). Unit tests at 105–177. A battle replays only from the same campaign seed, battle number, mission spec and roster: the campaign dice are drawn on clock and click timing, so the roster itself can differ between runs with the same `--seed`. |
+| `data.rs` | 1257 | Tables and rules: `Rng` (9), `ItemRec` (39), `item_table` (58), `SURFACE_ITEMS` (72–124) and `WATER_ITEMS` (127–179), `Env` (182), `Cat` (185), `WeaponDef` (188–199), `GameData` (201) and `GameData::load` (236, decodes `earth_data.png` and builds the 32-row weapon list at 242–281), `world_index` (319, turns latitude and longitude into a place in those maps; used by `terrain_at` 325, `coast_at` 326, `is_water` 327), soldiers (`Gender` 345, `Ethnicity` 348, `Look` 381, `Stats` 426, `Soldier` 443–465, `RANKS` 467, name lists 523–549), `ARMORS` (481–488), `CapturedAlienSpec` (492), `AlienKind` (500), `Month` (553) and `Date` (566, starts 2027-01-01; `minute` is minute of day, UTC), `hit_chance` (582), `tu_cost` (594), `roll_damage` (599), `DAMAGE_MODS` (605–623) and `DAMAGE_MODS_WATER` (626–644), `FACILITY_CATALOG` (706–724), `CRAFT_CATALOG` (761–774), `CRAFT_WEAPONS` (810–825), `RESEARCH_SURFACE` (844–865) and `RESEARCH_WATER` (867–888), `WORKSHOP_BLUEPRINTS` (904–920), `NATIONS_SURFACE` (932) and `BLOCS_WATER` (951), `COUNTRY_BORDERS` (989), `evaluate_force_promotions` (1172–1235), `MonthlyReport` (1239–1255). |
+| `tactical.rs` | 5626 | The battle: simulation AND drawing in one file, plus `odds_tests` (5281–5626). See below. |
+| `base.rs` | 1984 | Base screens (`update` 6, `draw` 107, `draw_soldiers` 368, `draw_facility_blueprint_tile` 573, `draw_facilities` 829, `draw_research` 1072, `draw_workshop` 1187, `draw_market` 1300, `draw_fleet` 1480, `draw_finances` 1610, `draw_launch` 1698) and the soldier editor (`update_editor` 1777, `draw_editor` 1808–1961). 2D, uses `ui.rs`. |
+| `dogfight.rs` | 798 | Interception minigame: `DogfightStance` (8), `DogfightPhase` (17), `DogfightState` (69, `new` 107, `tick` 241, `update_combat` 276, `finish_combat` 459, `render` 534), `update` (784), `draw` (792). |
+| `globe.rs` | 463 | Situation-map globe: GLSL 100 shaders `VERT` (5) and `FRAG` (21, ray-sphere), `ZoomDir` (255), `ZoomAnim` (257), `Globe` (269, `new` 289, `project` 338, `screen_to_latlon` 354, `handle_input` 367, `start_zoom` 406, `update_anim` 423, `draw` 437). Sun comes from `Globe.sun`, set every frame in `Game::draw` (`main.rs` 1580) from the campaign clock (`sky::globe_sun_dir`); city lights from `assets/earth_lights.png`, brighter places switching on first as night deepens. A shader that fails to compile prints `globe shader failed` and falls back to a flat disc. |
+| `ui.rs` | 386 | Colour constants `BG`..`WHITE` (4–14), `Ui` (16, fonts and text helpers), `panel` (63), `hline` (76), `bar` (80), `Btn` (89), `button` (91), `icon_button` (111), `glow` (115), `scanlines` (123), `vignette` (133), `grad_v` (148), `wrap` (157), soldier `portrait` (205). |
+| `audio.rs` | 424 | Every sound is generated in code: `SoundEffects` (4, `load` 27, `play_*` 54–72), `make_wav` (80), `gen_*` (102–405 → WAV bytes). |
+| `gfx.rs` | 2047 | The lighting pipeline (`mat` 20, `Geo` 32, `SkyLook` 188, `Light` 232, `Lamp` 338, `SkyLamp` 397, `Lens` 414, `Gfx` 509, GLSL 3.30 shaders 1156–1949, `baked_look` 1954, `state_look` 1975, `state_look_hand` 1994, `light_at` 2011). Used by `tactical::draw` since 2026-11-13 (`Game.gfx`). See below. |
+| `examples/lightlab.rs` | 203 | The lighting test scene (`TW`/`TILE`/`STEP` 13–15, `conf` 17, `Site` 25, `build` 30, `main` 131). Builds its own test site and drives `gfx.rs` and `sky.rs` directly. |
+| `sky.rs` | 417 | Sun/moon position from date, time, place (`day_of_year` 18, `days_since_2000` 30, `Moment` 46, `SkyPos` 151); `SkyState` (185) and `clear_sky_blend` (237); `parse_clock` (269), `clock_text` (310), `globe_sun_dir` (324); unit `tests` (331–417). |
 
 ### tactical.rs in detail
 
 Simulation (keep behaviour identical; `--self-test` guards it):
-- 7–9: `TW = TH = 26` tiles, `TILE = 1.65` m. Tile height step is 0.62 m
-  (written as a literal `0.62` in many places).
-- 18 `Tile` (h, kind = ground biome, obstacle, obstacle_hp, smoke, fire,
-  scorched, visible, explored). Obstacles: 1 rock, 2 tree, 3 stone block,
-  4 wall with windows, 10 our craft's hull, 12 enemy hull, 13 enemy power
-  plant, other = crystal.
-- 31 `Unit`, 86 `Effect` (tracers, blasts), 118 `Battle` (everything about one
-  fight, including camera: `cam_yaw`, `cam_zoom`, `cam_pan`, `view_level`).
-- 211 `biome_ground(kind, x, y, seed)` ground colour per biome.
+- 8–10: `TW = TH = 26` tiles, `TILE = 1.65` m (to move to `2.0` m in job
+  `K1`, tenth session). Tile height step is 0.62 m (written as a literal
+  `0.62` in many places).
+- 13 `Phase`, 16 `Side` (`Player`, `Alien`), 19–29 `Tile` (h, kind = ground
+  biome, obstacle, obstacle_hp, smoke, fire, scorched, visible, explored).
+  Obstacles: 1 rock, 2 tree, 3 stone block, 4 wall with windows, 10 our
+  craft's hull, 12 enemy hull, 13 enemy power plant, other = crystal.
+- 32–84 `Unit`, 87 `Effect` (tracers, blasts, flashes, floating text,
+  debris), 95 `SelfTest`, 113 `ShotMode`, 119–196 `Battle` (everything about
+  one fight, including camera: `cam_yaw`, `cam_zoom`, `cam_pan`,
+  `view_level`, and flashlight frame counters `lamp_dark`, `lamp_bright`).
+- 224 `biome_ground(kind, x, y, seed)` ground colour per biome.
 - Biome numbers. The world map (`assets/earth_data.png`) holds seven land
   biomes: 0 temperate, 1 farmland, 5 mountain, 6 rain forest, 7 desert,
   9 ice, 11 northern forest. The code also accepts 2 (drawn like 6) and 4
   and 8 (drawn like 7); any other number draws as temperate with its own
-  ground colour. 13 is the sea floor used by the `water` demo.
-- 237 `season_at(month, lat)`: 0 winter, 1 spring, 2 summer, 3 autumn; the
-  tropics count as summer all year. 244 `weather_heavy` (true for downpour,
-  blizzard, storm). 249 `snow_amount` (how much of the ground lies under
+  ground colour. 13 (and 14) is the sea floor used by the `water` demo.
+- 250 `season_at(month, lat)`: 0 winter, 1 spring, 2 summer, 3 autumn; the
+  tropics count as summer all year. 257 `weather_heavy` (true for downpour,
+  blizzard, storm). 262 `snow_amount` (how much of the ground lies under
   snow; drawing only).
-- 263 `compute_environment(spec, rng)` picks the weather (0 clear, 1 rain,
+- 276 `compute_environment(spec, rng)` picks the weather (0 clear, 1 rain,
   2 snow, 3 dust, 4 underwater drift) from the biome, the season and the
   hour, on its own dice. The old weather picker still runs inside it, only
   so the mission's random numbers stay the same; its answer is thrown
@@ -164,93 +168,145 @@ Simulation (keep behaviour identical; `--self-test` guards it):
   apart only by that name. The old-style sun/ambient/fog values it returns
   are no longer used for lighting; `scene_light` and `gfx::light_at` do
   that.
-- 380–766: shot odds, line of fire, and the shot rules' free functions and
-  event types (see "Shot odds" and "Shot rules" below).
-- 768–2428 `impl Battle`: map generation, movement, line of sight, shooting,
+- 392–772: shot odds, line of fire, and the shot rules' free functions,
+  constants (`RANGE_*` 419–426, `COVER_*` 428–430, `STRAY_HIT_*` 580–586,
+  `FF_MORALE_*` 588–590) and event types (`ShotOdds` 392, `CoverKind` 459,
+  `CoverThing` 474, `LineCell` 486, `LineOfFire` 501, `LineSteps` 511,
+  `walk_line` 533, `round_outcome` 566, `Harm` 654, `Refusal` 674,
+  `RoundOutcome` 684, `Struck` 699, `ObstacleChange` 711, `HitVia` 723,
+  `ShotEvent` 728, `IncidentKind` 752, `Incident` 761; see "Shot odds" and
+  "Shot rules" below).
+- 774–2434 `impl Battle`: map generation, movement, line of sight, shooting,
   reaction fire, alien turn, inventory, and the Reach attacks. `Battle::new`
-  (908) applies the debug flags `--site`, `--biome`, `--clock`, `--seed`,
-  `--weather`.
-- Inside it, the ones the planned work touches most: 774 `gen_map`, 1029
-  `compute_visibility`, 1050 `los` (line of sight), 1133 `walk_cost`, 1254
-  `check_unit_panic`, 1271 `on_unit_death` (1304 `kill_unit` is its rule
-  part), 1325 `tick_smoke_and_fire`, 1380 `start_player_turn`, 1437 `fire`
-  (1451 `resolve_shot`, 1678 `play_shot`), 1773 `check_end`, 1887 `explode`,
-  2027 `throw_grenade`, 2073 `update_ai` (the enemy turn), 2177
-  `opportunity_fire` (reaction fire), 2225 `handle_input`, 2372
+  (914–1028) applies the debug flags `--site`, `--biome`, `--clock`,
+  `--seed`, `--weather`.
+- Inside it, the ones the planned work touches most: 780 `gen_map`, 1035
+  `compute_visibility`, 1056 `los` (line of sight), 1062 `line_of_fire`,
+  1086 `shot_odds` (1091 `shot_detail`), 1139 `walk_cost`, 1154 `path_to`,
+  1210 `reachable`, 1234 `order_move`, 1250 `team_leadership`, 1260
+  `check_unit_panic`, 1277 `on_unit_death` (1310 `kill_unit` is its rule
+  part), 1331 `tick_smoke_and_fire`, 1386 `start_player_turn`, 1412
+  `start_alien_turn`, 1443 `fire` (1457 `resolve_shot`, 1524 `fly_stray`,
+  1580 `strike_scenery`, 1596 `damage_obstacle`, 1612 `damage_unit`, 1622
+  `hit_unit`, 1684 `play_shot`), 1779 `check_end`, 1893 `explode`, 2033
+  `throw_grenade`, 2046 `throw_smoke`, 2059 `use_trauma_kit`, 2079
+  `update_ai` (the enemy turn), 2150 `update_units`, 2183 `opportunity_fire`
+  (reaction fire), 2231 `handle_input`, 2362 `reload_selected`, 2378
   `update_selftest`.
-- Reach on screen is "psi" in the code. The three attacks are 1812
-  `execute_psi_probe` (shown as REACH READ), 1828 `execute_psi_panic` (REACH
-  ROUT) and 1857 `execute_psi_control` (REACH TAKE). The battle button reads
-  "REACH"; the key is still P (2267).
-- 2442 `alien_def`: the creature table. One row per creature kind, 0–10 on
-  land and 0–8 under water.
-- 2501 `start`, 2507 `start_selftest`, 2534 `update`, 2568 `finalize`.
+- Reach on screen is "psi" in the code. The three attacks are 1818
+  `execute_psi_probe` (shown as REACH READ), 1834 `execute_psi_panic` (REACH
+  ROUT) and 1863 `execute_psi_control` (REACH TAKE). The battle button reads
+  "REACH"; the key is still P (2273).
+- 2448 `alien_def`: the creature table. One row per creature kind, 0–10 on
+  land (2466–2477) and 0–8 under water (2453–2462).
+- 2503 `force_end_turn`, 2507 `start`, 2513 `start_selftest`, 2540 `update`,
+  2574 `finalize`.
 
-Drawing as of phase 2 (2026-11-13). The second list further down
-describes the old code and is kept for the function names; what changed:
-- `MB` now has three buffers. `lit` (unlit colour, real normals, material in
-  `mb.mat`, ambient occlusion in alpha) is drawn in the shadow and scene
-  passes; `over` gets anything with alpha < 0.99; `glow` gets anything
-  whose `bx` boost is 1.5 or more (colour × `mb.glow_gain`). `finish()`
-  returns `SceneMeshes`, split at 60,000 vertices (`MB_MAX`). `fan` adds a
-  soft-edged see-through patch to `over` (used for blowing snow and dust).
-- `shade` and `fogged` return the colour unchanged; `cast_shadow` does
-  nothing; `sky()` is no longer called; the 2D weather and the grading
-  rectangles (`draw_surface_fx`) are gone.
-- `make_camera_view(b, view)`: 14° lens, 3.3× further back (`LENS_BACK`);
-  `--view` picks wide/tele/low.
-- `ground_site` (3339) gives each tile its colour and surface type from the
-  biome, the season and where the tile lies. `ground_albedo`,
-  `ground_average` and `ground_map` are built on it and feed
+Drawing as of phase 3 G1/G2 (2026-11-13). The second list further down
+describes the older structure and has its line numbers brought up to date:
+- `MB` (2643) has three buffers (`Buf`, 2615). `lit` (unlit colour, real
+  normals, material in `mb.mat`, ambient occlusion in alpha) is drawn in the
+  shadow and scene passes; `over` gets anything with alpha < 0.99; `glow`
+  gets anything whose `bx` boost is 1.5 or more (colour × `mb.glow_gain`).
+  `finish()` (2703) returns `SceneMeshes` (2630), split at 60,000 vertices
+  (`MB_MAX`, 2606). `fan` (2691) adds a soft-edged see-through patch to
+  `over` (used for blowing snow and dust).
+- `shade` (2708) and `fogged` (2709) return the colour unchanged;
+  `cast_shadow` (2714) does nothing; `sky` (2810) is no longer called; the
+  2D weather and grading rectangles (`draw_surface_fx`) are gone.
+- `make_camera_view(b, view)` (2736, called by `make_camera` 2731): 14°
+  lens, 3.3× further back (`LENS_BACK`, 2729); `--view` picks wide/tele/low.
+- `ground_site` (4036) gives each tile its colour and surface type from the
+  biome, the season and where the tile lies. `ground_average` (4020),
+  `ground_albedo` (4031) and `ground_map` (4094) are built on it and feed
   `set_ground_map` and the 300 m apron.
-- `scene_light` (3414) builds the `gfx::Light`: sun and sky from
+- **Flashlights** (4110–4212, drawing only): constants `FLASH_UP` (4113,
+  1.2 m), `FLASH_FWD` (4114, 0.3 m), `FLASH_TILT_DEG` (4116, 4.0°),
+  `FLASH_INNER_DEG` / `FLASH_OUTER_DEG` (4119–4120, 9° / 20°), `FLASH_REACH`
+  (4121, 32 m), `FLASH_COLOUR` (4123), `FLASH_POOL` / `FLASH_POOL_AT`
+  (4126–4127, 0.07 at 10 m), `FLASH_START` (4130, 1.0 m), `FLASH_SUN_DEG`
+  (4133, −2.0°), `BEAM_SCATTER` (4135, 0.3). Helpers: `air_thickness`
+  (4139), `air_map` (4150), `is_dark` (4165), `flashlight_on` (4177,
+  staggered 3 to 9 frames after dark per soldier), `flashlights` (4189,
+  builds one `gfx::Lamp::cone` per lit soldier not above `view_level`).
+  `draw_soldier` (3739–3760) draws the tiny emissive lamp face when on, and
+  only draws the old glowing ground square when `--lights off` (`dbg_lights == 2`).
+- **Flares** (4214–4567, drawing only; `--fx flare,skyflare`):
+  - Flags: `FX_FLARE` (4220, bit 1), `FX_SKYFLARE` (4221, bit 2).
+  - Hand flare constants (4225–4265): `FLARE_LIGHT_UP` (0.8 m),
+    `FLARE_COLOUR` `(1.0, 0.13, 0.09)`, `FLARE_REACH` (14 m),
+    `FLARE_GROUND` / `FLARE_GROUND_AT` (0.5 at 2 m), `FLARE_FLICKER` /
+    `FLARE_FLICKER_HZ` (0.15 at 11 Hz), `FLARE_SWELL` / `FLARE_SWELL_HZ`
+    (0.05 at 2 Hz), `FLARE_CORE` (0.06 m), `FLARE_SPARKS` / `FLARE_SPARK_LIFE` /
+    `FLARE_SPARK_UP` / `FLARE_SPARK_SIZE` (4245–4248), `FLARE_SMOKE_*`
+    (4253–4259), `FLARE_SCORCH_R` (4261), `FLARE_DEBUG_SQUARES` /
+    `FLARE_DEBUG_YAW` (4264–4265).
+  - Sky flare constants (4269–4300): `SKY_START_H` (70 m), `SKY_SINK`
+    (1.2 m/s), `SKY_FLOOR` (2 m), `SKY_SWING` / `SKY_SWING_SECS` (2 m / 5 s),
+    `SKY_DRIFT` (0.4 m/s), `SKY_COLOUR` `(1.0, 0.86, 0.78)`, `SKY_SHARE` /
+    `SKY_SHARE_AT` (1/40 at 45 m), `SKY_NIGHT_STOPS` (−1.5 EV), `SKY_FLICKER` /
+    `SKY_FLICKER_HZ` (0.08 at 6–9 Hz), `SKY_CORE` (0.3 m), `SKY_CHUTE` /
+    `SKY_CHUTE_UP` (1.0 m / 1.6 m), `SKY_SMOKE_*` (4296–4298), `SKY_DEBUG_H`
+    (45 m).
+  - Pass levels & helpers (4304–4567): `FX_LEVEL` (4304, 40.0),
+    `FX_SMOKE_WHITE` (4306, 0.6), `flicker_noise` (4310), `HandFlare`
+    (4320), `SkyFlare` (4324), `hand_flares` (4327), `hand_flare_flicker`
+    (4347), `hand_flare_strength` (4355), `hand_flare_lamps` (4363),
+    `sky_flare` (4376), `sky_flare_flicker` (4393), `overcast_ground`
+    (4400), `sky_flare_lamp` (4412), `sun_is_down` (4418),
+    `draw_flare_solids` (4427, called from `build_scene` at 3133), and
+    `flare_fx` (4474, sparks and lit smoke).
+- `scene_light` (4571) builds the `gfx::Light`: sun and sky from
   `gfx::light_at`, then cloud, haze and tint from the weather and biome,
   then `wet`, `snow`, `sand`, `rain`, `time` for the ground shader.
   Underwater is a hand-made look.
-- `draw_weather` (2673), called at the end of `build_scene`: rain, snow and
-  dust as real shapes in the air, in the `over` buffer, so they are lit and
-  things in front hide them. Rain is streaks as long as a drop falls in
+- `draw_weather` (3357), called near the end of `build_scene`: rain, snow
+  and dust as real shapes in the air, in the `over` buffer, so they are lit
+  and things in front hide them. Rain is streaks as long as a drop falls in
   1/30 s, plus small splashes; snow is flakes plus low drifting sheets in a
-  blizzard; dust is drifting sheets plus hopping grains. `wind_dir` (2664)
+  blizzard; dust is drifting sheets plus hopping grains. `wind_dir` (3348)
   sets the direction. Puddles, lying snow and sand ripples are not here;
   the ground shader in `gfx.rs` draws them.
-- `dress(biome)` (2471) picks rock, wall and roof colours per biome;
-  `draw_prop` (2504) draws rocks, trees, blocks and walls.
-- `draw` (3465): shadow → scene → overlay(0) `over` (smoke, markers,
-  weather) → overlay(glow) `glow` + ring → overlay(tracers) → `finish` →
-  2D glows, underwater drift, name tags → HUD. Glow brightness is held to
-  `GLOW_PER_LIT` × the scene light so lamps do not burn white at night.
-  The shadow map covers 34 m around the map centre. The lens is given
-  `ev_bias` = snow share × 0.5, so snow scenes come out bright, not grey.
+- `dress(biome)` (3155) picks rock, wall and roof colours per biome;
+  `draw_prop` (3188) draws rocks, trees, blocks and walls.
+- `draw` (4622): updates `lamp_dark`/`lamp_bright` → collects `flashlights`,
+  `hand_flares`, `sky_flare`, `flare_fx` and `build_scene` →
+  `set_lamps_round` + `set_sky_lamp` + `set_air` → `shadow_begin` (34 m
+  around map centre) → `lamp_shadows` → `scene_begin` → `overlay_begin(0)`
+  `over` → `beams` → `overlay_begin(FX_LEVEL)` `flare_fx` →
+  `overlay_begin(glow)` `glow` + selection ring → `overlay_begin(tracers)` →
+  `finish` (`ev_bias` = snow share × 0.5 + `SKY_NIGHT_STOPS` when a night
+  sky flare casts shadows) → 2D glows, underwater drift, name tags → HUD.
+  Glow brightness is held to `GLOW_PER_LIT` × the scene light so lamps do
+  not burn white at night.
 - Craft roofs are skipped while a living soldier of ours is under them.
 - Walls use `mat::BUILT`; craft hulls use `mat::HULL` (the same look, but
   snow never settles on it); `mat::METAL` mirrors the sky and reads as pale
   plastic on big painted surfaces, so keep it for small parts.
 
-Drawing (old description, line numbers brought up to date), from 1922:
-- `MB` mesh builder: `quad`, `tri`, `bx(centre, size, yaw, colour, top_boost)`.
-  Old: colours were final screen colours with shading baked in, in one
-  `Mesh`. Now: see above. Indices are still 16-bit and everything is
-  rebuilt every frame.
-- `shade`, `fogged`, `cast_shadow` (flat blob shadows; all three now do
-  nothing), `face_quad` (cliff sides).
-- 2048 `make_camera` (calls `make_camera_view`, 2053): looks at a point
-  between the selected soldier and map centre. Old lens was 44°; now 14°.
-  `project`, `unproject`, `screen_to_tile` (mouse picking) all call it, so
-  any camera change must happen here only.
-- 2127 `sky`: 2D painted backdrop (gradient, sun disc, clouds, ridges).
+Drawing functions in file order, from 2606:
+- 2606–2704 `MB` mesh builder: `quad`, `tri`, `bx(centre, size, yaw, colour, top_boost)`, `fan`, `finish`. Indices are 16-bit and everything is rebuilt every frame.
+- 2708 `shade`, 2709 `fogged`, 2714 `cast_shadow` (all three now no-ops), 2716 `face_quad` (cliff sides).
+- 2731 `make_camera` (calls `make_camera_view`, 2736): looks at a point
+  between the selected soldier and map centre. `project` (2760), `unproject`
+  (2768), `screen_to_tile` (2774, mouse picking) all call it, so any camera
+  change must happen here only.
+- 2810 `sky`: 2D painted backdrop (gradient, sun disc, clouds, ridges).
   Still in the file, no longer called.
-- 2221 `build_scene`: ground plane, tiles, grass blades, cliffs, scorch,
-  obstacles, smoke puffs and fire (see-through boxes), blue move tiles,
-  landing craft (`draw_landing_craft`, 2779), corpses, soldiers
-  (`draw_soldier`, 2888), aliens (`draw_alien`, 3067), then `draw_weather`.
-  The selection ring is `draw_selection_ring` (2454, `draw_line_3d`),
-  called from `draw`.
-- 3115 `draw_effects_3d` (tracer lines), 3142 `draw_effects` (2D glows),
-  3182 `draw_unit_overlays` (health bars, names), 3222 `draw_underwater_fx`.
+- 2904 `build_scene`: ground plane, tiles, grass blades, cliffs, scorch,
+  obstacles (`draw_prop`, 3188), smoke puffs and fire (see-through boxes),
+  blue move tiles, landing craft (`draw_landing_craft`, 3463), corpses,
+  soldiers (`draw_soldier`, 3572), aliens (`draw_alien`, 3766), flare solids
+  (`draw_flare_solids`, 4427), then `draw_weather` (3357). The selection
+  ring is `draw_selection_ring` (3138, `draw_line_3d`), called from `draw`.
+- 3814 `draw_effects_3d` (tracer lines), 3841 `draw_effects` (2D glows),
+  3881 `draw_unit_overlays` (health bars, names), 3919 `draw_underwater_fx`.
   `draw_surface_fx` (the old 2D rain/snow/dust) was removed in phase 2.
-- 3465 `pub fn draw(g)`: order as listed above, then HUD (`draw_hud`, 3594),
-  inventory (3722), the Reach panel (`draw_tactical_psi`, 3978).
+- 4622 `pub fn draw(g)`: order as listed above, then HUD (`draw_hud`, 4789),
+  inventory (`draw_tactical_inventory`, 4929), the Reach panel
+  (`draw_tactical_psi`, 5185).
+- 5281–5626 `mod odds_tests`: 19 unit tests for shot odds, range, cover,
+  stray paths, damage rolls, friendly-fire morale and scenery destruction.
 
 ### gfx.rs in detail (the lighting pipeline)
 
@@ -260,14 +316,16 @@ Frame order, exactly as `examples/lightlab.rs` does it:
 let mut light = gfx::light_at(moment, lat, lon, cover, storm, ground_albedo);
 light.wet = wet;                              // 0 dry .. 1 soaked
 // the battle also sets light.snow, .sand, .rain, .time (see below)
-gfx.set_lamps(&lamps, focus);                 // battle only: this frame's moving lights
-gfx.set_air(scatter, Some(air_map));          // battle only: how thick the air is, for beams
-gfx.shadow_begin(&light, centre, radius);     // draw everything that casts
-gfx.lamp_shadows(|| draw_casters());          // battle only: same meshes, once per shadow lamp
+gfx.set_lamps_round(&lamps, focus, round);    // battle: moving lights + optional all-round hand flare
+gfx.set_sky_lamp(sky_lamp);                   // battle: optional parachute sky flare overhead
+gfx.set_air(scatter, Some(air_map));          // battle: how thick the air is, for beams
+gfx.shadow_begin(&light, centre, radius);     // draw everything that casts (sun, or sky flare at night)
+gfx.lamp_shadows(|| draw_casters());          // battle: same meshes, once per shadow lamp (up to 4)
 gfx.scene_begin(&cam, &light);                // draw the same meshes again, lit
 gfx.overlay_begin(&light, 0.0);               // see-through, lit, matte (smoke, markers)
-gfx.beams(&light, any_smoke);                 // battle only: lamp beams in rain, dust, smoke
-gfx.overlay_begin(&light, 6.0);               // glowing (fire 6, tracer 20)
+gfx.beams(&light, any_smoke);                 // battle: lamp beams in rain, snow, dust, smoke
+gfx.overlay_begin(&light, 40.0);              // battle: flare sparks and flare-lit smoke (FX_LEVEL)
+gfx.overlay_begin(&light, 6.0);               // glowing (fire 6, tracer 20, scaled by glow_k at night)
 gfx.finish(dt, &Lens { .. });                 // exposure, bloom, lens → screen
 // then HUD with ordinary macroquad 2D calls
 ```
@@ -297,52 +355,61 @@ gfx.finish(dt, &Lens { .. });                 // exposure, bloom, lens → scree
   `adapt_secs: 0.0` for screenshots so exposure does not drift. `ev_bias`
   makes the whole picture brighter or darker, in camera stops (+1 is twice
   as bright).
-- Sky colours: `state_look` reads measured values from `assets/sky/looks.txt`
-  for dawn…dusk; night, overcast and storm are hand-set in
-  `state_look_hand` (1302) until Poly Haven HDRIs replace them.
-- Moving lights. A `Lamp` is one small light that moves: a flashlight
-  now, later a fire or a muzzle flash. (`Light` already means the sun and
-  sky, so the small ones are called lamps.) It holds `pos`, `dir`,
-  `colour`, `strength` (how bright a white surface facing it is at 1 m),
-  `reach` (metres; the light fades smoothly to nothing there), `inner` and
-  `outer` (the cone's two angles, in radians: full brightness inside the
-  first, nothing outside the second), `start` (metres in front of the lamp
-  where the light begins), `shadows` and `beam` (switches). `Lamp::cone`
-  makes a cone light, `Lamp::point` one that shines every way.
-  `Lamp::falloff(d, angle)` is the same dimming rule the shader uses.
-- `set_lamps(&lamps, focus)` keeps at most 24 (`MAX_LAMPS`), the ones
-  nearest `focus` (the point the camera looks at). The 4 nearest cone
-  lamps (`MAX_LAMP_SHADOWS`) cast shadows. `lamp_shadows(draw)` draws the
-  casters once for each of them into one 2048×2048 depth picture, a
-  1024×1024 quarter each. With no lamps it does nothing and costs nothing.
-- The scene shader adds every lamp's light before exposure: it dims with
-  the square of the distance, with the angle the light strikes the surface
-  at, and it puts a soft highlight on wet ground. With no lamps the shader
-  skips all of it.
-- `set_air(scatter, map)` and `beams(&light, smoke)`: a lamp's beam shows
-  as a soft cone only where something is in the air. `scatter` is the
-  weather's thickness per metre (0 in clear air). `map` is one texel per
-  tile: R = smoke, G = ground height (0 to 8 m). `beams` draws nothing
+- Sky colours: `state_look` (1975, via `baked_look` 1954) reads measured
+  values from `assets/sky/looks.txt` for dawn…dusk; night, overcast and
+  storm are hand-set in `state_look_hand` (1994) until Poly Haven HDRIs
+  replace them (`light_at` is at 2011).
+- Moving lights (`gfx.rs` 329–392). A `Lamp` (338) is one small light that
+  moves: a flashlight or hand flare now, later a fire, Glow pool or muzzle
+  flash. (`Light` 232 already means the sun and sky, so the small ones are
+  called lamps.) It holds `pos`, `dir`, `colour`, `strength` (how bright a
+  white surface facing it is at 1 m), `reach` (metres; the light fades
+  smoothly to nothing there), `inner` and `outer` (the cone's two angles, in
+  radians: full brightness inside the first, nothing outside the second),
+  `start` (metres in front of the lamp where the light begins), `shadows`
+  and `beam` (switches). `Lamp::point` (362) makes an omnidirectional light,
+  `Lamp::cone` (367) makes a cone light, and `Lamp::falloff(d, angle)` (378)
+  is the exact dimming rule the scene shader (`SCENE_FS`, 1187) uses.
+- `set_lamps(&lamps, focus)` (788) delegates to `set_lamps_round` (797) and
+  keeps at most 24 (`MAX_LAMPS`, 329), the ones nearest `focus` (the point
+  the camera looks at). The 4 nearest cone lamps (`MAX_LAMP_SHADOWS`, 331)
+  cast shadows. `lamp_shadows(draw)` (864) draws the casters once for each
+  of them into one 2048×2048 depth picture, a 1024×1024 quarter
+  (`LAMP_SHADOW_RES`, 333) each. With no lamps it does nothing and costs
+  nothing.
+- The scene shader (`SCENE_FS`, 1187) adds every lamp's light before
+  exposure: it dims with the square of the distance, with the angle the
+  light strikes the surface at, and it puts a soft highlight on wet ground.
+  With no lamps the shader skips all of it.
+- `set_air(scatter, map)` (883) and `beams(&light, smoke)` (927; shaders
+  `BEAM_VS` 1641, `BEAM_FS` 1657): a lamp's beam shows as a soft cone (or
+  reach box for a point lamp) only where something is in the air. `scatter`
+  is the weather's thickness per metre (0 in clear air). `map` is one texel
+  per tile: R = smoke, G = ground height (0 to 8 m). `beams` draws nothing
   when the air is clear and there is no smoke.
-- The battle's flashlights are in `tactical.rs` under "flashlights":
-  the numbers (`FLASH_*`), `is_dark`, `flashlight_on`, `flashlights`.
+- The battle's flashlights are in `tactical.rs` (4110–4212) under
+  "flashlights": constants `FLASH_*` and `BEAM_SCATTER`, plus
+  `air_thickness`, `air_map`, `is_dark`, `flashlight_on` and `flashlights`.
   Nothing there is read by a rule.
-- Flares (drawing only, 2026-11-13). Two additions, both off unless asked
-  for, so a frame without flares is drawn exactly as before:
-  - `set_lamps_round(&lamps, focus, round)` is `set_lamps` with one more
-    answer: `round` names one point lamp that casts shadows all round (a
-    hand flare on the ground). It takes all four lamp depth pictures, one
-    for each sideways quarter (+x, +z, −x, −z), so while it burns the
-    flashlights cast no shadows. Things steeply above or below it (more
+- Flares (drawing only, 2026-11-13). Two additions in `gfx.rs`, both off
+  unless asked for, so a frame without flares is drawn exactly as before:
+  - `set_lamps_round(&lamps, focus, round)` (797) is `set_lamps` with one
+    more argument: `round` names one point lamp that casts shadows all round
+    (a hand flare on the ground, near plane `ROUND_NEAR` 0.15 m at 410). It
+    takes all four lamp depth quarters (+x, +z, −x, −z), so while it burns
+    the flashlights cast no shadows. Things steeply above or below it (more
     than 45°) are not shadowed. A point lamp with `beam` set also glows in
-    rain, snow, dust and smoke (`beams` draws a box round its reach).
-  - `SkyLamp { pos, colour, strength, shadows }` and `set_sky_lamp(Some(..))`
-    (call before `shadow_begin`): one light with no reach limit, for a
-    flare hanging over the site. It dims with the square of the distance.
-    With `shadows` set, `shadow_begin` draws the big shadow picture from
-    the flare (a view that widens downward, not the sun's straight one),
-    the flare's shadows stay hard, and moonlight falls unshadowed. The
-    see-through pass (`overlay_begin(.., 0.0)`) adds the flare's light too.
+    rain, snow, dust and smoke (`beams` draws a box round its reach at
+    935–945).
+  - `SkyLamp { pos, colour, strength, shadows }` (397) and
+    `set_sky_lamp(Some(..))` (848, call before `shadow_begin` 995): one
+    light with no reach limit, for a flare hanging over the site. It dims
+    with the square of the distance. With `shadows` set, `shadow_begin`
+    (1003–1015) draws the 4096² shadow picture from the flare (a perspective
+    view that widens downward, not the sun's orthographic one), the flare's
+    shadows stay hard, and moonlight falls unshadowed. The see-through pass
+    (`overlay_begin(.., 0.0)`, 1076, via `sky_level` 853) adds the flare's
+    light too.
   - The battle's side is in `tactical.rs` under "flares": every number
     (`FLARE_*` the hand flare, `SKY_*` the sky flare, `FX_*`), the lists
     `hand_flares` and `sky_flare` (only the `--fx` debug flares so far; a
@@ -382,8 +449,8 @@ gfx.finish(dt, &Lens { .. });                 // exposure, bloom, lens → scree
   things renamed on 2026-11-13. See "On screen / in code" below before
   searching the code for SPINE, GLOW or REACH.
 - The land final site is still placed on Earth's globe
-  (`make_final_mission`, `main.rs` 889, `find_land(10.0, 160.0)`). Only its
-  label says the Moon.
+  (`make_final_mission`, `main.rs` 926, `find_land(10.0, 160.0)` at 929).
+  Only its label says the Moon.
 - `MissionSpec.minute_of_day` is UTC; local solar time is derived with
   `lon / 15 * 60`. `Game.date` is the campaign clock.
 - Simulation and drawing share `tactical.rs` and the `Battle` struct. 3.0
@@ -399,6 +466,20 @@ gfx.finish(dt, &Lens { .. });                 // exposure, bloom, lens → scree
   off.
 - `world_index` decides land or water and the biome for every site. A
   change there changes terrain game-wide.
+- **Unit `facing` has two conventions today (`tactical.rs`):** `order_move`
+  (1246) writes `dy.atan2(dx)` (`0` = +X East), while `hit_unit` armour facing
+  (1634), `draw_soldier` (3743), and `flashlights` (4206) evaluate
+  `(facing.sin(), facing.cos())` (`0` = +Y South). Unify to one convention in
+  Slice 2 before orienting `1×2` or `1×5` footprints.
+- **Five live rule bugs to clear in Slices 2–5 / Package 1:** (1) `monthly_tick`
+  (`main.rs` 1098–1103) sets `n.funding = 0` before `n.last_delta = -n.funding`;
+  (2) ground right-click with `Cat::Cannon` / `Cat::Launcher` (`tactical.rs`
+  2325–2346) calls `explode` with no LOF or hit roll; (3) `opportunity_fire`
+  (2189–2211) `break`s on the first defender's miss and lets one defender shoot
+  on multiple tiles of one move; (4) `hit_unit` (1658) knocks out at
+  `stun >= max_hp` while `kill_unit` (1313) and `finalize` (2576) test
+  `stun >= hp`; (5) live study (`main.rs` 1215) logs the captive's death without
+  removing it from `Base.captured_aliens` (`base.rs` 1424).
 
 ## On screen / in code
 
@@ -410,18 +491,18 @@ the code, use the right-hand column.
 
 | On screen | In code |
 |---|---|
-| SPINE (material, item slot 72, research topic) | `Base.lattice` (`main.rs` 111); research id `"LATTICE"`; workshop cost field `ProductionBlueprint.structure` |
+| SPINE (material, item slot 72, research topic) | `Base.lattice` (`main.rs` 113); research id `"LATTICE"`; workshop cost field `ProductionBlueprint.structure` |
 | SPINE CARRIER (armour) | research id and blueprint id `"LATTICE_CARRIER"`; `ARMORS[1]` |
-| GLOW (material, item slot 73, research topic, craft fuel) | `Base.electrolyte` (`main.rs` 112); research id `"ELECTROLYTE"`; workshop cost field `ProductionBlueprint.power` |
+| GLOW (material, item slot 73, research topic, craft fuel) | `Base.electrolyte` (`main.rs` 114); research id `"ELECTROLYTE"`; workshop cost field `ProductionBlueprint.power` |
 | REACH (the stat, the battle button, log and panel text) | `psi_strength`, `psi_skill` on `Stats`, `Unit` and `AlienKind`; `Battle.psi_open`, `psi_target`, `psi_clicked`; `draw_tactical_psi`; sound `play_psi` / `gen_psi` |
 | REACH READ, REACH ROUT, REACH TAKE | `execute_psi_probe`, `execute_psi_panic`, `execute_psi_control` |
 | REACH DAMPER | `FacilityType::PsiDamper` |
 | REACH WING | `FacilityType::PsiWing` |
 | REACH STUDIES (research topic, category "Reach") | research id `"PSI_WING"` |
 | BREACHER BATTERY | `FacilityType::DerivedBattery` |
-| THE FARSIDE SIGNAL (research topic) | research id `"SEED_LOCATION"`; finishing it calls `make_final_mission` (`main.rs` 1189) |
-| LUNAR FAR SIDE // FINAL ASSAULT (map label) | `SiteKind::Final`, built in `make_final_mission` (`main.rs` 889) |
-| THE MOON IS SILENT (win screen) | `draw_end` (`main.rs` 2143) |
+| THE FARSIDE SIGNAL (research topic) | research id `"SEED_LOCATION"`; finishing it calls `make_final_mission` (`main.rs` 926–1227) |
+| LUNAR FAR SIDE // FINAL ASSAULT (map label) | `SiteKind::Final`, built in `make_final_mission` (`main.rs` 926) |
+| THE MOON IS SILENT (win screen) | `draw_end` (`main.rs` 2180) |
 
 Three of these names are shared with the sea campaign, so they changed
 there too: REACH DAMPER, REACH WING and BREACHER BATTERY are one table row
@@ -452,52 +533,52 @@ is in `LORE.md`. Where this section goes further, it says "suggested" or
 ### How things stand today
 
 - **There is no save game.** Nothing is written to disk except the
-  self-test result (`tactical.rs` 2422), screenshots (`main.rs`
-  2450–2451) and the `--dump-map` picture (`main.rs` 2413). So nothing here
+  self-test result (`tactical.rs` 2428), screenshots (`main.rs`
+  2502–2503) and the `--dump-map` picture (`main.rs` 2465). So nothing here
   can break a save. Keep every new record small and plain (numbers and
   short lists), so the planned save slot and version 3.0 can store it. The
   soldier pool (package 10) will be the first real player file.
-- **Nothing takes typed text.** The soldier editor (`base.rs` 1807–1958)
-  only has "RANDOMIZE NAME" (1847).
+- **Nothing takes typed text.** The soldier editor (`base.rs` 1808–1961)
+  only has "RANDOMIZE NAME" (1848).
 - **A soldier can only be lost by dying.** Stun at or above full health
-  counts as death (`hit_unit`, `tactical.rs` 1652, then `kill_unit`
-  1304–1323), and `finalize` marks every fallen soldier dead (2586). There is no withdraw action. The enemy's
-  Reach can only rout a soldier, never take one (`tactical.rs` 1424–1436).
+  counts as death (`hit_unit`, `tactical.rs` 1658, then `kill_unit`
+  1310–1329), and `finalize` marks every fallen soldier dead (2592). There is no withdraw action. The enemy's
+  Reach can only rout a soldier, never take one (`tactical.rs` 2104–2118).
   Nobody is abducted. So "a soldier the Registrar has read" cannot happen
   yet.
 - **There is no map of the inside of a base.** `SiteKind::BaseDefense`
-  exists (`main.rs` 24) and is never used.
-- **The event screen is never fed.** `draw_event` (`main.rs` 2123–2141)
+  exists (`main.rs` 26) and is never used.
+- **The event screen is never fed.** `draw_event` (`main.rs` 2160–2178)
   reads `event_title` and `event_body`, but nothing sets them.
 - **HANDHELD RADAR does nothing in battle.** It is item slot 25 (`data.rs`
-  90) and is sold in the market (`base.rs` 1336).
-- **Live study kills the captive** (the log line at `main.rs` 1178).
+  91) and is sold in the market (`base.rs` 1336).
+- **Live study kills the captive** (the log line at `main.rs` 1215).
 - **The final site also appears after 8 wins**, with no research (`main.rs`
-  1007–1008).
+  1044–1045).
 - **`Soldier.missions` never goes up.** The soldier screens show it
-  (`base.rs` 414, 439, 440, 1832) but it is always 0. The only counters
+  (`base.rs` 414, 439, 440, 1833) but it is always 0. The only counters
   that rise are for the whole campaign: `Game.missions_won` and
-  `Game.water_missions` (`main.rs` 913–914).
+  `Game.water_missions` (`main.rs` 950–951).
 - **`wounded_days` is never set above 0.** It is only counted down
-  (`main.rs` 1304–1306). Wounded soldiers never actually rest.
+  (`main.rs` 1341–1343). Wounded soldiers never actually rest.
 - **Loot is flat.** Every land win gives +25 Spine and +10 Glow (`main.rs`
-  965–966) and a generic "ALIEN CORPSE" (958). Nothing is read from the
+  1002–1003) and a generic "ALIEN CORPSE" (995). Nothing is read from the
   battlefield.
-- **All enemies behave the same.** `update_ai` (`tactical.rs` 2073–2142)
+- **All enemies behave the same.** `update_ai` (`tactical.rs` 2079–2148)
   runs one routine for every creature kind.
 - **There are two sides only.** `Side` is `Player` or `Alien` (`tactical.rs`
-  15). There are no civilians and no wild creatures. The side also decides
-  the shape that is drawn (`tactical.rs` 2447–2448), and a Reach-taken unit
-  always goes back to `Alien` (951–953).
-- **Morale climbs 15 every turn** (`tactical.rs` 934), and panic is only
-  tested below 50 (812).
-- **Tiles hold no pool.** `Tile` (`tactical.rs` 18–28) has smoke and fire.
+  16). There are no civilians and no wild creatures. The side also decides
+  the shape that is drawn (`tactical.rs` 3130–3131), and a Reach-taken unit
+  always goes back to `Alien` (`start_alien_turn`, 1417–1422).
+- **Morale climbs 15 every turn** (`tactical.rs` 1400), and panic is only
+  tested below 50 (1262).
+- **Tiles hold no pool.** `Tile` (`tactical.rs` 19–29) has smoke and fire.
 - **A mission has no kind and no gravity.** See `MissionSpec` (`main.rs`
-  341–355). `gen_map` (`tactical.rs` 774) always builds the same sort of
+  343–357). `gen_map` (`tactical.rs` 780) always builds the same sort of
   layout with one height layer.
 - **Land maps have no water tiles.** Every tile gets the mission's biome as
   its `kind`. The extra walking cost for kind 9 (`walk_cost`, `tactical.rs`
-  699) is the ice biome, not water.
+  1149) is the ice biome, not water.
 - **Rain is a number, heavy rain is a word.** `Battle.weather` is 1 for
   rain. Heavy rain is only known from the word DOWNPOUR in `weather_desc`.
 
@@ -508,17 +589,17 @@ things without any error message.
 
 | Table | Where | The limit |
 |---|---|---|
-| Land items `SURFACE_ITEMS` | `data.rs` 71–123 | 80 numbered slots (`item_table`, 58). A slot number never changes. Free land slots: 6, 7, 10, 11, 14, 15, 21, 27, 29–33, 40–49, 74–79. |
-| Corpse and live items | same table | Corpse = slot 50 + creature kind. Live captive = slot 61 + creature kind. |
-| Creature kinds | `alien_def`, `tactical.rs` 2442 | Land kinds 0–10. The number is stored in `Site.aliens` and `CapturedAlienSpec.kind`. Never renumber. The human worker (package 7) would be kind 11, added at the end. Its corpse and captive slots would then be 61 and 72. Both are taken: 61 is kind 0's live captive and 72 is SPINE. So the worker needs slots of its own, or none. |
-| Weapon list | `data.rs` 241–281 | A list that can grow, found by name. Soldiers store a position in it, so add new rows at the very end (after the two NATURAL WEAPON rows). Position 0 is the fallback when a name is not found. |
-| Damage table `DAMAGE_MODS` | `data.rs` 604–622 | 8 damage types down, 14 armour classes across. Keep every column. |
-| Armour `ARMORS` | `data.rs` 480–487 | Exactly 6. 0–2 land, 3–5 dive. The three refugee harnesses (package 6) go at the end and change the count. |
-| Buildings `FACILITY_CATALOG` | `data.rs` 705–723 | Exactly 17. The count is written in the type, so adding a row means changing the number too. |
-| Research `RESEARCH_SURFACE` | `data.rs` 843–864 | Exactly 20. Same rule. Ids are keys. |
-| Workshop `WORKSHOP_BLUEPRINTS` | `data.rs` 903–919 | Exactly 14 (8 land, 6 sea). Same rule. The three harnesses add three rows. |
+| Land items `SURFACE_ITEMS` | `data.rs` 72–124 | 80 numbered slots (`item_table`, 58; 51 used, 29 free). A slot number never changes. Free land slots: 6, 7, 10, 11, 14, 15, 21, 27, 29–33, 40–49, 74–79. (`WATER_ITEMS`, `data.rs` 127–179, also holds 80 slots: 51 used, 29 free.) |
+| Corpse and live items | same table | Corpse = slot 50 + creature kind (50–60). Live captive = slot 61 + creature kind (61–71). Slots 72 and 73 are SPINE and GLOW. |
+| Creature kinds | `alien_def`, `tactical.rs` 2448 | Land kinds 0–10 (2466–2477; sea kinds 0–8 at 2453–2462). The number is stored in `Site.aliens` and `CapturedAlienSpec.kind`. Never renumber. The human worker (package 7) would be kind 11, added at the end. Its corpse and captive slots would then be 61 and 72. Both are taken: 61 is kind 0's live captive and 72 is SPINE. So the worker needs slots of its own, or none. |
+| Weapon list | `data.rs` 242–281 | 32 rows today; a list that can grow, found by name. Soldiers store a position in it, so add new rows at the very end (after the two NATURAL WEAPON rows at 280–281). Position 0 is the fallback when a name is not found. |
+| Damage table `DAMAGE_MODS` | `data.rs` 605–623 | 8 damage types down, 14 armour classes across (`DAMAGE_MODS_WATER` at 626–644). Keep every column. |
+| Armour `ARMORS` | `data.rs` 481–488 | Exactly 6. 0–2 land, 3–5 dive. The three refugee harnesses (package 6) go at the end and change the count. |
+| Buildings `FACILITY_CATALOG` | `data.rs` 706–724 | Exactly 17. The count is written in the type, so adding a row means changing the number too. |
+| Research `RESEARCH_SURFACE` | `data.rs` 844–865 | Exactly 20 (`RESEARCH_WATER` at 867–888 is also 20). Same rule. Ids are keys. |
+| Workshop `WORKSHOP_BLUEPRINTS` | `data.rs` 904–920 | Exactly 14 (8 land, 6 sea). Same rule. The three harnesses add three rows. |
 | Player files | none yet | The soldier pool lives in the player's data folder, outside the repository. Its names and slider values must never be committed. See package 10. |
-| Self-test dice | `tactical.rs` 2372–2427, 2507–2532 | It uses soldier 0, a snap shot and one Tender (kind 0). Any new dice roll on that path changes its result. The 2026-11-13 dice split changed the self-test's map and rolls once, on purpose. The self-test was run after the split and all three steps passed. Shot range and cover (same day) can change its shot odds if the Tender is far or behind cover; re-run it and compare. The shot rules slice (same day) adds rolls on every miss (stray angle, rolls for things a stray passes) and changes the damage roll to 50 to 150 percent, so the self-test's hits and rolls change. It has not been re-run since. |
+| Self-test dice | `tactical.rs` 2378–2433, 2513–2538 | It uses soldier 0, a snap shot and one Tender (kind 0). Any new dice roll on that path changes its result. Re-run and verified passing all three steps (`move`, `act`, `hud`) after the dice split, after range and cover, after ninth-session slice 1 (stray shots, cover hits and 50–150% damage roll), and after phase 3 flashlights and flares (`STATUS.md`), alongside all 33 unit tests (`dice.rs`, `sky.rs`, `tactical.rs`). |
 
 Who does what follows the roadmap table: Fable does design, lore and art.
 Opus does rules and behaviour. Sonnet does table wiring, menus and keeping
@@ -526,7 +607,7 @@ the documents in step, checked by Opus.
 
 ### Package 0. The test bench (decided 2026-11-13)
 
-Not built. What follows was checked by searching `src/` on 2026-11-13.
+Partly built: step 1 (rule dice in `src/dice.rs` and `ShotOdds`) and ninth-session slice 1 (windowless shot rules) are committed on `main`; the `ROLL LOG` screen, new-campaign seed box, saves, `IRON MAN MODE` and `FIXED DICE` are not built yet. What follows was checked against `src/` on `main`.
 - **Random numbers.** Three kinds, since 2026-11-13. `Rng` (`data.rs`) is the
   plain generator. Rule dice are `Dice` (`dice.rs`): `Game.dice` for the
   campaign and `Battle.dice` for one battle; every draw is logged. Visual
@@ -542,29 +623,30 @@ Not built. What follows was checked by searching `src/` on 2026-11-13.
   small fixed-seed generators for sounds (`audio.rs`) and face details
   (`ui.rs`). `roll_damage` (`data.rs`) now takes `&mut Dice`.
 - **Save and load.** No save or load of game state exists. The only files
-  the code writes are the self-test result (`tactical.rs` 2422) and
-  screenshots and the world-map picture (`main.rs` 2413, 2450–2451).
-  `serde` and `serde_json` are in `Cargo.toml`. The `load` functions found
-  load fonts, sounds and shaders, not saves.
+  the code writes are the self-test result (`tactical.rs` 2428) and
+  screenshots and the world-map picture (`main.rs` 2465, 2502–2503).
+  `serde` and `serde_json` are in `Cargo.toml` (`serde` currently triggers
+  an unused-dependency warning from Cargo until save types derive it). The
+  `load` functions found load fonts, sounds and shaders, not saves.
 - **Rules and drawing.** Shooting and damage are cut free of the window
   (2026-11-13, see "Shot rules" below): `resolve_shot`, `hit_unit`,
   `kill_unit` and their helpers take `&GameData`, not `Game`, and are tested
   with no window. Other battle methods still take `g: &mut Game`, and `Game`
-  also holds the interface and sound (`main.rs` 462).
+  also holds the interface and sound (`main.rs` 373–374).
 
-**What the review found.** Line numbers are as of 2026-11-13.
+**What the review found.** Line numbers match `main`:
 - (Fixed 2026-11-13) The one dice stream and visual dice on the rule stream
   were split; see Random numbers above.
 - (Fixed 2026-11-13) Shown odds differed from rolled odds. See "Shot odds"
   below.
-- About 25 battle rules still take the whole `Game` (`src/tactical.rs` 1254-2428). Shooting and damage no longer do (2026-11-13): `resolve_shot` and everything it calls take `&GameData`. Still on `Game`: `fire`, `play_shot`, `on_unit_death` and `damage_unit` (thin wrappers that add sound and picture), `explode` and the grenades (slice 5 seam), movement, the alien turn, the Reach attacks, input and the self-test.
-- The alien turn runs on frame time (`src/tactical.rs` 2073-2142).
+- About 25 battle rules still take the whole `Game` (`src/tactical.rs` 1260–2433). Shooting and damage no longer do (2026-11-13): `resolve_shot` and everything it calls take `&GameData`. Still on `Game`: `fire`, `play_shot`, `on_unit_death` and `damage_unit` (thin wrappers that add sound and picture), `explode` and the grenades (slice 5 seam), movement, the alien turn, the Reach attacks, input and the self-test.
+- The alien turn runs on frame time (`src/tactical.rs` 2079–2148).
 - `Game` holds about 90 fields, of which roughly 25 are campaign state
-  (`src/main.rs` 357-450).
+  (`src/main.rs` 359–467).
 - Campaign actions sit inside button clicks in the `src/base.rs` draw
   functions.
-- The battle result passes as seven values (`src/tactical.rs` 2568-2600,
-  `src/main.rs` 906).
+- The battle result passes as seven values (`src/tactical.rs` 2574–2603,
+  `src/main.rs` 943).
 
 ### Shot odds (built 2026-11-13; range and cover added 2026-11-13)
 
@@ -618,8 +700,9 @@ One rule gives the number shown and the number rolled. It lives in
 ### Shot rules (slice 1 of the battle rules, built 2026-11-13)
 
 The owner's decisions of the ninth session (R1 to R12, `LORE.md`). Numbers
-are starting numbers; the test bench tunes them. Items marked "to confirm"
-are the lead's reading and wait for the owner (T1 to T5).
+are starting numbers; the test bench tunes them. Items T1, T2, T4 and T5
+were confirmed by the owner on 2026-11-13, and T3's fallback constants were
+not needed because trees (40) and walls (80) already had hit points.
 
 The seam:
 - `fire(g, shooter, target, mode)` is now three steps: `resolve_shot`
@@ -671,13 +754,14 @@ Strays (R2, R3, R4, T1, T2, T5), in `fly_stray`:
 - On the way: a full blocker (tree, wall, hulls, power plant) stops it and
   is struck. Ground two levels up stops it. A living unit: "stray hits unit"
   roll, 50 standing, 25 kneeling (R4). A rock or stone block 25, a crystal
-  10 (T1, to confirm). Each roll is logged and is a `PassRoll` event.
+  10 (T1, confirmed 2026-11-13). Each roll is logged and is a `PassRoll`
+  event.
 - Every square on the way is rolled for, the first square after the
   shooter too (R4). The cover rule's first-square exemption does not apply
   to strays.
-- Never the target, never the shooter (T2, to confirm). Weapons with no
-  comfortable range make no stray (T5, to confirm): the round ends at the
-  target's square and strikes nothing.
+- Never the target, never the shooter (T2, confirmed 2026-11-13). Weapons
+  with no comfortable range make no stray (T5, confirmed 2026-11-13): the
+  round ends at the target's square and strikes nothing.
 - The tracer ends on the square the rule says the round ended: a struck
   unit's chest, a struck square, or the last square of a spent stray.
 - Smoke in a square is not struck (R5). But smoke adding up to 18 or more
@@ -700,9 +784,9 @@ Kills and morale (R9, R10):
 - `death_morale_loss` is the death arithmetic, unchanged. A unit hit by its
   own side and alive: its side loses `friendly_fire_loss` of it, 25 percent
   if unhurt, 50 percent if hurt (constants `FF_MORALE_*`). Killed: the full
-  death loss, through `kill_unit`. Same set of units as a death (T4, to
-  confirm): every other living unit of that side, no sight test. Aliens the
-  same.
+  death loss, through `kill_unit`. Same set of units as a death (T4,
+  confirmed 2026-11-13 for now): every other living unit of that side, no
+  sight test. Aliens the same.
 
 Incidents (R11): `Battle.incidents` keeps every friendly-fire hit (shooter,
 victim, names, soldier numbers, turn, unhurt/hurt/killed) and every stray
@@ -729,22 +813,22 @@ Goes with graphics phase 3 (lights). No art needed. Everything else
 depends on 1a.
 
 **1a. Mission records** (medium, Opus)
-- `Soldier` (`data.rs` 442–464) gains a small `history` record: missions,
+- `Soldier` (`data.rs` 443–465) gains a small `history` record: missions,
   times wounded, times panicked, friends lost, kills by creature kind.
-- `MissionSpec` (`main.rs` 341–355) gains `kind` (normal, signpost, moon)
-  and `gravity`. It is built by hand in three places: `main.rs` 755,
-  `main.rs` 2376 and `start_selftest` (`tactical.rs` 2507). Each needs the
+- `MissionSpec` (`main.rs` 343–357) gains `kind` (normal, signpost, moon)
+  and `gravity`. It is built by hand in three places: `main.rs` 787,
+  `main.rs` 2428 and `start_selftest` (`tactical.rs` 2514). Each needs the
   new fields.
-- `Game` (`main.rs` 357–450) gains a `story_flags` list and a
+- `Game` (`main.rs` 359–467) gains a `story_flags` list and a
   `lost_soldiers` list (abducted, mind-taken, left on the field). Each
   `LostSoldier` keeps name, look, stats, rank and `pool_id` (package 10),
   so the human worker can be built from it.
-- `finalize` (`tactical.rs` 2568–2600) writes back who fought, who was
+- `finalize` (`tactical.rs` 2574–2603) writes back who fought, who was
   wounded, who was left behind, and corpses per creature kind.
-- `finish_battle` (`main.rs` 906–1031) adds 1 to `missions` and sets
+- `finish_battle` (`main.rs` 943–1068) adds 1 to `missions` and sets
   `wounded_days` from wounds.
 - Limits: none. Self-test: unchanged if no new dice are rolled. Setting
-  `wounded_days` changes who can deploy (`tactical.rs` 555), so later
+  `wounded_days` changes who can deploy (`tactical.rs` 960), so later
   campaign missions play differently. That is intended.
 
 **1a-2. Ways to lose a soldier alive** (new; medium, Opus)
@@ -754,22 +838,22 @@ can ever be "read".
 
 - A withdraw action: the squad leaves, and whoever is not aboard stays.
 - A soldier can be unconscious without being dead. Today stun at or above
-  full health kills the unit (`hit_unit`, `tactical.rs` 1652, then
-  `kill_unit` 1304–1323).
+  full health kills the unit (`hit_unit`, `tactical.rs` 1658, then
+  `kill_unit` 1310–1329).
 - An enemy Reach take, or an abduction. Today the enemy only routs
-  (`tactical.rs` 1424–1436).
-- `finalize` (`tactical.rs` 2568) writes "left on the field" and "taken"
+  (`tactical.rs` 2104–2118).
+- `finalize` (`tactical.rs` 2574) writes "left on the field" and "taken"
   into `lost_soldiers`, not `dead`.
 - Limits: none. Self-test: must give the same result file.
 - Needs 1a.
 
 **1b. Remove the Trestle** (small, Sonnet checked by Opus)
 - Take 8 out of the top land pool `[3, 4, 4, 8, 9]` in `roll_alien`
-  (`main.rs` 884). Leave the sea pool on line 881 alone; its 8 is a sea
+  (`main.rs` 921). Leave the sea pool on line 918 alone; its 8 is a sea
   creature.
 - Mark as RESERVED, do not delete: the kind 8 row in `alien_def`
-  (`tactical.rs` 1793), item 58 "TRESTLE WRECK" (`data.rs` 107) and item 69
-  "DISABLED TRESTLE" (`data.rs` 118).
+  (`tactical.rs` 2474), item 58 "TRESTLE WRECK" (`data.rs` 108) and item 69
+  "DISABLED TRESTLE" (`data.rs` 119).
 - Leave armour class 11 (the "Mach" column of `DAMAGE_MODS`) in place. The
   Lathe may want it later.
 - Limits: creature kinds and item slots. **Do not renumber.** Reserving is
@@ -780,11 +864,11 @@ can ever be "read".
 
 **1c. One behaviour hook per creature** (medium, Opus)
 - A hook is one place in the code where each creature's own rule plugs in.
-- `Unit` (`tactical.rs` 31–83) gains a small status block: dazed, marked,
+- `Unit` (`tactical.rs` 32–84) gains a small status block: dazed, marked,
   melt, buried, fullness, turns working.
-- Split `update_ai` (2073–2142) so it calls one function per creature
+- Split `update_ai` (2079–2148) so it calls one function per creature
   kind. At first every kind keeps today's behaviour.
-- Replace the stand-in weapon at line 1440 (`g.data.weapons[0]`, the
+- Replace the stand-in weapon at line 2120 (`g.data.weapons[0]`, the
   service pistol) with the creature's own natural weapon.
 - Limits: the self-test must give exactly the same result file as before.
   That is the pass mark for this step.
@@ -797,21 +881,21 @@ phase 3.
 **2a. SHOTGUN** (small to medium; Opus for the rule, Sonnet for the rows)
 - Item slot 6 (gun) and slot 7 (shells) in `SURFACE_ITEMS`. One new
   `add(...)` row at the end of the weapon list. Add to the starting stock
-  in `Base::new` (`main.rs` 167–177).
-- Rule in `resolve_shot` (`tactical.rs` 1451–1510): several pellets, strong close
+  in `Base::new` (`main.rs` 169–180).
+- Rule in `resolve_shot` (`tactical.rs` 1457–1516): several pellets, strong close
   up, weak far away. Either a pellet count on `WeaponDef` (`data.rs`
-  187–198) or a new `Cat::Shotgun` (`data.rs` 184). The pellet count is the
+  188–199) or a new `Cat::Shotgun` (`data.rs` 185). The pellet count is the
   smaller change. A new `Cat` would also touch `best_weapon` (`main.rs`
-  698–713) and the right-click fire code in `handle_input` (`tactical.rs`
-  1638–1667).
+  730–745) and the right-click fire code in `handle_input` (`tactical.rs`
+  2320–2348).
 - Limits: weapon list (add at the end), item slots 6 and 7. Self-test is
   safe if pellets are only rolled for shotguns.
 
 **2b. KNIFE** (medium, Opus)
-- Item slot 10. Model it on the DIVE KNIFE row (`data.rs` 145: damage 24,
+- Item slot 10. Model it on the DIVE KNIFE row (`data.rs` 146: damage 24,
   cut, 14% time units). One weapon row, `Cat::Melee`.
 - Soldiers have no close-combat action today. Right-click only shoots
-  (`tactical.rs` 1638–1667). Add one: the target must be next to the
+  (`tactical.rs` 2320–2348). Add one: the target must be next to the
   soldier, no ammunition, the knife is carried as a second weapon. That
   needs a `knife` flag or side-arm slot on `Soldier` and on `Unit`.
 - Limits: weapon list, item slot 10. `best_weapon` already skips `Melee`,
@@ -819,11 +903,11 @@ phase 3.
 
 **2c. SLAG** (small, Sonnet)
 - New `slag` field on `Base`, beside `lattice` and `electrolyte` (`main.rs`
-  111–112).
-- New `slag` cost on `ProductionBlueprint` (`data.rs` 891–901). All 14 rows
+  113–114).
+- New `slag` cost on `ProductionBlueprint` (`data.rs` 892–902). All 14 rows
   of `WORKSHOP_BLUEPRINTS` need the new value, zero for now.
-- Screens in `base.rs`: workshop cost text, check and spend (1214–1226),
-  stock readout (1286–1288), market sell list (1413–1423, 1464–1465).
+- Screens in `base.rs`: workshop cost text, check and spend (1213–1226),
+  stock readout (1285–1289), market sell list (1413–1426, 1463–1470).
 - Limits: none for the material itself. Materials are fields, not item
   slots. Until the Maul rule exists (package 4), Slag can only be handed
   out by a debug flag.
@@ -835,8 +919,8 @@ phase 3.
 **2d. Loot from the battlefield** (medium, Opus)
 - `finalize` hands back a loot record: pool tiles left at the end, corpses
   per kind, how full each Maul was.
-- `finish_battle` stops giving the flat +25 and +10 (`main.rs` 965–966) and
-  the generic corpse (958). Until pools exist, keep a base amount so the
+- `finish_battle` stops giving the flat +25 and +10 (`main.rs` 1002–1003) and
+  the generic corpse (995). Until pools exist, keep a base amount so the
   player does not run dry.
 - Limits: uses the corpse slots 50–60 that already exist. The balance
   changes, so `MECHANICS.md` section 20 must be updated.
@@ -850,22 +934,22 @@ the soldier file screen and the callers. Needs 1a: without it the mission
 count is always 0.
 
 **3a. Trait data** (changed by the third session)
-- Two tables in `data.rs`, beside `RANKS` (466):
+- Two tables in `data.rs`, beside `RANKS` (467):
   - `STRENGTHS`, 8 rows: BRAVE, COLD, EMPATH, PROTECTIVE, RECKLESS, STEADY,
     SUPERSTITIOUS, LONER. All eight are strengths. Each row holds its good
     effect and its built-in catch.
   - `FEARS`, 6 rows: the dark, fire, tight spaces, the Glow, water, sharks.
     Water and sharks carry a "sea only" flag.
-- `Soldier` (`data.rs` 442–464) gains `strength`, `fear`, `strength_seen`,
+- `Soldier` (`data.rs` 443–465) gains `strength`, `fear`, `strength_seen`,
   `fear_seen` and a list of `earned` traits.
-- `make_soldier` (`main.rs` 674–686) deals one strength and one fear.
+- `make_soldier` (`main.rs` 705–718) deals one strength and one fear.
 - Suggested: on land it never deals a "sea only" fear, so no land soldier
   gets a fear that can never show. `LORE.md` only says these two "stay
   asleep" on land, which could also mean a soldier may carry one unseen.
   `ROADMAP.md` reads it the same way as here. To confirm (open question
   19).
 
-**3b. Fears** (changed by the third session)
+**3b. Fears** (changed by the third and tenth sessions)
 - A fear bites only where the thing is present. Each fear row is "a thing"
   plus "how the game can tell it is here".
 - How the game can tell, for the four land fears. These tests are
@@ -873,7 +957,7 @@ count is always 0.
 
 | Fear | Test | Ready today? |
 |---|---|---|
-| The dark | `Battle.ambient < 0.32`. This is the game's own night test (`tactical.rs` 2149). | Yes |
+| The dark | `Battle.ambient < 0.32` (the old `sky` night test at `tactical.rs` 2832), or a rule-side dark-tile test once flares, flashlights and fire mark lit squares in the rules. | Partly: tenth session decided standing in light (flare, flashlight beam, or fire unless the soldier also fears fire) steadies fear of the dark. |
 | Fire | A tile with `Tile.fire > 0` within a few tiles of the soldier. | Yes |
 | Tight spaces | Count the blocked tiles around the soldier. Start from the list the sight test uses (`los` and `line_of_fire`, `tactical.rs`: obstacles 2, 4, 10, 12, 13), plus tiles two levels up. | Yes |
 | The Glow | A pool tile, or a unit hit by the fluid, in sight. | No. Waits for the Brooder (package 4). |
@@ -882,57 +966,62 @@ count is always 0.
   land and wait for the sea campaign. **The old plan's rain trigger and the
   heavy-rain flag are dropped.**
 - Effect: not decided. `LORE.md` says a fear "bites" where the thing is
-  present, not what the bite is. Suggested: a morale hit at the start of
-  the soldier's turn while the thing is present, fed into
-  `check_unit_panic` (`tactical.rs` 1254–1269).
+  present, not what the bite is, and the tenth session added that standing
+  in a flare, flashlight beam or fire steadies fear of the dark (numbers to
+  settle). Suggested: a morale hit at the start of the soldier's turn while
+  the thing is present, fed into `check_unit_panic` (`tactical.rs`
+  1260–1273).
 - Things to watch:
-  - Morale climbs 15 every turn (`tactical.rs` 934) and panic is only
-    tested below 50 (812). The fear's hit must be bigger than 15 a turn, or
+  - Morale climbs 15 every turn (`tactical.rs` 1400) and panic is only
+    tested below 50 (1262). The fear's hit must be bigger than 15 a turn, or
     it never bites.
-  - "Dark" is one number for the whole battle, not per tile. Lighting per
-    tile lives in the drawing code and the rules must not read it. So a
-    soldier afraid of the dark is afraid for a whole night mission.
+  - Today per-tile lighting lives only in the drawing code (`flashlights`,
+    `hand_flares`, `sky_flare`), which the rules must not read. When the
+    darkness and fear rules are built, rule-side lit squares (from active
+    flashlights, thrown flares and `Tile.fire`) must be computed in the
+    rules layer.
 
 **3c. Where the trait rules hook in**
-- STEADY: `hit_chance` (`data.rs` 581–590), where wounds cut accuracy. It is the helper behind `ShotOdds.base`.
+- STEADY: `hit_chance` (`data.rs` 582–591), where wounds cut accuracy. It is the helper behind `ShotOdds.base`.
 - BRAVE, COLD, EMPATH, LONER, SUPERSTITIOUS: the team morale loss in
-  `on_unit_death` and `kill_unit` (`tactical.rs` 1271–1323) and `check_unit_panic`.
-- PROTECTIVE and RECKLESS: `opportunity_fire` (`tactical.rs` 2177–2223) and
-  `start_player_turn` (1380–1404).
+  `on_unit_death` and `kill_unit` (`tactical.rs` 1277–1329) and `check_unit_panic`.
+- PROTECTIVE and RECKLESS: `opportunity_fire` (`tactical.rs` 2183–2212) and
+  `start_player_turn` (1386–1410).
 - EMPATH "can tell a copy from a real person": used by the late human
   worker in package 7.
 - Hidden until shown: the first time a trigger fires, set the `seen` flag
-  and write a log line. The soldier file (`base.rs` 414, 439–440, 1832)
+  and write a log line. The soldier file (`base.rs` 414, 439–440, 1833)
   shows "UNKNOWN" until then.
 
 **3d. Earned traits**
 - A rule list in `data.rs`. Each rule is a test on the `history` record
   from 1a and the trait it grants.
 - Checked once per soldier at the end of `finish_battle`, beside
-  `evaluate_force_promotions` (`data.rs` 1171–1234; called at `main.rs`
-  986).
+  `evaluate_force_promotions` (`data.rs` 1172–1235; called at `main.rs`
+  1023).
 - Each earned trait is a boost or a penalty, and is either permanent or
   wears off. So each one stored on a soldier needs a "missions left"
   number as well as its name.
 - Each earned trait may also carry a portrait mark, used by 3e.
 
-**3e. Faces that change with service** (rewritten by the third session)
-- Six stages, 0 to 5, from new recruit to the thousand-yard stare. Plus
-  marks from events: scars from wounds, and changes from earned traits.
+**3e. Faces that change with service** (rewritten by the third, sixth and tenth sessions)
+- Six stages, 0 to 5, from new recruit to the thousand-yard stare (settled
+  2026-11-13, tenth session: 1. New, 2. Blooded, 3. Seasoned, 4. Worn,
+  5. Hard, 6. The stare). Wear builds on the same face shape; only skin,
+  eyes, grime and light change. Plus marks from events: scars from wounds,
+  and changes from earned traits.
 - A small `PortraitState`: stage, scar count, earned-trait marks. It is
   worked out fresh from the 1a `history` each time. It is never stored.
 - `ui::portrait` (`ui.rs` 205) takes only a `Look` today. It will take the
-  `PortraitState` too. Changed in the sixth session (2026-11-13): the
-  portrait will be a picture of a 3D head built from the soldier's slider
-  values (package 10b), not a player's picture.
-- Callers to update: `tactical.rs` 3605 and 3753; `base.rs` 410, 429, 1819.
+  `PortraitState` too. The portrait will be a picture of a 3D head built
+  from the soldier's slider values (package 10b), not a player's picture.
+- Callers to update: `tactical.rs` 4800 and 4960; `base.rs` 410, 429, 1820.
 - Two drawing paths until 10b is built:
   - **The drawn face** (what exists today) changes its own shapes for each
     stage.
-  - **The built head** (package 10b) shows the stages and marks on the
-    head: lighting, grime, darker eyes, scars. The game builds the head,
-    so it knows where the eyes are and no crop step is needed. How wear
-    shows on the head is to settle.
+  - **The built head** (package 10b) shows the six settled stages and marks
+    on the head without changing its face shape: skin weathering, eye gaze
+    and lids, grime, lighting angle, colour drain and scars.
 - How many missions each stage takes is not decided. Keep the five
   thresholds as named constants in one place.
 - No drawing state goes into the simulation.
@@ -961,82 +1050,89 @@ The third session needs a wild side (a Maul with its spike broken, and
 every Cinder). The Brooder needs civilians. Both change the same code, so
 add both in one step.
 
-- `Side` (`tactical.rs` 15) gains `Wild` and `Civilian`.
-- `Unit` (`tactical.rs` 31–83) gains `home_side`: the side a unit goes back
+- `Side` (`tactical.rs` 16) gains `Wild` and `Civilian`.
+- `Unit` (`tactical.rs` 32–84) gains `home_side`: the side a unit goes back
   to. Today a Reach-taken unit always goes back to `Side::Alien`
-  (`start_alien_turn`, `tactical.rs` 951–953). With a home side, a taken
+  (`start_alien_turn`, `tactical.rs` 1417–1422). With a home side, a taken
   wild unit goes back to wild.
 - `soldier_idx` becomes "maybe none". Today every enemy carries
-  `soldier_idx: 0` (`tactical.rs` 613), and `finalize` writes every
-  `Side::Player` unit back to that soldier (1908–1913). So a taken enemy
+  `soldier_idx: 0` (`tactical.rs` 1018), and `finalize` writes every
+  `Side::Player` unit back to that soldier (2589–2595). So a taken enemy
   that dies while on our side would mark soldier 0 dead. Fix this here.
 - Every place that tests the side must be re-read:
-  - `update_ai` (2073–2142) only moves `Side::Alien` and only hunts
+  - `update_ai` (2079–2148) only moves `Side::Alien` and only hunts
     `Side::Player`. A wild unit hunts whoever is nearest.
-  - `check_end` (1773–1784), through `alive_aliens` (1027): do living wild
+  - `check_end` (1779–1790), through `alive_aliens` (1033): do living wild
     units stop the battle from ending? Not decided (open question 12).
-  - The right-click target test (1642) allows `Side::Alien` only.
-  - `finalize` counts kills and captives by `Side::Alien` (2570, 2574).
-  - The two helpers at 625–628.
-  - The drawing choice (2447–2448) picks soldier or alien shape by side.
+  - The right-click target test (2323) allows `Side::Alien` only.
+  - `finalize` counts kills and captives by `Side::Alien` (2576, 2580).
+  - The four helpers at 1030–1033 (`player_units`, `alien_units`,
+    `alive_players`, `alive_aliens`).
+  - The drawing choice (3130–3131) picks soldier or alien shape by side.
     It must pick by what the unit is.
 - Reaction fire already works for any number of sides. It tests "not my
-  side" (`opportunity_fire`, 2186).
-- Turn order: `Phase` (`tactical.rs` 12) has no wild turn. The simplest
+  side" (`opportunity_fire`, 2192).
+- Turn order: `Phase` (`tactical.rs` 13) has no wild turn. The simplest
   rule is that wild units act at the end of the enemy turn.
 - Self-test: must give the same result file. No wild unit or civilian is
   in it.
 
-**4b. The creatures**
+**4b. The creatures** (note: the tenth session also decided multi-square
+footprints on 2 m squares — Maul 2×2, Lathe 2×2, Lash 1×2, Gorger 1×1
+head-up or 1×5 surfaced/dead, all others 1×1; the rule change for multi-square
+units needs its own plan, open question 64 in `ROADMAP.md`):
 
 - **Bloat (kind 9).** Bursts into a thick cloud when shot or when it
   reaches a target. The cloud blocks sight (the Kite's too) and chokes.
-  - Reuse the smoke part of `explode` (`tactical.rs` 1887–2025), called
-    from `on_unit_death` (1271–1290). Sight already fails once smoke along
-    the line adds up to 18 (`los`, 665–666).
-  - Choking is new: stun each turn in `tick_smoke_and_fire` (1325–1378).
+  - Reuse the smoke part of `explode` (`tactical.rs` 1893–2031), called
+    from `on_unit_death` (1277–1282). Sight already fails once smoke along
+    the line adds up to 18 (`walk_line`, 541–542, called by `los` 1056).
+  - Choking is new: stun each turn in `tick_smoke_and_fire` (1331–1384).
     Tag the cloud so ordinary smoke grenades do not choke.
 - **Kite (kind 1).** Marks a soldier; its shot dazes.
   - Dazed: half time units and no reaction fire for one turn. Touches
     `fire`, `opportunity_fire` and `start_player_turn`.
   - Marked: a Lash may shoot a marked soldier it cannot see, for as long
     as the Kite can see that soldier. That is an exception in the sight
-    test (`los`, 650) for the Lash only. Overhead cover, smoke above, or
+    test (`los`, 1056) for the Lash only. Overhead cover, smoke above, or
     killing the Kite ends the mark.
-- **Gorger (kind 7).** A buried ambush that shows signs.
+- **Gorger (kind 7).** A buried ambush that shows faint signs.
   - New `buried` flag. Hidden from the player until spotted or until it
-    attacks. Note that
-    `compute_visibility` (630) lights tiles, not units, so check how
-    enemies on lit tiles are drawn first.
-  - Signs (third session): shifting ground and dust. A spot check runs as
-    a soldier moves, a few tiles out. How many tiles is not decided.
+    attacks. Note that `compute_visibility` (1035) lights tiles, not units,
+    so check how enemies on lit tiles are drawn first.
+  - Signs (third and tenth sessions): about one square of slowly heaving
+    soil and a thin wisp of dust every few seconds. A spot check runs as a
+    soldier moves, a few tiles out. How many tiles (and whether some
+    soldiers spot it better) is not decided.
   - HANDHELD RADAR finds one reliably. The radar is item slot 25
-    (`data.rs` 90) and is sold in the market (`base.rs` 1336), but it does
+    (`data.rs` 91) and is sold in the market (`base.rs` 1336), but it does
     nothing in battle today. This is its first use: a new soldier action
     that reveals buried units nearby.
   - Any dice rolled for the spot check must stay off the self-test path.
   - Its corpse (item slot 57) becomes refugee food in package 5.
 - **Maul (kind 3).** An animal with no weapon, held by a control spike.
-  - Its table row (`tactical.rs` 1788) names "ARC TORCH". Replace that
+  - Its table row (`tactical.rs` 2469) names "ARC TORCH". Replace that
     with a magma blast: heat damage (type 1) through `explode`.
   - It walks to corpses and eats them, human or alien, with the weapons
     and kit they carry. It eats unconscious soldiers too. Each meal raises
     `fullness`.
-  - The spike (third session): `Unit` gains `spike_hp`. When it reaches 0
-    the Maul's side becomes `Wild`, and so does its `home_side`. It then
-    attacks whoever is nearest, the enemy included.
-  - How the player hits the spike is not decided (open question 11).
-    `fire` (1437) aims at a whole unit. Facing is worked out in
-    `hit_unit` (1624–1631). So the cheap rule would be "hits
-    from behind damage the spike". A called shot needs a new button and a new
-    aim mode.
+  - The spike (third and tenth sessions: a black square-sided stake driven
+    into the top of the back between crystal clusters, standing about 1 m
+    proud): `Unit` gains `spike_hp`. When it reaches 0 the Maul's side
+    becomes `Wild`, and so does its `home_side`. It then attacks whoever is
+    nearest, the enemy included.
+  - How the player hits the spike is not decided (open question 11; note
+    the spike is visible from every side from the high camera).
+    `fire` (1443) aims at a whole unit. Facing is worked out in
+    `hit_unit` (1631–1637). A called shot needs a new button and a new aim
+    mode.
   - Its corpse gives Slag by fullness (ties to 2c and 2d). The numbers are
     left for play. Keep them as named constants.
   - It cannot be freed: block it in the capture step of `finalize`
-    (1898–1906) or at the freeing step in package 6.
-  - Research id `"STUDY_MAUL"` stays (`data.rs` 862).
+    (2580–2588) or at the freeing step in package 6.
+  - Research id `"STUDY_MAUL"` stays (`data.rs` 863).
 - **Cinder (kind 10).** The Maul's young: a glowing cube-shaped rock that
-  rolls around.
+  rolls around, carrying no Registrar marks at all (tenth session).
   - It is never spawned today: no pool in `roll_alien` holds a 10. By
     `LORE.md` it breaks off a full Maul or comes out of a Maul's remains.
     So it is added to the battle while it runs, not rolled at the start.
@@ -1046,19 +1142,17 @@ add both in one step.
     and stronger. **It never changes `alien_kind` during a battle.** (The
     earlier plan said it did. The third session ruled that out: it only
     becomes a Maul between battles.)
-  - Its row in `alien_def` (`tactical.rs` 1795) must be rewritten. Today
+  - Its row in `alien_def` (`tactical.rs` 2476) must be rewritten. Today
     it is a slow tank: 95 health, 34 time units, front armour 60. The lore
     says small and quick.
   - Fire does not spread at the moment. The Cinder sets fires directly
     through `Tile.fire`.
   - What a Cinder that outlives the battle does afterwards is not decided
     (open question 13).
-  - Art rule, for `ART_BIBLE.md` when the Cinder is designed: its cube is
-    rough, rounded, orange and tumbling. Registrar cubes are black, exact
-    and still. The two must never look related.
-- **Brooder, the taker (kind 5).** A hovering machine that spits fluid.
-  - `Tile` (`tactical.rs` 18–28) gains a `pool` amount. `Battle::new`
-    (`tactical.rs` 908–1025) places civilians on missions that suit them.
+- **Brooder, the taker (kind 5).** A hovering machine that spits yellow-green
+  Glow fluid.
+  - `Tile` (`tactical.rs` 19–29) gains a `pool` amount. `Battle::new`
+    (`tactical.rs` 914–1028) places civilians on missions that suit them.
     The civilian side comes from 4a.
   - A civilian melts in one spit and then runs at soldiers. Soldiers take
     several, because armour soaks it up.
@@ -1068,7 +1162,7 @@ add both in one step.
   - Neutralising spray (decided): item slot 14 plus one research row.
   - Its cube core as loot is a suggestion only, not decided. If wanted:
     item slot 15.
-  - Its table row (1790) must change. Today it is a close-combat creature
+  - Its table row (2471) must change. Today it is a close-combat creature
     that does not float.
 - **Lathe, the builder (kind 6).** Repairs, makes cover, and builds one new
   taker after several undisturbed turns beside a pool.
@@ -1077,7 +1171,7 @@ add both in one step.
   - Its sphere core as loot is a suggestion only, not decided. If wanted:
     item slot 21.
   - The drawing code picks its shape by name: `"Lathe" || "Lamp"`
-    (`tactical.rs` 3090). Remember this if the name ever changes.
+    (`tactical.rs` 3789). Remember this if the name ever changes.
 
 **Limits for the package**
 - Item slot 14, and slots 15 and 21 if the cores become loot.
@@ -1095,14 +1189,14 @@ for the icons and the look of the base interior.
 
 **5a. Buildings, food, infection and sabotage**
 
-- Three new `FacilityType` values (`data.rs` 665–683).
-- `FACILITY_CATALOG` grows from 17 to 20 rows (705–723).
-- `FacilityDef` (686–703) gains `mess_cap`, `scrub_cap`, `refugee_cap`.
+- Three new `FacilityType` values (`data.rs` 666–684).
+- `FACILITY_CATALOG` grows from 17 to 20 rows (706–724).
+- `FacilityDef` (687–704) gains `mess_cap`, `scrub_cap`, `refugee_cap`.
   Every existing row needs the three new values.
-- `MonthlyReport` (`data.rs` 1238–1254) gains food and scrubbing lines.
-- Capacity sums go beside the others (`main.rs` 304–330). Food use and
-  scrubbing go in `daily_tick` (`main.rs` 1138). Costs go in the expenses
-  part of `monthly_tick` (1077–1100).
+- `MonthlyReport` (`data.rs` 1239–1255) gains food and scrubbing lines.
+- Capacity sums go beside the others (`main.rs` 306–334). Food use and
+  scrubbing go in `daily_tick` (`main.rs` 1175). Costs go in the expenses
+  part of `monthly_tick` (1114–1141).
 - **Hunger** (third session):
   - Decided: soldiers must be fed and the mess costs money to run.
     Refugees eat Gorger, and dead Gorgers are fine.
@@ -1115,9 +1209,9 @@ for the icons and the look of the base interior.
     with the running cost in `monthly_tick`. A separate `meals` stock is
     only needed if the user wants food to be bought.
   - An unfed soldier starts a battle with less than 100 morale. Today
-    every soldier starts at 100 (`tactical.rs` 578).
+    every soldier starts at 100 (`tactical.rs` 983).
   - An unfed soldier recovers more slowly: the countdown of
-    `wounded_days` (`main.rs` 1304–1306) slows down. This only matters
+    `wounded_days` (`main.rs` 1341–1343) slows down. This only matters
     once 1a sets `wounded_days` at all.
   - An unfed refugee loses stats, then leaves: removed from
     `Game.soldiers` with a log line. Nobody starves on screen.
@@ -1130,11 +1224,11 @@ for the icons and the look of the base interior.
     down, at a cost in power and resources, and never to zero. Refugees
     add nothing: by `LORE.md` a freed alien is clean.
   - Low risk brings sabotage, rolled in `daily_tick`. Three kinds:
-    - A module goes dark. `BaseFacility` (`main.rs` 61–66) gains an
+    - A module goes dark. `BaseFacility` (`main.rs` 63–68) gains an
       "offline days" number, and the capacity sums skip it.
-    - Research is lost. Cut `ActiveResearch.progress` (`main.rs` 85).
+    - Research is lost. Cut `ActiveResearch.progress` (`main.rs` 87).
     - A craft is grounded. `CraftInstance.ready` is worked out again every
-      day (`main.rs` 1297), so a flag would be wiped. It needs a "grounded
+      day (`main.rs` 1334), so a flag would be wiped. It needs a "grounded
       days" number that the daily line respects.
   - High risk brings the battle inside the base. That is 5b.
   - The thresholds and odds are left for play. Named constants.
@@ -1144,13 +1238,13 @@ for the icons and the look of the base interior.
   scrubbing line, and "alien food" (opens after the research that lets us
   free captives).
 - Limits:
-  - Two lists in `base.rs` name every building: tile colours (587–598) and
-    icons (610–801). The build fails until all three new ones are added to
+  - Two lists in `base.rs` name every building: tile colours (586–599) and
+    icons (610–816). The build fails until all three new ones are added to
     both. That is a useful safety net.
-  - A third list (913–921) has a catch-all line, so new buildings quietly
+  - A third list (912–923) has a catch-all line, so new buildings quietly
     get the default colour there. Add them by hand.
   - The Barracks text already says "Bunks, mess and showers" (`data.rs`
-    707). Reword it.
+    708). Reword it.
   - `RESEARCH_SURFACE` is exactly 20 rows. Each new research row means
     changing that number.
   - Sabotage dice run in `daily_tick`, not in battle, so the self-test is
@@ -1160,20 +1254,20 @@ for the icons and the look of the base interior.
 
 **5b. The battle inside the base** (new; large, Opus, Fable for the look)
 
-- There is no map of the inside of a base. `gen_map` (`tactical.rs` 774)
+- There is no map of the inside of a base. `gen_map` (`tactical.rs` 780)
   only makes outdoor maps. So this needs a second map builder. It turns
-  the 6×6 base grid (`Base.grid`, `main.rs` 105) into rooms and corridors,
+  the 6×6 base grid (`Base.grid`, `main.rs` 107) into rooms and corridors,
   one room per module.
 - Enemies start in the Workshop and the Supply Bay ("stepping out of the
   workshop and stores").
-- `SiteKind::BaseDefense` (`main.rs` 24) exists and has never been used.
+- `SiteKind::BaseDefense` (`main.rs` 26) exists and has never been used.
   This is what it is for.
 - The battle starts with no site and no transport.
-  `launch_selected_site` (`main.rs` 749) is the only way to start a battle
+  `launch_selected_site` (`main.rs` 781) is the only way to start a battle
   today, and it needs a site picked on the globe. A second start path is
   needed.
 - The landing craft is always drawn (`draw_landing_craft`, called at
-  `tactical.rs` 2408) and always cut into the map. Both must be
+  `tactical.rs` 3091) and always cut into the map. Both must be
   switchable off.
 - Who defends: the soldiers at that base. Soldiers are not tied to a base
   today (see hunger above). The same simple rule must cover both.
@@ -1189,47 +1283,48 @@ sheets. Needs packages 1a, 3, 4a and 5.
 - `Soldier` gains `species` (human, Regent, Tender, Lash).
 - A species table in `data.rs`: starting numbers, allowed weapons, allowed
   armour.
-- `CapturedAlienSpec` (`data.rs` 491–496) gains `freed`.
+- `CapturedAlienSpec` (`data.rs` 492–497) gains `freed`.
 - One new research row for the line that removes the control hardware
   (`RESEARCH_SURFACE` is exactly 20 rows; change the number).
 - A "free" button on the Holding panel (`base.rs` 1038).
 - Freeing moves a captive from `Base.captured_aliens` to `Game.soldiers`.
   Suggested: only if Refugee Quarters has room.
 - **Study or free.** Live study kills the captive today (the log line at
-  `main.rs` 1178 says so). If that stays, one captive can be studied or
+  `main.rs` 1215 says so). If that stays, one captive can be studied or
   freed, not both, and the Holding panel must make that choice plain.
   Whether it stays is not decided (open question 21). `LORE.md` does not
   say that study kills.
-- `Battle::new` (`tactical.rs` 554–593) must build a player unit from the
+- `Battle::new` (`tactical.rs` 958–998) must build a player unit from the
   species table.
-- `draw_soldier` (2888) or `draw_alien` (3067) must be chosen by species,
-  not by side. 4a already changes that line (2447–2448).
+- `draw_soldier` (3572) or `draw_alien` (3766) must be chosen by species,
+  not by side. 4a already changes that line (3130–3131).
 - What each species does (third session):
   - **Regent.** Uses Reach. Cannot use human weapons. The Reach panel
-    (`draw_tactical_psi`, `tactical.rs` 3978) already works for a player
+    (`draw_tactical_psi`, `tactical.rs` 5185) already works for a player
     unit. But every soldier holds a weapon position, and position 0 is the
     service pistol. "No weapon" needs a value of its own.
   - **Tender.** Small and frail. A scout that senses Reach users and enemy
     machines. That is a new reveal rule beside `compute_visibility`
-    (`tactical.rs` 630). Suggested: it marks Regents (the only kind that
+    (`tactical.rs` 1035). Suggested: it marks Regents (the only kind that
     uses Reach today) and the two machines (kinds 5 and 6) without lighting
     their tiles. How far it reaches, and whether walls stop it, is not
     decided.
   - **Lash.** The best marksman. Its first shot at any new target costs
     extra time. `Unit` gains a short list of targets already pardoned, and
-    `fire` (1437) adds the extra cost when the target is not on it.
-- **Harnesses** (third session). No refugee can wear human armour. The
-  workshop makes each kind its own harness.
-  - Three new rows in `ARMORS` (`data.rs` 480–487). It is exactly 6 today,
+    `fire` (1443) adds the extra cost when the target is not on it.
+- **Harnesses** (third and tenth sessions; visual design waits until the
+  Regent, Tender and Lash bodies are judged and accepted). No refugee can
+  wear human armour. The workshop makes each kind its own harness.
+  - Three new rows in `ARMORS` (`data.rs` 481–488). It is exactly 6 today,
     so the count changes. Add them at the end: 0–2 stay land, 3–5 stay
     dive.
   - Each `ArmorDef` needs to say which species may wear it.
-  - The land and dive swap in `Battle::new` (`tactical.rs` 560–571) picks
+  - The land and dive swap in `Battle::new` (`tactical.rs` 965–976) picks
     armour by number (0 or 3). It needs a species check, or a refugee ends
     up in a human suit.
-  - Three new rows in `WORKSHOP_BLUEPRINTS` (`data.rs` 903). It is exactly
-    14 today, so that count changes too.
-- Stat growth after a win (`main.rs` 944–953) and promotions (986) assume
+  - Three new rows in `WORKSHOP_BLUEPRINTS` (`data.rs` 904–920). It is
+    exactly 14 today, so that count changes too.
+- Stat growth after a win (`main.rs` 981–992) and promotions (1023) assume
   a human. Decide per species whether they grow and hold rank.
 - Limits: `ARMORS` and `WORKSHOP_BLUEPRINTS` counts, as above. Self-test
   is safe; its soldier is human.
@@ -1251,8 +1346,8 @@ own.
 
 | Signpost | Shape | Where the trigger is | What it needs |
 |---|---|---|---|
-| First words | A screen, no battle | First live captive admitted to Holding (`main.rs` 927–931) | The event screen, which exists but is never fed. By the lore the gibberish is built from words the player's own staff have said. The game has no staff speech, so suggested sources are soldier names and the log. |
-| The split vote | A moment in the next ordinary battle | Research `"STUDY_REGENT"` finishes (the study branch at `main.rs` 1176) | The 1c hook. A Regent must be in that battle. |
+| First words | A screen, no battle | First live captive admitted to Holding (`main.rs` 965–968) | The event screen, which exists but is never fed. By the lore the gibberish is built from words the player's own staff have said. The game has no staff speech, so suggested sources are soldier names and the log. |
+| The split vote | A moment in the next ordinary battle | Research `"STUDY_REGENT"` finishes (the study branch at `main.rs` 1213) | The 1c hook. A Regent must be in that battle. |
 | The same face | Its own mission | First entry in `lost_soldiers` | 1a-2, and the worker in 7b |
 | Roll call | Its own mission, a rescue | The worker batch number reaches "late" | Civilians (4a), the late worker (7b), a goal that is not "kill everything" |
 | The open door | A battle inside the base | Infection first runs high | Package 5a and 5b |
@@ -1261,15 +1356,15 @@ own.
   `story_flags`, `lost_soldiers` and `MissionSpec.kind` from 1a.
 - `Game` gains `pending_beats`: moments waiting for the next battle.
 - `MissionSpec` gains a `goal`. Today the only goal is "no living aliens"
-  (`check_end`, `tactical.rs` 1088–1099). The finale needs another goal
+  (`check_end`, `tactical.rs` 1779–1790). The finale needs another goal
   too, so build it once, here.
-- The event screen (`draw_event`, `main.rs` 2123–2141) reads `event_title`
-  and `event_body` (2129, 2132). Nothing ever sets them. "First words" is
+- The event screen (`draw_event`, `main.rs` 2160–2178) reads `event_title`
+  and `event_body` (2166, 2169). Nothing ever sets them. "First words" is
   the first thing to feed it.
 - Triggers are checked in `daily_tick` and `finish_battle`.
 - "The same face" builds its enemies from the highest-ranked entry in
   `lost_soldiers`.
-- Limits: `SiteKind` (`main.rs` 24) has a value that has never been used,
+- Limits: `SiteKind` (`main.rs` 26) has a value that has never been used,
   `BaseDefense`. That one is now spoken for by 5b. Add `Signpost` for the
   missions here.
 
@@ -1280,7 +1375,7 @@ own.
 - `Game` gains `worker_batch`, a number that rises over the campaign. How
   many batches there are is not decided.
 - A new creature kind 11, added at the end of `alien_def`
-  (`tactical.rs` 1767). Its numbers, name and face come from a
+  (`tactical.rs` 2448). Its numbers, name and face come from a
   `LostSoldier`, not from the table row. By the lore workers are also made
   from abducted civilians. Those have no record today; a random `Look` and
   name would do.
@@ -1312,16 +1407,16 @@ graphics phase 3 (dark-side light).
 - A height-map loader. `gen_map` makes one sort of layout with a single
   height layer, so real lunar maps need a new map path.
 - A `dark_side` light flag for `scene_light`.
-- `make_final_mission` (`main.rs` 889–904) still puts the site on Earth's
+- `make_final_mission` (`main.rs` 926–941) still puts the site on Earth's
   globe. It needs a Moon target.
-- Low gravity: longer throws (`throw_grenade`, `tactical.rs` 1354, range 12
-  tiles today) and cheaper climbs in `walk_cost` (689).
-- Victory cannot be "no living aliens" (`check_end`, 1088–1099), because
+- Low gravity: longer throws (`throw_grenade`, `tactical.rs` 2033, range 12
+  tiles today) and cheaper climbs in `walk_cost` (1139).
+- Victory cannot be "no living aliens" (`check_end`, 1779–1790), because
   the Registrar cannot be killed. It uses the `goal` from 7a.
 - **No pass mark** (third session). Every living freed Tender weakens the
   Seed's defences. There is no fixed number.
   - No new data. Count the living `Soldier`s whose species is Tender.
-  - `make_final_mission` fixes 8 enemies at tier 6 (`main.rs` 894–900).
+  - `make_final_mission` fixes 8 enemies at tier 6 (`main.rs` 931–937).
     Replace that with a strength worked out from the Tender count, at the
     moment the mission launches, not when the site appears.
   - "Brings to the Moon" is not settled: alive anywhere, or aboard the
@@ -1329,15 +1424,15 @@ graphics phase 3 (dark-side light).
   - The curve from "nearly impossible" to "fair" is Fable's to draw. Keep
     it as one small table.
 - **The 8-wins shortcut.** The final site also appears after 8 wins with
-  no research (`main.rs` 1007–1008). Suggested: remove it, because a
+  no research (`main.rs` 1044–1045). Suggested: remove it, because a
   player could reach the Moon without ever having freed a Tender. Not
   decided (open question 22).
-- **Fix the win text.** It says the Seed "is dead" (`main.rs` 2155). By
+- **Fix the win text.** It says the Seed "is dead" (`main.rs` 2192). By
   the lore it was overruled, not killed.
 - The last word, "there are many", goes on the end screen (`draw_end`,
-  `main.rs` 2143). The land win flags are set at `main.rs` 997–1003.
+  `main.rs` 2180). The land win flags are set at `main.rs` 1034–1040.
 - Limits: the final mission is found by research id `"SEED_LOCATION"`
-  (`main.rs` 1189). Keep that id. Self-test is safe if gravity defaults to
+  (`main.rs` 1226). Keep that id. Self-test is safe if gravity defaults to
   normal.
 
 ### Package 9. Multiplayer: join or be wiped out
@@ -1392,20 +1487,20 @@ and arrival, Sonnet for the page)
 - `PoolSoldier`: a `pool_id`, name, `Look`, "start with me" tick. The
   designer's slider values (10b) are added later. No stats and no traits:
   those are dealt fresh in every campaign and hidden like anyone else's.
-- A new `Screen::Pool` in the `Screen` list (`main.rs` 21). A "SOLDIER
-  POOL" button on `draw_title` (`main.rs` 1567), beside the three buttons
-  there now (1586–1593).
-- The look form already exists in `draw_editor` (`base.rs` 1807–1958). But
-  it edits `g.soldiers[g.selected_soldier]` directly (1816). It must be
+- A new `Screen::Pool` in the `Screen` list (`main.rs` 23). A "SOLDIER
+  POOL" button on `draw_title` (`main.rs` 1604), beside the three buttons
+  there now (1623–1630).
+- The look form already exists in `draw_editor` (`base.rs` 1808–1961). But
+  it edits `g.soldiers[g.selected_soldier]` directly (1817). It must be
   pointed at "the look being edited", so the same form serves a campaign
   soldier and a pool entry.
 - **Name typing is new.** Nothing in the game takes typed text. The editor
   only has "RANDOMIZE NAME". The engine offers `get_char_pressed`, which
   the game never calls. A small text box is needed: letters, backspace, a
   length limit, and only characters the game's font can draw.
-- **Arrival.** `make_soldier` (`main.rs` 674) has four callers:
-  - the land start, 8 soldiers (`main.rs` 564–565);
-  - the sea start (`main.rs` 612–613);
+- **Arrival.** `make_soldier` (`main.rs` 705) has four callers:
+  - the land start, 8 soldiers (`main.rs` 595–596);
+  - the sea start (`main.rs` 643–644);
   - HIRE on the soldier list (`base.rs` 381);
   - BUY in the market (`base.rs` 1366).
   Ticked pool soldiers take places in the starting 8. The rest turn up at
@@ -1418,10 +1513,10 @@ and arrival, Sonnet for the page)
 - Things to watch:
   - **Debug runs must ignore the pool.** `--demo`, `--screenshot`,
     `--self-test` and `--ai-test` all start a campaign (`new_campaign` is
-    called at `main.rs` 2327, 2374, 2389, 2419 and 2425). If they loaded
+    called at `main.rs` 2379, 2426, 2441, 2471 and 2477). If they loaded
     the pool, private faces would land in `shots/` and the self-test
     result would change from one machine to the next. The pool loads only
-    from the two real "start campaign" buttons (`main.rs` 1668, 1707).
+    from the two real "start campaign" buttons (`main.rs` 1705, 1744).
   - **Dice.** Choosing whether a hire is a pool soldier must not use the
     main run of dice. Use a separate set, as for traits in package 3.
   - A broken or missing `pool.json` must not stop the game. Start with an
@@ -1435,8 +1530,12 @@ builder, Fable for the slider list, Sonnet for the screen)
 Changed in the sixth session (2026-11-13). The old 10b (picture import
 and crop, one picture per soldier) is gone.
 
-- **The face:** a detailed face with many sliders. The slider list is to
-  settle.
+- **The face:** built on MPFB2's CC0 base and face shapes (tenth session,
+  2026-11-13; credit in `CREDITS.md`, no GPL add-on code shipped), with
+  about 24 face sliders in six groups of four (head shape, brow and eyes,
+  nose, mouth and lips, jaw and chin, cheeks and ears) plus age and weight.
+  The exact slider list goes into the head design sheet (`H2`) for the
+  owner to confirm.
 - **The body:** simple. Build, height within a small range, skin, hair
   style and colour, and a voice.
 - **Also set by the player:** name, nickname, a short background (flavour
@@ -1528,5 +1627,50 @@ New questions the third session raises:
     either studied or freed.
 22. Whether to remove the rule that shows the final site after 8 wins
     without research.
-23. What the bite of a fear is (a morale hit is suggested), and how each
-    land fear is measured.
+23. What the bite of a fear is (a morale hit is suggested), how each land
+    fear is measured, and the numbers for light steadying fear of the dark.
+
+What the fourth through tenth sessions settled (`LORE.md`), and the open
+code/rule questions added by the tenth session (`ROADMAP.md` items 62–73):
+
+- **Settled in the tenth session (2026-11-13):** a battlefield square is
+  2 m across and a soldier is 1.8 m tall (`TILE` is still `1.65` in
+  `tactical.rs` 10 and `examples/lightlab.rs` 14 until job `K1`); big
+  creatures cover several squares (Maul 2×2, Lathe 2×2, Lash 1×2, Gorger
+  1×1 head-up or 1×5 surfaced/dead, others 1×1); Lash picture confirmed;
+  Bloat look settled; Cinders carry no Registrar marks; Maul control spike
+  is a black square-sided stake about 1 m proud on top of the back between
+  crystal clusters; buried Gorger signs are faint (1 square of heaving soil
+  plus thin dust wisps); refugee harnesses wait until bodies are accepted;
+  about 24 face sliders in six groups plus age and weight on MPFB2's CC0
+  base; six portrait stages on the same face shape; 11 final ribbon names
+  (`RIFLE`, `SHOTGUN`, `KNIFE`, `EXPLOSIVES`, `MEDIC`, `SCOUT`,
+  `OVERWATCH`, `REACH`, `SURVIVOR`, `CREATURES`, `CHARMED`) with the
+  five-level cloth-and-metal rule, `RIBBON BOARD`, `CITATION`, `BOOK OF
+  CITATIONS` and the dress uniform; two flares (hand flare and sky flare),
+  weapon-mounted auto flashlight, yellow-green Glow, and light steadying
+  fear of the dark.
+- **Still to decide from the tenth session (`ROADMAP.md` 62–73):**
+  24. The sky flare: its on-screen name, cost and exact numbers (`ROADMAP.md` 62).
+  25. Whether a lit soldier (flashlight on, or near a flare) is easier for
+      the enemy to spot (`ROADMAP.md` 63).
+  26. Multi-square creature rules (movement, sight, cover, targeting) and
+      forms that spill past their squares (`ROADMAP.md` 64).
+  27. Whether the Maul's 3.5 m height includes its 1 m spike, and whether a
+      dead Maul keeps the whole spike or a stump (`ROADMAP.md` 65).
+  28. Which creatures carry moss, grass or other growth (`ROADMAP.md` 66).
+  29. Map recipes and the destruction pipeline: which props do something
+      when destroyed, and whether wrecks stay as cover (`ROADMAP.md` 67).
+  30. Flashlights: keep or delete the old glowing ground square drawn under
+      `--lights off` (`tactical.rs` 3755–3760; `ROADMAP.md` 68).
+  31. Whether some soldiers spot the buried Gorger's faint sign better than
+      others (`ROADMAP.md` 69).
+  32. Exact numbers for flare, flashlight, and non-feared-fire light steadying
+      fear of the dark (`ROADMAP.md` 70).
+  33. Lamp shadow arbitration when a hand flare, fire group, and Glow pool
+      share a dark firefight (`ROADMAP.md` 71).
+  34. Fallen or stunned `kind = 11` human worker item-slot policy (`None` vs
+      free `SURFACE_ITEMS` slots `74`/`75`, avoiding occupied slots `61`
+      `LIVE TENDER` and `72` `SPINE`; `ROADMAP.md` 72).
+  35. Single-square cover tie-break order (`obstacle -> friend -> smoke` in
+      `tactical.rs` 1076–1083; `ROADMAP.md` 73).

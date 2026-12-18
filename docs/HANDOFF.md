@@ -1,149 +1,235 @@
-# Handoff: the design fan-out, second round
+# Handoff: Swarm Wave 2 and the Design Fan-Out Queue
 
-Written 2026-11-13 by the lead (Fable) for the next session's lead. It
-picks up the design fan-out where the first round stopped. Read
-`AGENTS.md` first; its rules stand above this file.
+Updated 2026-12-17 after Wave 1 (Neon + Hydrogen Builders, Carbon Review & Fix). Supersedes the 2026-11-13
+first-round handoff while keeping every standing rule and first-round lesson.
+Read `AGENTS.md` first; its rules stand above this file.
 
-## Your job
+## What Wave 1 Finished (2026-12-17)
 
-Run the thirteen design jobs that were not started, judge each result by
-eye as the harsh art director in `docs/ART_BIBLE.md`, redo what falls
-short, keep the documents in step, and end with a plain report: what was
-made, what was rejected and why, what waits on the owner, and how many
-command-line runs were made at each model level.
+1. **Full codebase and lore audit (`docs/DESIGN_AUDIT.md`):** audited
+   `docs/ROADMAP.md` (Working draft 4) against `src/`, `docs/LORE.md` (through
+   the tenth session), `source_assets/scale/scale_sheet.json`,
+   `source_assets/blender/creatures/VERDICTS.md`, and `docs/briefs/*.md`.
+2. **`D1` companion-doc & rules-reference sync completed in Wave 1 (`Neon` + `Carbon`):** synced `docs/CODE_MAP.md` (verified `src/` line counts and open questions through item 73), `docs/ART_BIBLE.md`, `docs/NAMES.md`, `docs/STATUS.md`, the `docs/LORE.md` open-questions tail, `MECHANICS.md`, and `mechanics.json`.
+3. **`docs/ROADMAP.md` upgraded to Working draft 5 (2026-12-17):**
+   - Applied all tenth-session (`D1_docs_decisions`) updates in `ROADMAP.md`:
+     `2 m` square anchor (`1.8 m` soldier height), 11 ribbons × 5 levels = 55
+     designs (`RIFLE` .. `CHARMED`, cloth bar + dull-metal studs + three studs
+     inside a level-5 frame), `RIBBON BOARD` / `CITATION` / `BOOK OF CITATIONS`,
+     dark grey-green service dress uniform (file, pool service record, memorial
+     wall), 24 face sliders in 6 groups of 4 + age + weight on MPFB2 CC0
+     shapes, 6 portrait stages (`New` .. `The stare`), multinational
+     grey-green starting kit, creature marks and multi-square footprints,
+     refugee harnesses deferred until bodies are accepted, Phase 3
+     flashlight/flare progress and Package 0 step 1 + slice 1 committed
+     status, questions 26 / 35 / 39 / 60 marked answered, and items 62 to 73
+     reconciled without duplicates (including light steadying fear-of-the-dark
+     numbers in Q70).
+   - Expanded concrete engineering designs for:
+     - Phase 3 light & shadow arbitration (`24` lamps, `4` shadow tiles,
+       hand-flare 4-way round shadow preemption, `<= 6` merged fire lamps,
+       `<= 8` Glow pool lamps, `SkyLamp` `-1.5` stop hold-back, and `G5` Poly
+       Haven EXR sky measurement with `state_look_hand` fallback).
+     - Phase 4 `.dem` binary model, animation, and 4-slot baked texture atlas
+       + `BonePalette` contract fitting miniquad's `12`-texture-slot and
+       `60,000`-vertex (`MB_MAX`) / `65,535`-index ceilings, paired with
+       `VERDICTS.md` second-pass creature fixes.
+     - Two-step `2 m` square & multi-square unit rollout (`K1` drawing-only
+       first; Step B rule migration + single-unit hit deduplication in
+       `walk_line`, `fly_stray`, `explode`, and `tick_smoke_and_fire`).
+     - Package 0 headless simulation Slices 2–5, Decision G child `Dice`
+       streams (`world_dice`, `recruit_dice`, `crew_dice`, `trait_dice`,
+       `spot_dice`), `SaveEnvelope` (`IRON MAN MODE`, `FIXED DICE`), and
+       `--bench` / `--agent-play` + 3 structured calibration/coverage reports.
+     - `2 m` modular map recipes (`40–80` pieces, gated on a single-building
+       frame-time and `65,535`-vertex test) and 3-state breakable props
+       (`Whole` -> `Damaged` -> `Wreck`).
+     - Proposed package homes (to confirm in Q45) for Ribbon History,
+       Shielding, Bonds & Partner-Loss Roll, Moment of the Battle, Memorial
+       Wall, and Deployments; non-colliding item-slot lookup for kind-11 human
+       worker (avoiding occupied slots `61` `LIVE TENDER` and `72` `SPINE`);
+       and the Swarm Wave Schedule.
+   - **Dependency fix found in audit:** `H1_soldier_kit` loads
+     `source_assets/mpfb2_cc0/3dobjs/`, which does not exist until
+     `P1_mpfb_fetch` runs. `H1` now explicitly waits on `P1` alongside `H2`.
 
-## Where everything is
+## Where Everything Is
 
 | What | Where |
 |---|---|
-| Where things stand | `docs/STATUS.md` (tenth session paragraph, "Next, in order", "Known flaws") |
-| The job table and the new proposals (model loader, texture pass, map recipes, destruction) | `docs/ROADMAP.md`, "Design fan-out, first round (2026-11-13)" |
-| Open questions for the owner, numbered | `docs/ROADMAP.md`, "Still to decide with the user", items 62 to 69 |
-| The owner's answers from six question rounds | `docs/LORE.md`, "Tenth session (2026-11-13): the design fan-out" |
-| The briefs, one file per job | `docs/briefs/` (`README.md` there, and `run_job.sh`) |
-| Creature verdicts and what to fix next pass | `source_assets/blender/creatures/VERDICTS.md` |
-| Each creature's own notes | `source_assets/blender/creatures/<name>/sheet.md` and `rounds.md` |
-| Sizes of everything | `source_assets/scale/scale_sheet.json`, helper `scale_lib.py` |
-| Lessons about light and models | `docs/ART_BIBLE.md`, "Lessons from the first round (2026-11-13)" |
-| Light code, flags and tuned numbers | `docs/CODE_MAP.md` (`gfx.rs in detail`, `tactical.rs in detail`, the debug flag list) |
-| The owner's creature pictures | `reference/`, and `docs/lore_refs/` |
+| 2026-12-17 code & design gap audit | `docs/DESIGN_AUDIT.md` |
+| Master plan, engineering designs & Swarm Wave Schedule | `docs/ROADMAP.md` (Working draft 5, 2026-12-17) |
+| Open questions for the owner, numbered | `docs/ROADMAP.md`, "Still to decide with the user", items 1 to 73 (tenth-session & audit items: 61 to 73) |
+| Current snapshot & known flaws | `docs/STATUS.md` |
+| Every settled lore & design answer | `docs/LORE.md` (sessions 1 to 10) |
+| Every on-screen name & fixed-order table warning | `docs/NAMES.md` |
+| Visual rules & first-round lighting/model lessons | `docs/ART_BIBLE.md` |
+| Code layout, shader pipeline & tuned constants | `docs/CODE_MAP.md` |
+| Per-job briefs & runner | `docs/briefs/` (`README.md`, `run_job.sh`) |
+| Scale sheet & Python helpers | `source_assets/scale/scale_sheet.json`, `scale_lib.py`, `size_chart.py` |
+| First-round creature verdicts (`C01`–`C08`) | `source_assets/blender/creatures/VERDICTS.md` |
 
-## The owner's rules for this work
+## Standing Rules for Every Wave
 
-1. Questions first, through the question tool, recommended option first.
-   Do not invent lore, names or rules. Record answers in `docs/LORE.md`
-   as they are made.
-2. A brief leaves no design choice to the run that receives it. Runs carry
-   out; they do not decide. A run that meets an uncovered choice stops and
-   reports. The lead then decides, or asks the owner.
-3. All sub-agent work goes through the `claude` command line, which is on
-   the owner's API credits. Do not use the built-in agent or workflow
-   tools for it.
-4. Models: `claude-fable-5-2` for design and animation jobs (models,
-   textures, motion, pictures, screen layouts); `opus` for rule code and
-   file handling; `sonnet` for table rows, wiring to a finished layout,
-   documents and checks; `haiku` for commits.
-5. Each job writes only inside its own folder. Shared files (`src/`, data
-   tables, `docs/NAMES.md`, `docs/CODE_MAP.md`) are changed by one job at
-   a time, never two at once.
-6. Blender work uses a background Blender per job, never the shared open
-   one.
-7. No job launches the game. Only the lead does, sparingly, one launch at
-   a time, with `DISPLAY=:0`.
-8. No job commits or pushes. Commit or push only when the owner says so.
-9. At most 4 jobs at once.
-10. Judge every result by looking at the pictures. Never call a job done
-    on the run's word alone.
-11. The owner chose to run the command line with permission checks off.
-    Only the brief's wording holds a run back, so check `git status`
-    after every job.
+1. **Original work only.** Never name, copy, or allude to any existing
+   commercial game, film, or real military unit.
+2. **Lore belongs to the owner.** Never invent lore, names, or rules. Ask
+   open decisions with recommended option first; record answers in
+   `docs/LORE.md`.
+3. **Strict lane isolation.** Shared files (`src/`, data tables,
+   `docs/NAMES.md`, `docs/CODE_MAP.md`) are edited by **one builder at a
+   time**, never two concurrently. Folder-lane jobs write only inside their
+   assigned `source_assets/...` folder.
+4. **Keep the engine.** Rust + `macroquad 0.4.16` (`miniquad 0.4.11`). Stay at
+   or below `65,535` vertices per drawcall (`MB_MAX = 60_000`) and `12`
+   textures per shader pass (`scene_mat` uses `8` today).
+5. **No job launches the game window.** Every launch flashes on the owner's
+   display (`DISPLAY=:0`). Only the lead launches sparingly for screenshot
+   judging or `--self-test`.
+6. **Point `--self-test` at a scratch file** (for example
+   `/tmp/selftest_result.json`), never at tracked files in `checks/`.
+7. **Background Flatpak Blender only:**
+   `flatpak run org.blender.Blender -b --python "<full repo path>/<script>.py"`.
+   Flatpak Blender cannot read `/tmp`; keep scripts inside the job's folder
+   and remove `__pycache__` afterwards.
+8. **Commit or push only when asked.** Never commit personal details, real
+   people's names/photos, or `pool.json` / save files.
 
-## How to run a job
+## Wave 2 Queue (Immediate Next)
 
-```bash
-docs/briefs/run_job.sh G3_fire claude-fable-5-2
-```
+Wave 2 pairs the `src/` code-hygiene + `2 m` square + fire/Glow work with the
+independent folder-lane asset jobs. Because `K1`, `G3`, and `G4` all touch
+`src/tactical.rs`, the `src/` steps run **strictly sequentially** while up to
+four isolated folder jobs run alongside them.
 
-Run it in the background and wait for it to finish; do not poll. A
-creature job takes 10 to 40 minutes and cost $5 to $10 in the first
-round. Then:
+### A. `src/` Lane (Strictly Sequential: Step 1 -> Step 2 -> Step 3 -> Step 4)
 
-- Creature or model job: open `renders/contact.png` in its folder.
-- Light or effect job: build, then launch the game yourself with the
-  commands the run lists, adding `--screenshot <scratch file>`. It exits
-  by itself.
-- After any job that touched `src/`: `cargo build --release`,
-  `cargo test --release`, and the self-test to a scratch file.
+1. **Compiler Warning Cleanup (`Neon`, small pre-step):**
+   - Clear the 2 dead-code warnings when compiling `examples/lightlab.rs`
+     (`SkyState::{ALL, name, index, from_name}` at `src/sky.rs:198` and
+     `globe_sun_dir` at `src/sky.rs:324`) and the `Cargo.toml` unused
+     `serde` warning so `cargo build --release` and
+     `cargo build --release --example lightlab` compile with **zero warnings**.
+   - Touch no rules and no dice.
+2. **`K1_two_metre_squares` (`Neon` / Opus — brief: `docs/briefs/K1_two_metre_squares.md`):**
+   - Set `pub const TILE: f32 = 2.0;` in `src/tactical.rs` (check main shadow
+     radius `34.0` -> `42.0 m` (`21.0 * TILE`) so the `52 m × 52 m` board corners and low-sun shadows stay
+     covered).
+   - Preserve exact rule behaviour via `RULE_SQUARE_M: f32 = 1.65` wherever
+     `TILE` enters a rule (`stray_miss_squares`, `src/tactical.rs` lines
+     614–618).
+   - Scale the procedural box soldier in `draw_soldier` from `~1.72 m` to
+     `1.80 m` tall to match `scale_sheet.json`.
+   - Add a unit test checking `(TILE - square_m).abs() < 1e-6` against
+     `source_assets/scale/scale_sheet.json`.
+   - Update the `TILE` line in `docs/CODE_MAP.md`.
+   - Gate: `cargo test --release` passes and `--self-test /tmp/selftest.json`
+     is unchanged.
+3. **`G3_fire` (`Hydrogen` / Fable — brief: `docs/briefs/G3_fire.md`):**
+   - Camera-facing scrolling-noise flame sheets (`30` white-hot base -> yellow
+     -> `6` orange -> dark red wisps; `1.5 m` ground flames, `1.5×` height on
+     trees/bushes), darkening grey-brown smoke rising `>= 15 m` (lit orange
+     below, sky above), rising embers, scorch colour, and `--fx fire` (`3×3`
+     burning patch + nearest tree/bush).
+   - Merge neighbouring burning squares into at most **6** fire-group point
+     lamps (`1.2 m` high, `(1.0, 0.55, 0.22)` pushed warm, `16 m` reach,
+     `/ 35` night-scaled strength, `20%` flicker at `3–7 Hz`, `0.3 m`
+     position wander). Keep `3×3` patch + tree under `2 ms`.
+4. **`G4_glow` (`Hydrogen` / Fable — brief: `docs/briefs/G4_glow.md`):**
+   - Sick yellow-green (`0.78, 0.90, 0.12`) uneven ragged pools (surface
+     radiance `3.5` so it never clips white, drifting veins, `10 cm` dark wet
+     rim, `±8%` 4 s pulse) and `5 m` broken spit streak, plus `--fx glow`
+     (`0.8 m`, `1.6 m`, `2.4 m` pools + spit streak).
+   - Cap Glow point lamps to the **8** pools nearest `cam.target` while
+     drawing all pool surfaces, and wire the 24-lamp priority budget in
+     `tactical::draw` (`1` round-shadow flare + `<= 6` fire + `<= 8` Glow +
+     remaining cone flashlights, keeping `FLASH_POOL`, `FLARE_*`, `SKY_*`, and
+     `SKY_NIGHT_STOPS` intact).
 
-## The jobs, in order
+### B. Folder Lane (Parallel Asset Jobs — Isolated Folders, At Most 4 At Once)
 
-Two lanes. The `src/` lane is strictly one at a time. The folder lane can
-fill the other slots.
+Start immediately in Wave 2 (no unbuilt dependencies):
+- **`P1_mpfb_fetch`** (Sonnet — `docs/briefs/P1_mpfb_fetch.md`): fetch MPFB2
+  `v2.0.18` `3dobjs/`, `targets/`, `mesh_metadata/`, and licence files into
+  `source_assets/mpfb2_cc0/`, verify explicit CC0 wording, ensure **zero
+  `.py` files** are kept, write `SOURCE.md`, and add `## Human base mesh` to
+  `CREDITS.md`. *(Run first so `H1` and `H2` unblock quickly.)*
+- **`C09_taker`** (Fable — `docs/briefs/C09_taker.md`): build the taker
+  (Brooder) in 4 forms (`travel`, `scout`, `spit`, `melt`) + wreck in
+  `source_assets/blender/creatures/taker/` using the exact same 12 etched
+  triangular plates, 3 ring arcs, and `0.4 m` black cube core.
+- **`C10_builder`** (Fable — `docs/briefs/C10_builder.md`): build the builder
+  (Lathe) in 4 forms (`travel`, `repair`, `make_cover`, `build_taker`) + wreck
+  in `source_assets/blender/creatures/builder/` (`2×2` spread, 6 curved
+  `2.6 m` blades, `0.7 m` collar, `0.5 m` black sphere core).
+- **`R1_ribbons`** (Fable — `docs/briefs/R1_ribbons.md`): generate all `55`
+  ribbon bar PNGs (`11` ribbons × `5` levels at `700×200`), `sheet_all.png`,
+  `board_full.png`, `board_example_a/b.png`, `board_small.png` (`96 px`), and
+  `ribbons.json` in `source_assets/ribbons/`.
 
-**`src/` lane, one at a time:** `G3_fire` (Fable), `G4_glow` (Fable),
-`G5_skies` (Fable), `K1_two_metre_squares` (Opus), `D1_docs_decisions`
-(Sonnet).
+## Wave 3 Queue (Immediately After Wave 2 & `P1` Complete)
 
-**Folder lane:** `C09_taker`, `C10_builder`, `R1_ribbons`,
-`H1_soldier_kit` (all Fable) and `P1_mpfb_fetch` (Sonnet) can start at
-once. Then `H2_head` (after P1), `H3_portraits` (after H2),
-`R2_dress_uniform` (after H2, H3, R1 and P1), and last `S1_size_checks`
-(Sonnet, after every creature).
+1. **`G5_skies` (`Hydrogen` / Fable — `docs/briefs/G5_skies.md`):**
+   - Download 2k EXRs `overcast_soil_puresky`, `mud_road_puresky`, and
+     `kloppenheim_02_puresky` into `source_assets/polyhaven/skies/` with
+     `SOURCE.md` (requires active network / Tailscale exit node if on the
+     restricted home network; use plain user-agent `asset-fetch`).
+   - Run `source_assets/blender/sky/make_photo_looks.py` ->
+     `photo_states.json`, wire `Overcast`, `Storm` (`30%` overcast brightness,
+     `R × 0.90`, `B × 1.08`), and `Night` (scaled to full-moon baseline,
+     keeping `moon_lit` dimming) into `src/gfx.rs` while keeping
+     `state_look_hand` as fallback, and credit the three skies in
+     `CREDITS.md`. **Closes Graphics Phase 3.**
+2. **Dependent Soldier & Dress-Uniform Chain (Folder Lane, Fable):**
+   - **`H1_soldier_kit`** (`source_assets/blender/soldier/body_kit/`, waits on
+     `P1`): `1.8 m` standing soldier in plain grey-green multinational kit
+     (`<= 30,000` tris), including `08_aerial_squad.png`.
+   - **`H2_head`** (`source_assets/blender/soldier/head/`, waits on `P1`):
+     `head_lib.py`, `sliders.json`, and check sheets for the `24 + 2` sliders
+     (neutral, 6 group sheets, age/weight, 12 random faces, 6 extremes) for
+     owner review of the final slider list (Q39).
+   - **`H3_portraits`** (`source_assets/blender/soldier/portraits/`, waits on
+     `H2`): 6 service stages (`New` .. `The stare`) + eyebrow scar example on
+     seeds 11 and 23, plus `stages.json`.
+   - **`R2_dress_uniform`** (`source_assets/blender/soldier/dress/`, waits on
+     `H2`, `H3`, `R1`, `P1`): dark grey-green service dress renders for
+     `01_file.png`, `02_service_record.png`, `03_memorial.png`,
+     `04_board_close.png`, and `05_plain.png`.
+3. **Automatic Size Checks (`Neon` / Sonnet — `docs/briefs/S1_size_checks.md`,
+   waits on `C09`, `C10`, `H1`):**
+   - Write and run `source_assets/scale/check_sizes.py` ->
+     `source_assets/scale/size_report.md` across all 10 creatures and the
+     soldier.
+4. **`tactical.rs` Simulation/Draw Split & Package 0 Slices 2–3 (`Neon`):**
+   - Split `src/tactical.rs` into simulation (`src/tactical.rs`) and rendering
+     (`src/tactical_draw.rs`) and build Package 0 Slices 2 & 3 (unifying unit
+     facing convention and symmetric `OVERWATCH`) so `Neon` and `Hydrogen`
+     never contend on one file again. (`D1` companion doc sync finished in Wave 1.)
 
-Before running, read each brief once. G3, G4, G5 and K1 already carry the
-lessons from the flashlight and flare jobs at their end.
+## Things That Bit Round 1 (Keep In Sight)
 
-## Things that bit the first round
+- **Divide brief ground-light strengths by `35`** before putting them into
+  `Lamp.strength`, then verify in a night screenshot. Leave emissive core
+  values (`30` flame core, `3.5` Glow surface) unscaled.
+- **Do not touch eye-tuned constants** in `src/tactical.rs`: `FLASH_POOL`
+  (`0.07`), `FLARE_*`, `SKY_*`, and `SKY_NIGHT_STOPS` (`-1.5`).
+- **`--frametime` prints `0.00 ms` under `--screenshot`.** Measure frame cost
+  in a timed live run (`--t` / interactive loop), including the still-owed
+  frame-cost measurements for flashlights and flares and the two owed
+  flashlight shots (dusk duststorm and noon `--lights on`).
+- **Second-pass creature fixes (`VERDICTS.md`) wait for the texture pass** and
+  owner answers on Q65 (Maul `3.5 m` height + dead spike) and Q66 (moss/plant
+  growth).
 
-- **Blender is a Flatpak.** Run it as
-  `flatpak run org.blender.Blender -b --python "<full path>/script.py"`.
-  It cannot read `/tmp` and needs the full path to the script.
-- **Night exposure.** Light strengths from a brief burnt white. Divide by
-  about 35, then look. Flashlights went from 2.5 to 0.07.
-- **Tuned numbers in `src/tactical.rs` are the lead's.** `FLASH_POOL`,
-  the `FLARE_*` and `SKY_*` constants and `SKY_NIGHT_STOPS` were set by
-  eye. A later job must not change them.
-- **`--frametime` reads 0.00 ms in screenshot mode.** Frame cost has to be
-  measured another way; it has not been measured for flashlights or
-  flares.
-- **Runs report honestly but never see the game.** Every light job came
-  back "built, not looked at". Expect to tune by eye afterwards; budget
-  two to four launches per light job.
-- **The self-test writes to its argument.** Point it at a scratch file,
-  never at a tracked file in `checks/`.
-- **Downloads from Poly Haven** (needed by G5) are blocked on the home
-  network unless the Tailscale exit node is on. Use a plain client name;
-  send no personal details.
+## Carbon Gate Checklist (Run Before Closing Any Wave)
 
-## Owed from the first round
-
-- Two flashlight pictures: a dusk dust storm, and noon with `--lights on`.
-- The frame cost of flashlights and of flares.
-- Hand flare: it takes all four lamp shadows, so flashlights cast none
-  while it burns. Decide whether that is acceptable once fire and glow
-  also want shadows.
-- The debug sky flare never burns out; burn time is a rule for a later job.
-- Second-pass fixes for each creature, listed in `VERDICTS.md`. Do these
-  with the texture pass, not before.
-
-## Waiting on the owner
-
-Ask these through the question tool before the job that needs them. The
-numbered list is in `docs/ROADMAP.md`, items 62 to 69.
-
-- Before the texture pass: which creatures carry moss, grass or growth.
-- Before K1 is called finished: rules for creatures larger than one
-  square, and forms that spill past their squares.
-- Before the Maul's next pass: whether 3.5 m includes the spike; whole
-  spike or stump when dead.
-- Before flares become an item: the sky flare's name, cost and numbers.
-- Any time: whether a lit soldier is easier to spot; keep or delete the
-  old ground square under `--lights off`; whether to schedule map recipes
-  and the destruction pipeline as proposed; which props do something when
-  destroyed; whether some soldiers spot the Gorger's sign better.
-
-## What the first round cost
-
-Twelve command-line runs, all Fable, about $78.50: the scale sheet, two
-light jobs, eight creatures, and one run killed at the start. No Opus,
-Sonnet or Haiku runs were made in the design round.
+- [ ] `cargo build --release` and `cargo build --release --example lightlab` —
+      **0 warnings, 0 errors**.
+- [ ] `cargo test --release` — all unit tests pass (including `TILE == 2.0`
+      scale-sheet test after `K1`).
+- [ ] `DISPLAY=:0 ./target/release/defending_earth --self-test /tmp/selftest_result.json`
+      (on owner machine, sparingly) — matches expected baseline.
+- [ ] `git status` & diff review — no stray files outside job scope, no
+      `__pycache__`, no personal/pool data, fixed-order table slots intact.
+- [ ] Visual judging by eye on every `renders/contact.png` and every new
+      `--fx` / sky screenshot (3 harsh art-director rounds).

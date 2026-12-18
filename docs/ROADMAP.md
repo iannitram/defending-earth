@@ -1,8 +1,9 @@
 # DEFENDING EARTH — ROADMAP
 
-Working draft 4, 2026-11-13. Companions: `ART_BIBLE.md` (look), `LORE.md`
+Working draft 5, 2026-12-17. Companions: `ART_BIBLE.md` (look), `LORE.md`
 (story), `NAMES.md` (every name in the game), `STATUS.md` (where the work
-stands right now).
+stands right now), `HANDOFF.md` (next swarm waves), `DESIGN_AUDIT.md` (2026-12-17
+code and roadmap audit).
 
 ## Where we are
 
@@ -15,8 +16,14 @@ formulas and starting values are placeholders that play as written today
 and are marked "under review for 2.0" in `MECHANICS.md`.
 
 Version 0.9 is done. Inside 1.0, graphics phases 1 and 2 of 9 are done
-(lighting, time of day, weather, biomes, seasons). Next is phase 3:
-flashlights, flares, fire.
+(lighting, time of day, weather, biomes, seasons). Graphics phase 3 is under
+way: weapon-mounted flashlights (`G1`) and both flares (`G2`, hand flare and
+parachute sky flare) are built and committed in drawing code; fire (`G3`),
+the taker's yellow-green Glow (`G4`), and the three Poly Haven sky photographs
+(`G5`) remain. In the game systems track, Package 0 step 1 (logged dice and
+unified shot odds) and battle-rules Slice 1 (window-free shooting, cover hits,
+strays, scenery damage, friendly-fire incidents, and the 50 to 150 percent
+damage roll) are built and committed on `main`.
 
 There are now two lists of work, side by side:
 - **The graphics pass** (phases 1 to 9): how the game looks.
@@ -67,29 +74,50 @@ frame-time check):
    day/night tied to the clock, real city lights. **Done 2026-11-13.**
 2. Weather, remaining biomes, season and location selection. **Done
    2026-11-13** (see `STATUS.md` for what it covers and its known flaws).
-3. Flashlights, flares, fire. **Next.** Overcast, storm and night skies
-   from Poly Haven sky photographs are also still to do. Added 2026-11-13:
-   the taker's fluid glows. It lights the ground, the pools it leaves and
-   the people it has hit, so it is built here with the other lights. Cinder
-   fires and the Maul's magma use the same fire work.
+3. Flashlights, flares, fire. **In progress.** Weapon-mounted flashlights
+   (under the barrel, switching on by themselves in the dark and indoors;
+   `--lights auto|on|off`) and two flares (a thrown hand flare burning
+   red-white across about six squares, and a parachute sky flare lighting
+   most of the site; `--fx flare,skyflare`) are built and committed in
+   drawing code (decided 2026-11-13, tenth session). Still to build in phase 3:
+   fire (`G3`, shared by Cinder fires and the Maul's magma), the taker's
+   sick yellow-green Glow (`G4`, lighting the ground, the pools it leaves,
+   and the people it has hit; distinct from Registrar amber and fire orange,
+   decided 2026-11-13, tenth session), and the overcast, storm, and night
+   skies measured from three Poly Haven sky photographs (`G5`).
 4. Soldiers: appearance generator, visible kit and history, wounds, burning.
+   The starting soldier wears one plain multinational grey-green kit across
+   all biomes: fatigues, plate carrier, cloth-covered helmet, pouches, and
+   pack, with no flag or real pattern (decided 2026-11-13, tenth session).
    Added 2026-11-13: close-up portraits that change with service, in six
-   stages, with marks from events (scars, earned traits). The same six
+   settled stages (New, Blooded, Seasoned, Worn, Hard, The stare; wear builds
+   on the same face without changing face shape, decided 2026-11-13, tenth
+   session), with marks from events (scars, earned traits). The same six
    stages apply to the head and portrait of a soldier made in the soldier
-   pool's character designer (package 10; sixth session, 2026-11-13: this
-   replaces laying them over a player's own picture). The soldier pool
-   screen is designed here too. Also here: ribbon designs (ten ribbons,
-   five levels each), the ribbon board and the dress uniform (package 3f),
-   and the head built from sliders. **Before
-   any character or vehicle is modelled, the scale sheet is made** (see
-   "The scale sheet" under the design and animation catalogue). Nothing in
-   phases 4 to 9 is modelled until it exists and its one open number is
-   settled.
+   pool's character designer (package 10). The soldier pool screen is designed
+   here too. Also here: ribbon designs (**eleven** ribbons, five levels each,
+   55 designs, cloth bar with dull-metal studs and level-5 frame, decided
+   2026-11-13, tenth session), the `RIBBON BOARD` and plain dark grey-green
+   dress uniform (package 3f, decided 2026-11-13, tenth session), and the 3D
+   head built on MPFB2 CC0 shapes from 24 face sliders in six groups of four
+   plus age and weight (decided 2026-11-13, tenth session). **The scale sheet
+   is built and its anchor is settled at 2 m per square** (`1.8 m` soldier
+   height, `source_assets/scale/scale_sheet.json`, decided 2026-11-13, tenth
+   session).
 5. Enemy creatures. The decided roster is ten kinds: three peoples, five
-   animals and two machines (the taker and the builder). The Trestle is
-   dropped from the design; it is still in the code until package 1b.
-   The Cinder is a glowing cube-shaped rock that rolls. The Maul carries
-   the Registrar's control spike. Refugee harnesses are designed here.
+   animals and two machines (the taker and the builder). First-round Blender
+   models exist and are accepted for eight kinds (`C01` to `C08`, verdicts in
+   `source_assets/blender/creatures/VERDICTS.md`); the taker (`C09`) and the
+   builder (`C10`) come next. The Trestle is dropped from the design; it is
+   still in the code until package 1b. The Cinder is a glowing cube-shaped
+   rock that rolls and shows no Registrar marks at all (decided 2026-11-13,
+   tenth session). The Maul carries a black square-sided Registrar stake
+   spike standing about `1 m` proud on its upper back with a broken ring
+   collar and amber lenses (decided 2026-11-13, tenth session). Big creatures
+   cover several squares (`2×2` Maul and Lathe, `1×2` Lash, `1×5` surfaced
+   or dead Gorger and `1×1` head-out, `1×1` Regent at `3.6 m` tall, `1×1`
+   others; decided 2026-11-13, tenth session). Refugee harnesses wait until
+   the Regent, Tender, and Lash bodies are judged and accepted.
 6. Weapon, armour and item designs across the three design steps. Now
    includes the shotgun, the knife and the material Slag.
 7. Base modules. Now includes the Mess Hall, Scrub Room and Refugee
@@ -137,22 +165,22 @@ start from there.
 
 | Group | What must be designed | How many today | Phase |
 |---|---|---|---|
-| Soldiers | Body builds, faces, skin, hair; the appearance generator | 1 generator, many results | 4 |
-| Soldier portraits | The close-up face at six stages of service, from new and jittery to the thousand-yard stare. On top of the stage come event marks: one scar for each time wounded, and a change for each earned trait. Changed in the sixth session (2026-11-13): the portrait is a picture of the soldier's 3D head (see the head row below), so each stage and mark is made for the head, not laid over a player's picture. The earlier plan of two versions (the game's own drawn faces, and overlays over a player's picture) is replaced. Also the file entry for a strength or fear not yet seen ("UNKNOWN") | 6 stages, plus scars and about one mark per earned trait | 4 |
-| Soldier pool screen | The page reached from the start screen: the list of pool soldiers, the character designer (face sliders, body, hair, voice), boxes to type a name, nickname and short background, the favoured-role choice, the "start with me" tick, the service record (every ribbon and citation ever earned, campaigns served, times fallen), and later the optional photo step. Sixth session (2026-11-13): replaces the picture import and crop step | 1 screen, with a photo step added later | 4 |
-| The head built from sliders | A 3D head built once from a soldier's slider values when the soldier loads. The detailed face sliders, plus a simple body: build, height in a small range, skin, hair style and colour. The portrait is a picture of this head. The face slider list is to settle. Research note in package 10 | 1 head builder, many results | 4 |
-| Ribbons | Ten ribbons (rifle, shotgun, knife, explosives, medic, scout, overwatch, Reach, survivor, creatures), five levels each. A higher level replaces the lower one on the board, so each level needs its own design. Names and designs are to settle | 10 ribbons times 5 levels, 50 designs | 4 |
-| The dress uniform and ribbon board | The dress uniform, and the ribbon board on it where a soldier's ribbons are worn. To settle: how it looks, and where the player sees it (the soldier's file, the pool page) | 1 uniform, 1 board | 4 |
-| The book of citations | The page where a hidden ability appears once one of the player's soldiers earns it, with how it was earned. To settle: its look | 1 screen | 4 |
-| Soldier armour | Every armour, in its design step, worn and damaged. The first step looks present-day. New: three refugee harnesses (next row) | 6 today, then 9 | 4 and 6 |
-| Freed aliens as soldiers ("refugees") | Regent, Tender and Lash with the control hardware removed, in our squad: markings and portrait. None can wear human armour, so each kind gets its own workshop-made harness, shaped to its body. The Regent uses Reach and cannot use human weapons. The Tender is small and frail. The Lash is a marksman; which weapons a freed Lash or Tender carries is to settle | 3 species, 3 harnesses | 4 and 5 |
-| Land creatures | Every kind, plus its corpse or wreck and its captive form. People: Regent, Tender, Lash. Animals: Gorger, Kite, Bloat, Maul, Cinder. Machines: see the next row. The Maul has the Registrar's control spike driven into its molten core, and a wild look once the spike is gone. The Cinder is a glowing cube-shaped rock, rough, rounded, orange and tumbling, almost cute, in several sizes as it grows. It must never be confused with the Registrar's cubes, which are black, exact and still. The Gorger needs its buried signs: shifting ground and dust. The Trestle gets no design: it is to be removed (package 1b) and its table slot will stay empty | 11 in the code today, then 10 | 5 |
+| Soldiers | Body builds, faces, skin, hair; the appearance generator. Starting soldiers wear one plain multinational kit across all biomes: muted grey-green fatigues (`#5c6455`), darker green-grey plate carrier (`#4b5245`), cloth-covered helmet, pouches and 25 L pack, with no flag or real camouflage pattern (decided 2026-11-13, tenth session) | 1 generator, many results | 4 |
+| Soldier portraits | The close-up face at six settled stages of service (1. New, 2. Blooded, 3. Seasoned, 4. Worn, 5. Hard, 6. The stare; face shape never changes, only skin, eyes, grime and light build; decided 2026-11-13, tenth session). On top of the stage come event marks: one scar for each time wounded, and a change for each earned trait. The portrait is a picture of the soldier's 3D head, plus "UNKNOWN" for an unseen strength or fear | 6 stages, plus scars and about one mark per earned trait | 4 |
+| Soldier pool screen | The page reached from the start screen: the list of pool soldiers, the character designer (face sliders, body, hair, voice), boxes to type a name, nickname and short background, the favoured-role choice, the "start with me" tick, the service record (every ribbon and citation ever earned, deployments served, times fallen), and later the optional photo step | 1 screen, with a photo step added later | 4 |
+| The head built from sliders | A 3D head built once from a soldier's slider values when the soldier loads, using MPFB2's CC0 base mesh and shape targets (data only, no GPL add-on code shipped; decided 2026-11-13, tenth session). Driven by 24 face sliders in six groups of four (head shape, brow and eyes, nose, mouth and lips, jaw and chin, cheeks and ears) plus age and weight, plus build, height, skin, hair style and colour | 1 head builder, 26 sliders | 4 |
+| Ribbons | Eleven ribbons (`RIFLE`, `SHOTGUN`, `KNIFE`, `EXPLOSIVES`, `MEDIC`, `SCOUT`, `OVERWATCH`, `REACH`, `SURVIVOR`, `CREATURES`, `CHARMED`), five levels each. Each ribbon is a `35 mm × 10 mm` woven cloth bar: bare cloth at level 1, one/two/three dull-metal studs (`#7d776c`) at levels 2 to 4, and three dull-metal studs inside a thin dull-metal frame round the bar at level 5 (decided 2026-11-13, tenth session). A higher level replaces the lower one on the `RIBBON BOARD` | 11 ribbons times 5 levels, 55 designs | 4 |
+| The dress uniform and ribbon board | Plain present-day dark grey-green service dress jacket (`#39413a`), pale grey-green shirt and dark tie, no flag or real insignia, with the `RIBBON BOARD` on the left chest. Shown as a head-and-chest picture on the soldier's file, on the pool page's service record, and desaturated on a near-black backdrop (`#17191a`) for the fallen on the memorial wall (decided 2026-11-13, tenth session) | 1 uniform, 1 board, 3 uses | 4 |
+| The book of citations | Screen named `BOOK OF CITATIONS`, listing each hidden `CITATION` once one of the player's soldiers earns it, with how it was earned (names decided 2026-11-13, tenth session) | 1 screen | 4 |
+| Soldier armour | Every armour, in its design step, worn and damaged. The first step looks present-day. Three refugee harnesses wait until the Regent, Tender and Lash bodies are judged and accepted (decided 2026-11-13, tenth session) | 6 today, then 9 | 4 and 6 |
+| Freed aliens as soldiers ("refugees") | Regent, Tender and Lash with the control hardware removed, in our squad: markings and portrait. None can wear human armour, so each kind gets its own workshop-made harness, designed after the three creature bodies are accepted (decided 2026-11-13, tenth session). The Regent uses Reach and cannot use human weapons. The Tender is small and frail. The Lash is a marksman; which weapons a freed Lash or Tender carries is to settle | 3 species, 3 harnesses (deferred until bodies accepted) | 4 and 5 |
+| Land creatures | Every kind, plus its corpse or wreck and its captive form. People: Regent (`1×1`, `3.6 m` tall), Tender (`1×1`), Lash (`1×2`, `3.5 m` trunk; reference confirmed). Animals: Gorger (`1×1` head-out, `1×5` surfaced or dead at `10 m` long; faint buried sign of `1` square slowly heaving `4 cm` plus a thin dust wisp), Kite (`1×1`), Bloat (`1×1`, `1.5 m` translucent amber-grey gas bladder veined in red with dark Spine ribs and limp feelers), Maul (`2×2`, `3.6 m` wide, `3.5 m` tall, carrying a black square-sided stake spike `~1 m` proud on its upper back with a broken ring collar and amber lenses), Cinder (`1×1`, glowing cube-shaped rock in `0.3 / 0.6 / 1.0 m` sizes showing **no Registrar marks at all**). First models `C01`–`C08` are built and accepted (`VERDICTS.md`; footprints and marks decided 2026-11-13, tenth session). The Trestle gets no design: removed in package 1b with its slot kept `RESERVED` | 11 in the code today, then 10 | 5 |
 | The two machines | The taker (Brooder): hovering plates around a cube core; forms for travelling, scouting, spitting and melting. The builder (Lathe): blade legs around a sphere core; forms for travelling, repair, making cover and building a taker. Closed and armoured when moving, core exposed when working | 2 kinds, about 4 forms each (counted in the 10 above) | 5 |
 | The human worker | Copies of real people, improving batch by batch: first plainly unfinished, last able to pass among civilians. They wear the faces of lost soldiers and taken civilians. Early batches are unarmed: no weapon in the hands at all. Late batches carry human weapons and dress as civilians | about 3 batches (number to settle) | 8, faces from 4 |
 | Sea creatures | Every kind in the sea table (deferred) | 9 kinds | 5, later |
 | Soldier weapons | Every weapon and its ammunition, held, slung, dropped. New: SHOTGUN with shells, and KNIFE | 32 in the weapon list today (14 land, 16 sea, 2 used only by creatures), then 34 | 6 |
-| Other items | Grenades, smoke, trip mine, radar, sonar, trauma kit, flares, lights, pack. New: neutralising spray (mid-game) | about 10 today, then about 11 | 3 and 6 |
-| Materials and recovered parts | Each material and fuel as an object in stores and in wrecks. SPINE (cut from wrecks and bodies), GLOW (the taker's fluid, in a pool and in a container). New: SLAG (Maul remains), the taker's cube core, the builder's sphere core, Gorger meat as food | 6 today, then 10 | 6 |
+| Other items | Grenades, smoke, trip mine, radar, sonar, trauma kit, weapon-mounted automatic flashlight, two flares (thrown hand flare and parachute sky flare; sky flare on-screen name, cost and numbers to settle, item 62; decided 2026-11-13, tenth session), pack. New: neutralising spray (mid-game) | about 10 today, then about 12 | 3 and 6 |
+| Materials and recovered parts | Each material and fuel as an object in stores and in wrecks. SPINE (cut from wrecks and bodies), GLOW (the taker's sick yellow-green fluid `#c8e61e`, in a pool and in a container; decided 2026-11-13, tenth session). New: SLAG (Maul remains), the taker's cube core, the builder's sphere core, Gorger meat as food | 6 today, then 10 | 6 |
 | Base modules | Every module, outside and inside, with broken versions and a "gone dark" version for sabotage. The insides join up into rooms and corridors that a battle can be fought in (package 5b). New: MESS HALL, SCRUB ROOM, REFUGEE QUARTERS. Renamed today: BREACHER BATTERY, REACH DAMPER, REACH WING | 17 today, then 20 | 7 |
 | Base people | Small figures of soldiers, scientists and engineers at work (the user's base-view idea). New: refugees, who eat in the mess and live in their quarters | 3 roles today, then 4 | 7 |
 | Trees and plants | Per biome: 2 to 4 trees, bushes, ground plants, crops; each in four seasons | 7 biomes | 8 |
@@ -247,28 +275,40 @@ Kite, Bloat, Maul, Cinder, the taker, the builder)
 *Replay*
 - Cinematic camera moves. To settle: what the cinematic view is.
 
-#### The scale sheet (decided 2026-11-13 by the user and the lead)
+#### The scale sheet (decided and built 2026-11-13, tenth session)
 
-Made at the start of graphics phase 4, before any character or vehicle is
-modelled. It is also a step in the catalogue above (steps 1 and 2).
+Built in `source_assets/scale/scale_sheet.json` (with helpers `scale_lib.py`
+and `size_chart.py`), before any character or creature was modelled.
 
 - **One small sheet of sizes.** Both the game and the Blender model scripts
-  read it. There is only one copy.
-- **One anchor.** A battlefield square is a set number of metres across.
-  That number is **to settle with the user, and it must be settled before
-  modelling starts.** A soldier is 1.8 m tall.
-- **Everything else is worked out from the anchor:** door widths, low cover
-  (waist high) and full cover (head high), ceiling heights, weapon ranges
-  in metres, throw distance, and jump height on the Moon.
-- **Each object is declared in real units.** For example: the Heron's cabin
-  seats 12, and each seat is so wide. A script works out the object's size
-  and how many squares it covers.
-- **Automatic checks.** Every model fits its squares. Soldiers fit through
-  every door. A size chart is printed with a soldier standing beside each
-  creature and vehicle.
-- **Honest cheats are written down once, in the sheet.** For example:
-  rotors overhang but do not block squares, and cabins are a little tighter
-  than real ones. True-size vehicles are very large next to a playable map.
+  read `source_assets/scale/scale_sheet.json`. There is only one copy.
+- **One settled anchor:** a battlefield square is **`2.0 m` across**, and a
+  standing soldier in helmet and boots is **`1.8 m` tall** (decided
+  2026-11-13, tenth session; closes question 26). The code still draws at
+  `1.65 m` until job `K1` lands in Wave 2.
+- **Derived sizes in `scale_sheet.json`:** soldier shoulder width `0.55 m`
+  (`0.70 m` with kit), door `1.0 m` wide by `2.1 m` high, low cover `1.0 m`,
+  full cover `1.9 m`, ceiling `2.6 m`. Weapon ranges in metres, throw
+  distance, and Moon jump height move when Step B migrates rules from
+  `1.65 m` to `2.0 m`.
+- **Settled footprints (in `2 m` squares):**
+  - `1×1`: soldier (`1.8 m`), Regent (`3.6 m` tall), Tender (`1.1 m`), Kite
+    (`1.8 m` span at `6.0 m` flight height), Bloat (`1.5 m` across at `1.2 m`
+    underside height), taker/Brooder (`1.2 m` closed at `1.0 m` hover, `1.8 m`
+    scout wing at `4.0 m`), Cinder (`0.3 / 0.6 / 1.0 m` growth stages), and
+    Gorger head-out (`3.0 m` proud).
+  - `1×2`: Lash (`3.5 m` trunk, `1.7 m` high, `2.6 m` barbed rifle).
+  - `1×5`: surfaced or dead Gorger (`10.0 m` long; `0` squares while buried,
+    with a `2.0 m` sign patch heaving `0.04 m`).
+  - `2×2`: Maul (`3.6 m` wide, `3.8 m` deep, `3.5 m` body height plus `1.0 m`
+    control spike) and builder/Lathe (`3.6 m` spread with `2.6 m` blade legs;
+    `1.8 m` closed bud).
+- **Automatic checks (`S1_size_checks`).** `source_assets/scale/check_sizes.py`
+  verifies every model's `size*.json` against its declared footprint, height
+  (`±5%`), `40,000`-triangle cap, and door/cover clearances.
+- **Honest cheats are written down once, in `scale_sheet.json`.** The Lash's
+  rifle barrel and the taker's `0.1 m` ring overhang block nothing; Kite and
+  Bloat hang above their single square; a buried Gorger blocks no square.
 
 #### Which AI model does what
 
@@ -504,12 +544,12 @@ C08). Verdicts: `source_assets/blender/creatures/VERDICTS.md`.
 | G4 | Glow | Fable | G3 |
 | G5 | Night, overcast and storm skies | Fable | G4 |
 | K1 | Two-metre squares: rule code | Opus | G5 (all five touch `src/`, one at a time) |
-| D1 | Documents for the decisions | Sonnet | K1 |
+| D1 | Documents for the decisions (`ROADMAP`, `CODE_MAP`, `ART_BIBLE`, `NAMES`, `STATUS`, `LORE`, `MECHANICS`) | Sonnet | Done in Wave 1 (2026-12-17) |
 | C09 | The taker | Fable | nothing |
 | C10 | The builder | Fable | nothing |
 | R1 | Ribbons | Fable | nothing |
 | P1 | Fetch the body model | Sonnet | nothing |
-| H1 | Soldier kit | Fable | nothing |
+| H1 | Soldier kit | Fable | P1 (loads `mpfb2_cc0/3dobjs/`) |
 | H2 | The head | Fable | P1 |
 | H3 | Portraits | Fable | H2 |
 | R2 | Dress uniform and ribbon board | Fable | H2, H3, R1, P1 |
@@ -568,6 +608,150 @@ To settle with the owner: which props do something when destroyed, and
 whether wrecks stay on the map as new cover. Both are places where
 players find their own stories.
 
+#### Graphics Phase 3 Light & Shadow Arbitration Design (2026-12-17)
+
+`src/gfx.rs` compiles fixed shader arrays of **`MAX_LAMPS = 24`** moving lamps
+and **`MAX_LAMP_SHADOWS = 4`** `1024×1024` shadow tiles packed inside one
+`2048×2048` `Depth32` texture (`LampShadow`), alongside one `4096×4096`
+`ShadowMap` (sun by day, `SkyLamp` parachute flare at night). Once `G3_fire`
+and `G4_glow` join flashlights and flares, candidate lamps can exceed `24`.
+Arbitration in `tactical::draw` is deterministic:
+
+- **Tuned baselines stay locked:** `FLASH_POOL = 0.07`, `FLARE_LIGHT_UP = 0.8`,
+  `FLARE_COLOUR = (1.0, 0.13, 0.09)`, `FLARE_GROUND = 0.5`,
+  `SKY_SHARE = 1.0 / 40.0`, and `SKY_NIGHT_STOPS = -1.5` (holding night
+  auto-exposure back when a `SkyLamp` casts shadows). Brief lamp strengths
+  divide by `~35` for this camera; emissive core radiances (`30.0` fire base,
+  `3.5` Glow pool surface) stay unscaled.
+- **`G3_fire` (`--fx fire`, `<= 6` merged fire-group point lamps):**
+  - Camera-facing scrolling-noise flame sheets (`30` white-hot base -> yellow ->
+    `6` orange -> dark red tips; `1.5 m` ground flames, `1.5×` height on
+    burning trees/bushes), darkening grey-brown smoke rising `>= 15 m` (lit
+    warm orange near the base and by sky above), rising cooling embers, and
+    matte charcoal scorched ground (`0.05` brightness).
+  - Adjacent burning squares cluster into at most **6** merged fire-group
+    `Lamp::point` lights at `1.2 m` height (`FIRE_LIGHT_UP`), colour
+    `(1.0, 0.55, 0.22)` pushed warm, reach `16.0 m`, strength scaled by cluster
+    tile count (`<= 4` tiles linear, saturating) divided by `35`, `±20%`
+    `3–7 Hz` smooth flicker, and `0.3 m` horizontal wander.
+- **`G4_glow` (`--fx glow`, `<= 8` nearest pool point lamps):**
+  - Sick yellow-green `(0.78, 0.90, 0.12)` (`#c8e61e`) ragged uneven pools
+    (`0.8 m`, `1.6 m`, `2.4 m`) plus `5 m` broken spit streak, surface radiance
+    capped at **`3.5`** so pools read yellow-green instead of clipping white,
+    with slow internal veins, a `10 cm` dark wet rim (`0.3×` ground albedo,
+    `wet = 1`), and a `4 s` `±8%` breathing pulse.
+  - Every pool surface draws in the scene, while point lamps (`GLOW_LIGHT_UP`
+    named constant `0.35 m`, reach `3.5–6.0 m`, strength from `1.2 / 35` at
+    `1 m` outside the rim) are capped to the **8** pools nearest `cam.target`.
+- **24-lamp & 4-shadow-tile priority budget:**
+  1. **Hand flares (`<= 3`):** nearest burning hand flare claims the `round`
+     4-way horizontal shadow slot (`set_lamps_round`, preempting cone shadows;
+     whether fire or Glow ever preempts cone shadows is Q71).
+  2. **Merged fire groups (`<= 6`):** sorted by cluster intensity / focus
+     distance.
+  3. **Glow pools (`<= 8`):** nearest `cam.target`.
+  4. **Weapon flashlights (remaining `7..24` slots):** selected soldier first,
+     then active beams with `1.5 m` previous-frame distance hysteresis so
+     camera panning never pops beams on and off; top `4` nearest cones cast
+     `1024²` shadows whenever no hand flare holds `round`.
+
+#### Phase 4 Gate — Model, Texture & Animation Pipeline Design (2026-12-17)
+
+Nothing from Phases 4 to 9 reaches the battlefield until one deterministic
+exporter in Blender and one fast loader and skinning path in `src/gfx.rs`
+exist, engineered around miniquad `0.4.11`'s **12 texture slots per shader
+pass** and **65,535 vertices per drawcall buffer** (`MB_MAX = 60_000`):
+
+- **Compact binary model container (`.dem`, `src/model.rs`, zero external Rust crates):**
+  - Exported by `source_assets/blender/export_dem.py`: magic `b"DEM1"`, format
+    version `u32`, `scale_sheet.json` id + `[w, d]` footprint, AABB in metres,
+    LOD0 (scene) / LOD1 (`35–45%` shadow/far) submesh table, `<= 60,000`
+    vertices, and `u16` indices (`<= 65,535`).
+  - Static vertex (`32 B`): `pos [f32; 3]`, packed normal, atlas `uv [u16; 2]`,
+    baked AO `u8`, `gfx::mat` `u8`, tint/part mask `u16`. Skinned vertex
+    (`40 B`) adds `joints [u8; 4]` + `weights [u8; 4]` (`<= 48` bones/figure,
+    `24 Hz` keyframe clips blended on CPU into `3×4` affine bone matrices).
+- **4-slot GPU texture budget fitting `scene_mat` (`8` used + `4` free = `12`):**
+  - `Slot 8 (ModelAlbedoRough, RGBA8)`: baked sRGB albedo + roughness.
+  - `Slot 9 (ModelNormalAo, RGBA8)`: tangent normal + cavity/contact AO + metal mask.
+  - `Slot 10 (ModelEmitTint, RGBA8)`: self-lit emission mask (`#ffa01e` amber,
+    `#c8e61e` Glow, `#ff5a0c` magma, `#cfe4ff` arcs) + runtime tint mask.
+  - `Slot 11 (BonePalette, RGBA32F)`: `3` texels per bone fetched via
+    `texelFetch` in GLSL `3.30` (static meshes bind identity bone `0`).
+- **6-pass vertex & frame-time budget (`<= 16.6 ms` at `1920×1080`):**
+  - Sculpted `30k–40k`-tri Blender sources bake down to `1,500–3,500`-tri LOD0
+    game units (`35–45%` LOD1 in the `1` sun + `4` lamp shadow passes) and
+    `150–600`-tri building pieces.
+  - Static world geometry moves out of per-frame CPU `MB` rebuilds into
+    persistent GPU chunk buffers (`<= 60,000` verts) rebuilt only when
+    `damage_obstacle` mutates a tile.
+- **Second-pass `VERDICTS.md` creature fixes** (Regent `10 cm+` calves and dead
+  pose, Tender plate/silhouette, Lash darker sun hide and `10 cm+` grass clumps,
+  Gorger stone bevels and rolled dead silhouette, Kite curved spars and night
+  veins, Bloat non-eye stitch patch and wet dead sac, Maul asymmetric lenses
+  and non-hilt spike/collar, Cinder `1.00 m` large cap and crusted fissures)
+  run together with UV unwrapping and atlas baking once Q65 and Q66 are settled.
+
+#### Two-Metre Square & Multi-Square Unit Architecture (`K1` -> Step B Rules)
+
+- **Step A — `K1` Drawing-Only `2.0 m` Squares (Wave 2, zero rule drift):**
+  - Set `pub const TILE: f32 = 2.0;` in `src/tactical.rs` (board becomes
+    `52 m × 52 m`; scale `shadow_begin` radius proportionally `34.0 m` -> `42.0 m` (`21.0 * TILE`) so `52 m × 52 m` corners and low-sun shadows stay inside the `4096²` shadow map).
+  - Add `pub const RULE_SQUARE_M: f32 = 1.65;` for `stray_miss_squares`
+    (`src/tactical.rs:614–618`), rescale the procedural box soldier in
+    `draw_soldier` to **`1.80 m`**, and add a unit test asserting
+    `(TILE - anchor.square_m).abs() < 1e-6` against
+    `source_assets/scale/scale_sheet.json`.
+- **Step B — Rule Migration to `2.0 m` & Multi-Square Footprints (after Q64):**
+  - Migrate `RULE_SQUARE_M` to `2.0 m`, review weapon/throw/jump ranges in
+    metres, and store `footprint: (u8, u8)` per unit (`Battle::unit_squares`).
+  - Sweep full destination footprints in `walk_cost`, `path_to`, and
+    `reachable`, and enforce **single-unit hit deduplication** across:
+    (1) `walk_line` / `line_of_fire` (`seen_friends: u64` bitset so a `2×2`
+    friend gives `-25` once, and target squares never self-block),
+    (2) `fly_stray` (skip all shooter/target squares per `T2`, plus
+    `tested_units: u64` bitset so each bystander rolls at most once),
+    (3) `explode` (minimum distance across `unit_squares(i)` in the unit loop,
+    never inside the `dx/dy` tile loop), and
+    (4) `tick_smoke_and_fire` (at most one burn tick per unit from its hottest
+    occupied tile). Separate non-blocking visual overhang from rule squares.
+
+#### Map Recipes & Staged Destruction Pipeline Design (Proposed, Q67)
+
+- **Single-building gate first:** build one `2 m`-grid roadside fuel-station
+  recipe (`3×4` shop, `4×6` canopy, pumps, forecourt wall, sign, clutter) and
+  benchmark 7 copies (~300 pieces) across all 6 passes in a live loop (`< 12 ms`
+  frame time, `< 60,000` chunk vertices) before modelling the `40–80` piece kit.
+- **Place recipes + clutter grammar + 3-state breakables (`Whole -> Damaged -> Wreck`):**
+  `PropDef` rows carry `toughness`, `flammability: u8` (`0..=3`), and
+  `on_break: OnBreak` (`None | Burn | Explode` routed through pure
+  `resolve_explosion`), hiding swaps behind one shared debris set (`metal`,
+  `glass`, `wood`, `masonry`).
+
+#### Swarm Wave Execution Schedule (From Wave 2 Onward)
+
+- **`Neon` Lane (Systems, Rules, Code Hygiene & Checks):** `Cargo.toml`,
+  `src/dice.rs`, `src/data.rs`, `src/base.rs`, `src/dogfight.rs`, simulation
+  rules in `src/tactical.rs`, headless/save/pool/bench modules, `P1`, `S1`.
+- **`Hydrogen` Lane (Graphics, Shaders, Asset Pipeline & Docs):** `src/gfx.rs`,
+  `src/sky.rs`, `examples/lightlab.rs`, `src/model.rs`, tactical drawing/lights,
+  `G3`–`G5`, `C09`, `C10`, `R1`, `H1`–`H3`, `R2`, architecture docs.
+- **`Carbon` Adversarial Review & Verification Gate:** zero compiler warnings
+  across game and `lightlab`, `cargo test --release`, `--self-test
+  /tmp/selftest_result.json` invariance, fixed-order table and privacy audit,
+  and GitHub PR line-level review + fix before merge.
+
+| Wave | `Neon` Lane (Systems / Hygiene / Checks) | `Hydrogen` Lane (Graphics / Blender / Docs) | `Carbon` Gate & Checkpoints |
+|---|---|---|---|
+| **Wave 1** *(done 2026-12-17)* | Codebase audit, `CODE_MAP.md`, `D1` companion docs (`ART_BIBLE.md`, `NAMES.md`, `STATUS.md`, `LORE.md` tail), `MECHANICS.md` & `mechanics.json` sync | `DESIGN_AUDIT.md`, `ROADMAP.md` (Working draft 5), `HANDOFF.md` | Carbon PR #2 review, 6-point fix, and merge to `main` |
+| **Wave 2** *(next)* | 1. Fix 3 compiler warnings (`src/sky.rs` `lightlab` dead-code items, `Cargo.toml` `serde` warning). 2. `K1_two_metre_squares` (`TILE = 2.0`, `RULE_SQUARE_M = 1.65`, `1.80 m` box soldier, `scale_sheet.json` test). 3. Folder job `P1_mpfb_fetch` | 1. `G3_fire` (`--fx fire`, `<= 6` merged fire lamps) & `G4_glow` (`--fx glow`, `<= 8` yellow-green pool lamps + 24-lamp priority arbitration). 2. Parallel folder jobs: `C09_taker`, `C10_builder`, `R1_ribbons` | Zero warnings; `cargo test`; `--self-test /tmp/selftest.json` unchanged; owner screenshot rounds for `K1`, `G3`, `G4` |
+| **Wave 3** | 1. Split `src/tactical.rs` into simulation (`src/tactical.rs`) and rendering (`src/tactical_draw.rs`). 2. Package 0 Slices 2 & 3 (8-dir `reachable`, discrete `resolve_move`, symmetric `OVERWATCH`, pure morale/fear/bond hooks). 3. `S1_size_checks` | 1. `G5_skies` (3 Poly Haven 2k EXRs -> `photo_states.json` -> `src/gfx.rs` with `state_look_hand` fallback). 2. Dependent chain after `P1`: `H1_soldier_kit` & `H2_head` -> `H3_portraits` -> `R2_dress_uniform`. | Zero warnings; self-test check; `check_sizes.py` exit 0; owner check on `H2` slider sheet (Q39) and Phase 3 sky shots |
+| **Wave 4** | Package 0 Slices 4 & 5 (`dt`-free AI, per-creature dispatch, 1-roll Reach, pure `BlastEvent`s + friendly-blast `incidents`, `BattleOutcome`), Decision G child `Dice` streams, `SaveEnvelope` (`IRON MAN MODE`, `FIXED DICE`), `--bench` & `--agent-play` | Phase 4 `.dem` exporter & `src/model.rs` loader, 4-slot baked atlas + `BonePalette` GPU skinning in `src/gfx.rs`, proven on 1 walking `H1` soldier and 1 single-building map-recipe benchmark (`< 12 ms`, `< 60,000` verts) | 1,000-battle `--bench` dice calibration (`|z| <= 3.0`); atomic save/reload & `FIXED DICE` cursor tests; 60 fps model gate |
+| **Wave 5** | Package `1` (`1a`, `1a-2`, `1b` Trestle `RESERVED`, `1c` hooks & `Wild`/`Civilian` sides), Step B `2.0 m` rule migration + multi-square deduplication (after Q64), Package `10a` (`pool.json`, typing, arrival), Package `2` (`SHOTGUN`, `KNIFE`, `SLAG`, loot) | Creature texture pass & `VERDICTS.md` second-pass fixes (after Q65, Q66), Phase 6 weapon/item models, `Screen::Pool` & debrief `ROLL LOG` / Moment-of-the-Battle UI | Multi-square unit tests; pool privacy audit (off in debug modes); bench loot economy check |
+| **Wave 6** | Package `3` (`3a`–`3g` strengths, fears with light-steadying Q70, earned traits, `3f` 11 ribbons + citations + ribbon history + shielding + bonds) & Package `4` (Bloat, Kite, Gorger + radar, Maul + spike, Cinder, Brooder + pools, Lathe) | Package `10b` in-game 3D slider head builder + 6 portrait stages + `R1`/`R2` ribbon board & dress uniform rendering + creature rigs and motions | Bench zero-fire coverage report across all traits, fears, ribbons, and 10 creatures; portrait & motion judging |
+| **Wave 7** | Package `5a`/`5b` (Mess Hall, Scrub Room, Refugee Quarters, hunger/infection, base-interior map, Memorial Wall), Package `6` (Refugees & harnesses), Package `7` (5 signposts & kind-11 human worker item-slot helper), Package `8` (Moon low-gravity finale & Tender curve), Package `10c` | Phase 7 base interiors, Phase 8 `40–80` piece map-recipe kit & 3-state breakables (after Q67), Phase 9 craft, lunar heightmap & dark-side Registrar lighting, Tender merge ending | Full 1,000-campaign `--bench campaign`; `1.0` save freeze; final visual sign-off |
+
+
 ### 2.0 — Our version
 - One merged campaign: land and sea in the same war, balanced by playtest.
 - The Registrar storyline (`LORE.md`) replaces today's two-finale
@@ -622,7 +806,7 @@ It does not change the order of the graphics phases. Each package below
 names the graphics phase it fits best with, so the rule and the picture
 for the same thing can be made close together.
 
-The plan comes from a read of the code. Nothing has been built yet.
+The plan comes from a read of the code. As of 2026-12-17, Package 0 step 1 (logged rule dice and unified shot odds) and battle-rules Slice 1 (window-free shooting, cover hits, strays, scenery damage, friendly-fire incidents, and the 50 to 150 percent damage roll) are built and committed on `main`; the remaining slices of Package 0 and Packages 1 to 10 are specified below.
 
 Added after that on 2026-11-13, decided by the user and the lead: **package
 0, the test bench.** It is the first package of the track, before every
@@ -809,34 +993,57 @@ found in the code review".
 (2026-11-13). The rules for each step are in `LORE.md`, "Fifth session
 (2026-11-13): dice, shot odds, battle rules and saves". The order inside
 package 0:
-1. Dice and shot odds, together. **Built 2026-11-13, not yet committed.**
-   Three kinds of dice with a roll log, and one shot-odds rule for the shown
-   and rolled number, with height, range and cover (decided in the eighth
-   session, see `LORE.md`). Not built: the ROLL LOG screen, the seed on the
-   new-campaign page, saves, IRON MAN MODE and FIXED DICE.
-2. Battle rules, built in slices. Each slice leaves the game running:
-   - Slice 1: shooting and damage. **Built 2026-11-13, not yet committed.**
-     The shot rules return events and need no window. It covers stray
-     shots (the missed shot flies on along its tracer), cover hits,
-     scenery damage (rocks, blocks, crystals, trees, walls), morale after
-     friendly fire, a record of each friendly-fire incident, and the new
-     damage roll of 50 to 150 percent. Decided in the eighth session's
-     later part and the ninth session, see `LORE.md`. Items marked "to
-     confirm" there are built as written.
-   - Slice 2: movement and overwatch.
-   - Slice 3: morale.
-   - Slice 4: alien moves.
-   - Slice 5: Reach and explosives. Blasts that hurt your own side are
-     written to the incident record.
-3. Campaign state, then campaign actions (hire, build, research, make, buy,
-   sell).
-   Decision G (eighth session): the same seed gives the same campaign
-   events whatever the timing of the player's clicks. Step 3 does this by
-   giving the world, the recruits and the alien crews their own dice. Not
-   built now.
-
-A finished battle hands the campaign one outcome record. Battle replays are
-planned for but not built now.
+1. Dice and shot odds, together. **Built and committed on `main` (2026-11-13).**
+   Three kinds of dice with a roll log (`src/dice.rs`, 7 unit tests), and one
+   shot-odds rule (`Battle::shot_odds`, `walk_line`) for the shown and rolled
+   number, with height, range and cover (decided in the eighth session, see
+   `LORE.md`). Not built yet: the `ROLL LOG` screen, the `SEED` box on the
+   new-campaign page, saves, `IRON MAN MODE` and `FIXED DICE`.
+2. Battle rules, built in window-free slices (`&GameData` + `Battle.dice` -> plain events):
+   - **Slice 1: shooting and damage. Built and committed on `main` (2026-11-13,
+     19 unit tests in `odds_tests`).** `resolve_shot` returns `Vec<ShotEvent>`
+     with zero window/audio state; `play_shot` plays tracers, sound, debris, and
+     log lines. Covers cover-band hits (`round_outcome`), strays (`fly_stray`),
+     breakable scenery (`strike_scenery`, `damage_obstacle`), friendly-fire
+     morale (`25%` unhurt, `50%` hurt, `100%` death), `Battle.incidents`, and
+     the `50..=150%` `roll_damage` rule.
+   - **Slice 2: movement, 8-direction `reachable`, and symmetric `OVERWATCH`.**
+     Replaces 4-direction `.take(90)` `reachable` with an 8-direction Dijkstra
+     search matching `path_to`; adds `resolve_move(&GameData, mover, path) ->
+     Vec<MoveEvent>` resolving tile-by-tile TU deduction, visibility, and
+     reaction shots immediately (`update_units(dt)` becomes pure visual
+     playback); unifies `Unit.facing` (`atan2` vs `(sin, cos)` 90° mismatch), fixes `opportunity_fire` early-`break` and duplicate-shot bugs, and adds `overwatch: bool` so reaction shots fire only for units placed on `OVERWATCH` (symmetric for soldiers, refugees, and aliens).
+   - **Slice 3: morale, panic, fear hooks, and bond proximity hooks.** Cuts
+     `start_player_turn`, `start_alien_turn`, `tick_smoke_and_fire`, and
+     `check_unit_panic` free of `&mut Game` (`Vec<TurnEvent>`), running wound
+     bleed -> deduplicated fire burn -> `+15` morale recovery -> Package 3b
+     fear hook (with flare/flashlight/non-feared-fire light steadying fear of
+     the dark, Q70) -> bond proximity hook (Q41) -> panic check.
+   - **Slice 4: `dt`-free alien command generation & per-creature dispatch.**
+     Removes the `0.40 s` `alien_timer` gate from rule execution (`next_ai_command`
+     emits `BattleCommand`s played back at `0.40 s` pacing on screen and
+     microseconds in `--bench`), splits AI into per-creature hooks (`0..=11`),
+     and replaces `weapons[0]` (`SERVICE PISTOL`) in alien melee with each
+     creature's own natural weapon row.
+   - **Slice 5: symmetric 1-roll Reach, pure `BlastEvent`s, and `BattleOutcome`.**
+     Unifies player and alien Reach into `resolve_reach` (one shared roll),
+     routes ground-targeted `Cannon`/`Launcher` shots through LOF + scatter/hit checks instead of raw `explode`, extracts `resolve_explosion` logging friendly blast hits to `Battle.incidents`, and replaces `finalize`'s 7 loose return values with
+     one serializable `BattleOutcome` struct.
+3. **Campaign state extraction & Decision G child `Dice` streams.**
+   Extracts `CampaignState` and `CampaignCommand` out of `Game` / `base.rs` UI
+   callbacks, and splits campaign randomness via `mix64(campaign_seed ^ TAG)`
+   into `world_dice`, `recruit_dice`, `crew_dice(site_id)`,
+   `trait_dice(campaign_seed, soldier_id)`, and passive tactical `spot_dice` so
+   UI click timing, trait dealing, or Gorger spotting never shifts `--self-test`.
+4. **Atomic versioned `SaveEnvelope`, `IRON MAN MODE`, and `FIXED DICE`.**
+   Stored under OS user data (`~/.local/share/defending-earth/saves/` on Linux,
+   never in the repo) via `.tmp` -> `fsync` -> `rename`, storing `CampaignState`,
+   optional `BattleSave`, `Dice` cursors for `FIXED DICE`, and read-only
+   `finished: true` archive mode for completed `IRON MAN MODE` campaigns.
+5. **Headless `--bench` & `--agent-play` CLI + three calibration reports**
+   (proposed for Q27): (1) Win-Rate & Economy across `careless`/`average`/`careful`
+   bots, (2) Shown-vs-Rolled Dice Calibration (`|z| > 3.0` drift flag, exact
+   `0%`/`100%` bounds), and (3) Event & Rule Coverage flagging zero-fire rules.
 
 ### Package 1. Groundwork
 
@@ -862,8 +1069,7 @@ No art needed. Can be done alongside graphics phase 3.
   the player's soldiers". Today that can never happen. A knocked-out
   soldier is counted as dead, the squad cannot withdraw, and the enemy
   never takes anyone.
-- Adds: a soldier can be unconscious without being dead. They can be woken
-  or carried.
+- Adds: a soldier can be unconscious without being dead (unifying the `stun >= max_hp` vs `stun >= hp` check across `hit_unit`, `kill_unit`, and `finalize`). They can be woken or carried. Also fixes `monthly_tick`'s `SEPARATE TERMS` `last_delta` ordering bug and consumes studied captives from `captured_aliens` when study kills them.
 - Adds: a withdraw action. The squad leaves, and anyone not aboard is left
   on the field.
 - Adds: the enemy can take a soldier, by Reach or by carrying them off.
@@ -1003,10 +1209,12 @@ thing is present, so a soldier may serve for years before it shows.
 - **The hit must be big enough.** Morale climbs back by 15 every turn
   today, and panic is only checked below 50. A fear that costs less than
   it gets back would never bite.
-- **The dark is the whole battle for now.** The game knows night from day,
-  not which tiles are lit. So a soldier afraid of the dark is afraid for
-  all of a night battle. Flashlights and flares (graphics phase 3) may
-  let us do better later.
+- **Standing in light steadies fear of the dark (decided 2026-11-13, tenth session).**
+  Rule-side illumination marks tiles lit by a thrown hand flare, sky flare,
+  active flashlight cone, or burning tile (`Tile.fire > 0`). Standing in that
+  light steadies a soldier's fear of the dark — except fire light does not
+  steady a soldier who also fears fire. Exact numbers are to settle (Q70;
+  rule-side light never reads `gfx.rs`).
 - **Dropped work.** The earlier plan had rain triggers and a heavy-rain
   flag for the fear of water. Water does nothing on land, so both are
   gone.
@@ -1053,13 +1261,12 @@ screen and the book of citations, to Fable's layout. Needs 1a and 3d. Added in t
 session (2026-11-13). Pairs with graphics phase 4 for the ribbon designs.
 - **Ribbons replace jobs.** There are no classes and no fixed path. A
   soldier grows by what they do, again and again.
-- **Eleven ribbons:** ten to start, and a luck ribbon added in the ninth
-  session. The ten are rifle, shotgun, knife, explosives, medic,
-  scout (spotting enemies first), overwatch (reaction shots), Reach,
-  survivor (living through heavy damage gives a defence bonus over time)
-  and creatures. The luck ribbon grows from stray kills, hits made at very
-  low odds, and living through shots that should have hit. Its name and
-  what it gives are to settle. Ribbon names and designs are to settle.
+- **Eleven ribbons (names and 5-level cloth-and-metal design settled 2026-11-13, tenth session):**
+  `RIFLE`, `SHOTGUN`, `KNIFE`, `EXPLOSIVES`, `MEDIC`, `SCOUT`, `OVERWATCH`,
+  `REACH`, `SURVIVOR`, `CREATURES`, and `CHARMED` (`35 mm × 10 mm` woven cloth
+  bar: bare cloth at level 1, 1/2/3 dull-metal `#7d776c` studs at levels 2–4,
+  three dull-metal studs inside a thin dull-metal frame at level 5). `CHARMED` grows from stray kills, low-odds
+  hits, and surviving high-odds enemy shots; what it grants in play remains Q61.
 - **Five levels each.** A higher level replaces the lower one on the
   ribbon board on the dress uniform.
 - **Creature ribbons.** Kills for beasts and machines. Captures for people
@@ -1106,8 +1313,14 @@ session (2026-11-13). Pairs with graphics phase 4 for the ribbon designs.
   should not shift the main dice. The citations' free shots touch time
   units and reaction fire, so check them when they are built.
 
-**Stories players find themselves (seventh session, 2026-11-13).** Four
-more items. Which package each belongs to is to settle. Nothing is built.
+**Stories players find themselves (seventh & eighth sessions, 2026-11-13).**
+Proposed package homes below (to confirm with the owner in Q45; nothing built yet):
+- **Ribbon history** -> Package `3f` (`Soldier.ribbon_history`: mission, date, tipping deed).
+- **Shielding** -> Package `3f` on top of Slice 1's `-25` friendly cover band (`RoundOutcome`).
+- **Bonds & partner-loss roll** -> Slice 3 morale proximity/shock hooks + Package `3d`/`3f` records (`trait_dice`).
+- **Moment of the battle** -> Package `0` debrief selector (`BattleOutcome` + `last_roll_log`) -> `1a` & `10a`.
+- **Memorial wall** -> Package `5a` base screen (desaturated `R2` dress portrait, archived in finished `0` saves & `10a`).
+- **Deployments** -> Package `10a` `pool.json` counter + Package `3f`/`R2` veteran dress-uniform mark.
 - **Bonds.** Soldiers bond by fighting side by side. A bonded partner
   nearby steadies morale; a partner hurt or killed hits it hard. Losing a
   partner rolls shaken or hardened. Leans on the morale rules and on the
@@ -1378,9 +1591,11 @@ civilians from package 4. "The open door" needs 5b.
 and sound. Needs 1a-2.
 - **First appearance:** after the Registrar has read one of the player's
   soldiers.
-- A new unit, added at the end of the creature table. It is built from a
-  lost soldier's numbers and wears their face. It needs a human-shaped
-  drawing while on the enemy's side.
+- A new unit (`kind = 11`), added at the end of `alien_def`. **Item-slot
+  collision safeguard:** raw `50 + kind` (`61` = `LIVE TENDER`) and `61 + kind`
+  (`72` = `SPINE`) collide with fixed `SURFACE_ITEMS` slots! All loot/capture
+  code must route through `corpse_item_slot` / `captive_item_slot`, returning
+  `None` for `kind == 11` (or free slots `74`/`75` if the owner chooses in Q72).
 - The campaign keeps a batch number. It rises over time. How many batches
   there are is set with the test bench, then checked by playing.
 - **Early batches carry no weapon.** They run at the squad, cling to a
@@ -1508,8 +1723,11 @@ arrival, Sonnet for the screen to Fable's layout. Needs nothing, so it can be bu
 **10b. The hand-driven character designer.** Medium. Fable for the head
 builder and the slider list, Sonnet for the screen to Fable's layout. Needs 10a, 1a
 and 3e. Built before 10c.
-- **The face:** a detailed face with many sliders. The slider list is to
-  settle.
+- **The face (settled 2026-11-13, tenth session):** built on MPFB2 `v2.0.18`
+  CC0 base mesh and shape targets (data only, no GPL code), driven by **24 face
+  sliders in 6 groups of 4** (head shape, brow and eyes, nose, mouth and lips,
+  jaw and chin, cheeks and ears) **plus age and weight** (confirmed on the `H2`
+  head design sheet, Q39).
 - **The body:** simple. Build, height within a small range, skin, hair
   style and colour, and a voice.
 - **Also set by the player:** name, nickname, a short background (a line
@@ -1631,8 +1849,7 @@ that needs them starts.
     (package 9).
 
 *Added 2026-11-13 with the test bench and the scale sheet:*
-26. How many metres across a battlefield square is. It must be settled with
-    the user before any modelling starts (the scale sheet, graphics phase 4).
+26. ~~How many metres across a battlefield square is.~~ **Settled 2026-11-13 (tenth session):** `2.0 m` across (`1.8 m` soldier height in `source_assets/scale/scale_sheet.json`; `K1` lands in Wave 2).
 27. The test bench's report file format and command-line options (package
     0). Its real size, once the tangle of rules and drawing has been
     measured.
@@ -1657,15 +1874,13 @@ saves; see `LORE.md`):*
 
 *Added 2026-11-13 with the sixth session (the character designer and ribbons;
 see `LORE.md`):*
-35. Ribbon names and designs: eleven ribbons since the ninth session (ten
-    plus the luck ribbon), five levels each (packages 3f and graphics
-    phase 4).
+35. ~~Ribbon names and designs: eleven ribbons, five levels each.~~ **Settled 2026-11-13 (tenth session):** `RIFLE`, `SHOTGUN`, `KNIFE`, `EXPLOSIVES`, `MEDIC`, `SCOUT`, `OVERWATCH`, `REACH`, `SURVIVOR`, `CREATURES`, `CHARMED` on a woven cloth bar with 1/2/3 dull-metal studs and a level-5 frame, plus `RIBBON BOARD`, `CITATION`, and `BOOK OF CITATIONS`.
 36. More hidden abilities, and the exact effects of RANGER, BREACHER,
     GUARDIAN and GHOST (package 3f, set with the test bench).
 37. Footprints: who reads them (soldiers, aliens or both), how long they
     last, and which weather and ground count (package 3g).
 38. How ribbons and citations relate to the earned traits in 3d (package 3f).
-39. The face slider list (package 10b).
+39. ~~The face slider list (package 10b).~~ **Settled in structure 2026-11-13 (tenth session):** 24 face sliders in 6 groups of 4 plus age and weight on MPFB2 CC0 shapes; final slider names confirmed when the `H2` sheet is shown.
 40. The licence of the MediaPipe face landmarker's model file (package
     10c). Not yet checked.
 
@@ -1730,7 +1945,7 @@ in the code:*
 *To settle from the ninth session:*
 59. How trust is lost after friendly fire: how the bond is damaged, and when
     it becomes a grudge (package 3f).
-60. The luck ribbon's name (package 3f, NAMES.md).
+60. ~~The luck ribbon's name (package 3f, NAMES.md).~~ **Settled 2026-11-13 (tenth session):** `CHARMED`.
 61. What the luck ribbon gives the soldier (package 3f).
 *To settle from the tenth session (the design fan-out, 2026-11-13):*
 62. The sky flare: its on-screen name, cost and numbers.
@@ -1750,6 +1965,20 @@ in the code:*
     `--lights off`.
 69. Whether some soldiers spot the buried Gorger's faint sign better than
     others.
+70. Exact numbers for flare, flashlight, and non-feared-fire light steadying
+    fear of the dark (recommended: full suppression in flare light, half
+    morale hit in a flashlight beam or non-feared fire; Package 3b).
+71. Lamp shadow arbitration when a hand flare, fire group, and Glow pool share
+    a dark firefight (recommended: nearest hand flare keeps 4-way horizontal
+    round shadows; fire and Glow stay unshadowed point lamps so cone
+    flashlights keep the 4 shadow tiles whenever no flare burns; Phase 3).
+72. Fallen or stunned `kind = 11` human worker item-slot policy (recommended:
+    grant no warehouse specimen item, updating `lost_soldiers` / debrief
+    records instead; alternative: allocate free `SURFACE_ITEMS` slots `74` and
+    `75`; Package 7b).
+73. Single-square cover tie-break order when one square holds an obstacle, a
+    friendly unit, and smoke (recommended: confirm live Slice 1 order
+    `obstacle -> friend -> smoke` in `tactical.rs:1076–1083`).
 
 ## Ideas (unsorted; we sort these into versions together)
 
