@@ -12,6 +12,8 @@ mod dogfight;
 mod audio;
 mod sky;
 mod gfx;
+mod fx_lights;
+pub use fx_lights::{FX_FIRE, FX_GLOW};
 
 use data::*;
 use dice::{Dice, Roll};
@@ -462,7 +464,7 @@ pub struct Game {
     pub dbg_t: f32,
     /// Debug: soldiers' flashlights, 0 auto (on in the dark), 1 always on, 2 always off (`--lights`).
     pub dbg_lights: u8,
-    /// Debug: effects to show in a battle, one bit each (`--fx`): 1 a hand flare, 2 a sky flare.
+    /// Debug: effects to show in a battle, one bit each (`--fx`): 1 hand flare, 2 sky flare, 4 fire, 8 Glow.
     pub dbg_fx: u8,
 }
 
@@ -2358,6 +2360,8 @@ async fn main() {
                     match name {
                         "flare" => game.dbg_fx |= 1,
                         "skyflare" => game.dbg_fx |= 2,
+                        "fire" => game.dbg_fx |= fx_lights::FX_FIRE,
+                        "glow" => game.dbg_fx |= fx_lights::FX_GLOW,
                         _ => eprintln!("--fx: unknown effect '{}'", name),
                     }
                 }
