@@ -702,7 +702,7 @@ then checked by playing.
   start of each turn.
 - IRON MAN MODE: one save slot, saved by the game after every decision.
   When the campaign ends, won or lost, the save is kept as a finished
-  record that can be looked at but not played on.
+  record that can looked at but not played on.
 - IRON MAN MODE and FIXED DICE are chosen on the new-campaign page, next to
   the seed, and are locked for the whole campaign.
 - Each save records the game version. Until version 1.0 there is no
@@ -1240,9 +1240,15 @@ until the first is much farther along. What is already written about it
 
 ## Still to decide
 
-- Lash confirmation (still unanswered, see "Proposed, not yet answered")
-  and the open sea Regent details.
-- How the Bloat looks (no picture for it yet).
+- ~~Lash confirmation~~ (answered 2026-11-13, tenth session: the
+  many-legged marksman picture is the Lash). Still open, waiting with the
+  sea campaign: the sea Regent details (how many Vessels make a raft,
+  whether scattered Vessels can re-join during a battle, and what killing
+  versus scattering gives the player).
+- ~~How the Bloat looks~~ (answered 2026-11-13, tenth session: one
+  thin-skinned, see-through amber-grey gas bladder about 1.5 m across,
+  veined in red, with the dark frame showing as ribs and limp hanging
+  feelers).
 - The sea roster (Fathom, Wader, Mantle, Deacon, Bell, Silt, Lamp, Wreath,
   Hulk): how the Root's reading of sea life changes each.
 - The order of the reveal that nobody is home, and of the name.
