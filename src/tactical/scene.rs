@@ -1303,7 +1303,7 @@ pub(super) fn draw_unit_overlays(g: &mut Game, b: &Battle, cam: &Camera3D) {
                 let chance = if b.selected < b.units.len() {
                     let o = b.shot_odds(&g.data, b.selected, i, b.mode);
                     // A blocked line is never rolled, so no number is shown.
-                    if o.blocked { "NO LINE".to_string() } else { odds_text(o.percent, b.mode) }
+                    if o.blocked { "NO LINE".to_string() } else { odds_text_for_weapon(o.percent, b.mode, &g.data.weapons[b.units[b.selected].weapon]) }
                 } else { "0%".to_string() };
                 let label = format!("{}  {}  HP {}", u.name, chance, u.hp);
                 let tw = ui.width(11.0, &label) + 14.0;

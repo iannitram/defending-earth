@@ -85,6 +85,11 @@ pub struct SingleBattleSummary {
     pub aliens_stunned_captured: u32,
     pub aliens_remaining: u32,
     pub panics: u32,
+    pub spine_or_nacre_recovered: i32,
+    pub glow_or_brine_recovered: i32,
+    pub slag_recovered: i32,
+    pub gorger_meat_recovered: i32,
+    pub glow_pools_collected: u32,
     pub logged_rolls: usize,
 }
 
@@ -117,6 +122,11 @@ pub struct BenchReport {
     pub aliens_killed: u32,
     pub aliens_stunned_captured: u32,
     pub panics: u32,
+    pub spine_or_nacre_recovered: i32,
+    pub glow_or_brine_recovered: i32,
+    pub slag_recovered: i32,
+    pub gorger_meat_recovered: i32,
+    pub glow_pools_collected: u32,
     pub total_logged_rolls: usize,
     pub battles: Vec<SingleBattleSummary>,
 }
@@ -1092,6 +1102,7 @@ pub fn run_single_battle_headless(
     let hearth_kia = post.kia;
     let hearth_lost_alive = post.lost_alive.len() as u32;
     let live_captured = post.live_captured;
+    let loot = post.loot;
     let hearth_unconscious = b
         .units
         .iter()
@@ -1157,6 +1168,11 @@ pub fn run_single_battle_headless(
         aliens_stunned_captured,
         aliens_remaining,
         panics,
+        spine_or_nacre_recovered: loot.spine_or_nacre,
+        glow_or_brine_recovered: loot.glow_or_brine,
+        slag_recovered: loot.slag,
+        gorger_meat_recovered: loot.gorger_meat,
+        glow_pools_collected: loot.pool_tiles_collected,
         logged_rolls: rolls.len(),
     };
     (summary, rolls)
@@ -1193,6 +1209,11 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
     let mut aliens_killed = 0u32;
     let mut aliens_stunned_captured = 0u32;
     let mut panics = 0u32;
+    let mut spine_or_nacre_recovered = 0i32;
+    let mut glow_or_brine_recovered = 0i32;
+    let mut slag_recovered = 0i32;
+    let mut gorger_meat_recovered = 0i32;
+    let mut glow_pools_collected = 0u32;
     let mut total_logged_rolls = 0usize;
     let mut battles = Vec::with_capacity(cfg.battles);
 
@@ -1240,6 +1261,11 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
         aliens_killed += summary.aliens_killed;
         aliens_stunned_captured += summary.aliens_stunned_captured;
         panics += summary.panics;
+        spine_or_nacre_recovered += summary.spine_or_nacre_recovered;
+        glow_or_brine_recovered += summary.glow_or_brine_recovered;
+        slag_recovered += summary.slag_recovered;
+        gorger_meat_recovered += summary.gorger_meat_recovered;
+        glow_pools_collected += summary.glow_pools_collected;
         total_logged_rolls += summary.logged_rolls;
         battles.push(summary);
     }
@@ -1283,6 +1309,11 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
         aliens_killed,
         aliens_stunned_captured,
         panics,
+        spine_or_nacre_recovered,
+        glow_or_brine_recovered,
+        slag_recovered,
+        gorger_meat_recovered,
+        glow_pools_collected,
         total_logged_rolls,
         battles,
     }
@@ -1318,6 +1349,7 @@ Overwatch reaction shots: {}
 Hearth casualties:        {} KIA, {} lost alive, {} unconscious, {} wounded survivors
 Enemy casualties:         {} killed, {} stunned or captured
 Panics:                   {}
+Salvage recovered:        {} structure, {} power, {} Slag, {} Gorger meat ({} Glow pools)
 Total logged dice rolls:  {}
 ",
         r.seed,
@@ -1349,6 +1381,11 @@ Total logged dice rolls:  {}
         r.aliens_killed,
         r.aliens_stunned_captured,
         r.panics,
+        r.spine_or_nacre_recovered,
+        r.glow_or_brine_recovered,
+        r.slag_recovered,
+        r.gorger_meat_recovered,
+        r.glow_pools_collected,
         r.total_logged_rolls,
     )
 }
@@ -1384,6 +1421,11 @@ pub fn bench_report_to_json(r: &BenchReport) -> String {
                 "aliens_stunned_captured": b.aliens_stunned_captured,
                 "aliens_remaining": b.aliens_remaining,
                 "panics": b.panics,
+                "spine_or_nacre_recovered": b.spine_or_nacre_recovered,
+                "glow_or_brine_recovered": b.glow_or_brine_recovered,
+                "slag_recovered": b.slag_recovered,
+                "gorger_meat_recovered": b.gorger_meat_recovered,
+                "glow_pools_collected": b.glow_pools_collected,
                 "logged_rolls": b.logged_rolls,
             })
         })
@@ -1421,6 +1463,11 @@ pub fn bench_report_to_json(r: &BenchReport) -> String {
         "aliens_killed": r.aliens_killed,
         "aliens_stunned_captured": r.aliens_stunned_captured,
         "panics": r.panics,
+        "spine_or_nacre_recovered": r.spine_or_nacre_recovered,
+        "glow_or_brine_recovered": r.glow_or_brine_recovered,
+        "slag_recovered": r.slag_recovered,
+        "gorger_meat_recovered": r.gorger_meat_recovered,
+        "glow_pools_collected": r.glow_pools_collected,
         "total_logged_rolls": r.total_logged_rolls,
         "battles": battle_rows,
     });
