@@ -544,7 +544,7 @@ impl Battle {
         let Some(cost) = self.snap_shot_cost(data, unit_idx) else { return false };
         let u = &self.units[unit_idx];
         let wd = &data.weapons[u.weapon];
-        u.alive && u.status.dazed == 0 && u.tu >= cost as f32 && (wd.infinite || u.ammo > 0)
+        u.alive && !u.status.blocks_overwatch() && u.tu >= cost as f32 && (wd.infinite || u.ammo > 0)
     }
 
     /// Toggle symmetric `OVERWATCH` for a player soldier (`'O'` key or HUD button).
@@ -1009,11 +1009,11 @@ impl Battle {
             return;
         }
         for e in events {
-            match *e {
+            match e {
                 ExplosionEvent::Detonated { at: (tx, ty), dtype, radius, .. } => {
                     let center_h = tile_at(self, tx, ty).h;
                     let p = world_pos(tx as f32, ty as f32, center_h) + vec3(0.0, 0.25, 0.0);
-                    if dtype == 5 {
+                    if *dtype == 5 {
                         g.audio.play_reload();
                     } else if self.underwater {
                         g.audio.play_uw_explosion();
@@ -1023,44 +1023,44 @@ impl Battle {
                     self.effects.push(Effect::Explosion {
                         p,
                         t: 0.0,
-                        life: if dtype == 5 { 0.45 } else { 0.70 },
-                        radius,
+                        life: if *dtype == 5 { 0.45 } else { 0.70 },
+                        radius: *radius,
                     });
                     self.effects.push(Effect::Flash {
                         p,
                         t: 0.0,
                         life: 0.32,
-                        color: if dtype == 5 {
+                        color: if *dtype == 5 {
                             Color::new(0.8, 0.8, 0.85, 0.8)
-                        } else if dtype == 1 {
+                        } else if *dtype == 1 {
                             Color::new(1.0, 0.45, 0.1, 1.0)
                         } else {
                             Color::new(1.0, 0.75, 0.25, 1.0)
                         },
-                        size: radius * 1.2,
+                        size: *radius * 1.2,
                     });
-                    self.screen_flash = if dtype == 5 { 0.2 } else { 0.85 };
+                    self.screen_flash = if *dtype == 5 { 0.2 } else { 0.85 };
                 }
                 ExplosionEvent::SceneryHit { x, y, change, .. } => match change {
                     ObstacleChange::Crumbled => {
                         self.log("WALL CRUMBLED INTO LOW COVER!", AMBER);
                         g.audio.play_demolish();
-                        self.debris(x, y, None);
+                        self.debris(*x, *y, None);
                     }
                     ObstacleChange::Destroyed { was } => {
                         g.audio.play_demolish();
-                        if was == 4 {
+                        if *was == 4 {
                             self.log("WALL BREACHED! SIGHTLINE OPENED.", CYAN);
-                        } else if was == 2 {
+                        } else if *was == 2 {
                             self.log("COVER DEMOLISHED BY BLAST.", TEXT);
                         }
-                        self.debris(x, y, Some(was));
+                        self.debris(*x, *y, Some(*was));
                     }
                     ObstacleChange::Damaged | ObstacleChange::Unbreakable => {}
                 },
                 ExplosionEvent::UnitHit { unit, damage, stun, .. } => {
-                    if stun {
-                        let (ux, uy) = (self.units[unit].x, self.units[unit].y);
+                    if *stun {
+                        let (ux, uy) = (self.units[*unit].x, self.units[*unit].y);
                         self.effects.push(Effect::Text {
                             p: vec3(ux * TILE, tile_at(self, ux.round() as i32, uy.round() as i32).h as f32 * 0.62 + 1.2, uy * TILE),
                             text: format!("STUN +{}", damage),
@@ -1069,10 +1069,10 @@ impl Battle {
                             life: 0.7,
                         });
                     } else {
-                        self.units[unit].hit_flash = 0.15;
-                        if damage > 0 {
+                        self.units[*unit].hit_flash = 0.15;
+                        if *damage > 0 {
                             self.effects.push(Effect::Text {
-                                p: self.chest_pos(unit),
+                                p: self.chest_pos(*unit),
                                 text: format!("-{}", damage),
                                 color: ui::RED,
                                 t: 0.0,
@@ -1082,7 +1082,7 @@ impl Battle {
                     }
                 }
                 ExplosionEvent::UnitDied { unit, killer, stunned, credited } => {
-                    self.play_shot(g, &[ShotEvent::Died { unit, killer, stunned, credited }]);
+                    self.play_shot(g, &[ShotEvent::Died { unit: *unit, killer: *killer, stunned: *stunned, credited: *credited }]);
                 }
                 ExplosionEvent::TileCloud { .. } | ExplosionEvent::FriendlyMorale { .. } => {}
             }
@@ -1419,7 +1419,7 @@ impl Battle {
     /// Package 1c per-creature AI behaviour hook called at the top of each hostile unit's step in
     /// `update_ai`. Returns `true` when a species-specific override handled the unit's turn, or
     /// `false` to fall through to standard AI (default until Package 4 creature rules land).
-    pub(super) fn apply_creature_ai_hook(&mut self, _data: &GameData, unit_idx: usize) -> bool {
+    pub(crate) fn apply_creature_ai_hook(&mut self, _data: &GameData, unit_idx: usize) -> bool {
         if unit_idx >= self.units.len() || !self.units[unit_idx].alive || !self.units[unit_idx].is_alien_roster() {
             return false;
         }
@@ -2057,7 +2057,7 @@ pub(super) fn soldier_armor_cur(armor: u8) -> [i32; 5] {
 }
 
 pub(super) fn reaction_score(u: &Unit) -> i32 {
-    if u.max_tu <= 0.0 { return 0; }
+    if u.max_tu <= 0.0 || u.status.blocks_overwatch() { return 0; }
     (u.reactions * u.tu.round() as i32) / (u.max_tu.round() as i32).max(1)
 }
 
@@ -2258,7 +2258,7 @@ impl Battle {
     ///    including stun-unconscious soldiers recovered from the secured field); on `withdrawn`, only
     ///    living non-taken Hearth soldiers standing inside `is_in_evac_zone`.
     /// 2. Soldiers lost alive (`lost_alive`): on `withdrawn`, `Taken` if `mind_controlled` else `LeftBehind`;
-    ///    on non-withdrawn `Defeat`, `Taken` if `mind_controlled` else `Abducted` if `is_stun_knockout()`.
+    ///    on non-withdrawn `Defeat`, `Taken` if `mind_controlled`, `Abducted` if `is_stun_knockout()`, else `LeftBehind`.
     ///    Each records `+1` mission & battle history before being moved from `g.soldiers` to `g.lost_soldiers`.
     /// 3. Killed in action (`u.hp <= 0`): marked `s.dead = true; s.hp = 0`.
     pub fn resolve_post_battle_outcome(&self, soldiers: &mut [Soldier]) -> PostBattleOutcome {
@@ -2335,6 +2335,11 @@ impl Battle {
                     s.stun = 0;
                     s.wounds = u.wounds;
                     lost_alive.push((u.soldier_idx, LostKind::Abducted));
+                } else if self.phase == Phase::Defeat {
+                    s.hp = u.hp.max(1);
+                    s.stun = 0;
+                    s.wounds = u.wounds;
+                    lost_alive.push((u.soldier_idx, LostKind::LeftBehind));
                 } else {
                     s.hp = u.hp.max(1);
                     s.stun = 0;
