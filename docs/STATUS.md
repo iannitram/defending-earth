@@ -24,13 +24,13 @@ See `ROADMAP.md`.
 
 **2026-11-13:** a seventh lore session decided six ways for players to find their own stories: ribbon history, bonds, losing a bonded partner, a moment of the battle in each debrief, a memorial wall, and deployments for pool soldiers (`LORE.md`, "Seventh session"). Nothing is built; no code has changed.
 
-**2026-11-13:** package 0 step 1 was built: three kinds of dice with a roll log (`src/dice.rs`), and one shot-odds rule for the shown and rolled number with height, range and cover. Builds; 22 unit tests pass; the self-test passes (re-run after range and cover were added). Not committed yet. The ROLL LOG screen, the seed on the new-campaign page, saves, IRON MAN MODE and FIXED DICE are not built.
+**2026-11-13:** package 0 step 1 was built and committed on `main`: three kinds of dice with a roll log (`src/dice.rs`), and one shot-odds rule for the shown and rolled number with height, range and cover. Builds; 22 unit tests passed at that step; the self-test passed (re-run after range and cover were added). The ROLL LOG screen, the seed on the new-campaign page, saves, IRON MAN MODE and FIXED DICE are not built.
 
 **2026-11-13 (after the eighth session):** friendly fire and shielding were decided and are not built. A miss can now hit anyone or anything near its path, with no warning on screen; the shooter may gain a bad trait, the victim may lose trust, and the squad takes a morale hit. Shielding counts toward GUARDIAN and bonds. This changes two earlier decisions (`LORE.md`, "Eighth session, later part"). No code has changed.
 
-**2026-11-13 (ninth session):** slice 1 of the battle rules is built: the shot rules return events and need no window. It has stray shots, cover hits, scenery damage, friendly-fire morale and the 50 to 150 percent damage roll. 33 unit tests pass and the self-test passes all three steps. Not committed yet. See `LORE.md`, "Ninth session".
+**2026-11-13 (ninth session):** slice 1 of the battle rules is built and committed on `main`: the shot rules return events and need no window. It has stray shots, cover hits, scenery damage, friendly-fire morale and the 50 to 150 percent damage roll. 33 unit tests pass and the self-test passes all three steps. See `LORE.md`, "Ninth session".
 
-**2026-11-13 (tenth session, the design fan-out):** the first round of design jobs ran through the `claude` command line, judged by eye by the lead; the owner agreed with every verdict. Built: the scale sheet (`source_assets/scale/`), flashlights and flares in battles (graphics phase 3, first two of five parts), and first models of eight creatures (`source_assets/blender/creatures/`, verdicts in `VERDICTS.md` there). 33 unit tests and the self-test pass. Thirteen jobs were not started; their briefs are in `docs/briefs/`. `docs/HANDOFF.md` says what to do next.
+**2026-11-13 (tenth session, the design fan-out):** the owner answered six rounds of design questions (`LORE.md`, "Tenth session"), settling the 2 m battlefield square (1.8 m soldier), Lash picture confirmation, Bloat look, Cinder carrying no Registrar marks, Maul spike shape and placement, multi-square creature footprints, faint buried Gorger signs, refugee harnesses waiting until bodies are accepted, 24 face sliders in six groups plus age and weight, the six portrait stages on the same face shape, the 11 ribbon names (including `CHARMED`) with the five-level cloth-and-metal rule, `RIBBON BOARD` / `CITATION` / `BOOK OF CITATIONS` and the dress uniform, two flares, the weapon-mounted auto flashlight, and yellow-green Glow. Those decisions and the roadmap revision are now synced across `ROADMAP.md`, `ART_BIBLE.md`, `NAMES.md`, `CODE_MAP.md` and `LORE.md`. In the first round of `claude` command-line jobs, judged by eye by the lead and agreed by the owner: the scale sheet (`source_assets/scale/`), drawing-only battle flashlights and `--fx` flares (graphics phase 3, first two of five parts), and first Blender models of eight creatures (`source_assets/blender/creatures/`, verdicts in `VERDICTS.md`) were built; 33 unit tests and the self-test pass. Apart from those visual lights, none of the tenth-session rules, 2 m square change or models is in the game yet. Thirteen jobs remain in `docs/briefs/`; see `docs/HANDOFF.md`.
 
 ## Third lore session (2026-11-13)
 
@@ -45,24 +45,32 @@ See `ROADMAP.md`.
   - *Which fears.* The dark, fire, tight spaces, the Glow, water and
     sharks. Water and sharks do nothing on land, so they sleep until the
     sea campaign exists.
-  - *Portraits.* Six stages, from new recruit to the thousand-yard stare.
+  - *Portraits.* Six stages, from new recruit to the thousand-yard stare
+    (one-line looks on the same face shape settled 2026-11-13, tenth session:
+    1. New, 2. Blooded, 3. Seasoned, 4. Worn, 5. Hard, 6. The stare).
     On top come marks from events: scars from wounds, and changes that come
     with earned traits.
   - *The ending.* There is no pass mark. Every living freed Tender the
     player brings to the Moon weakens the Seed's defences. Very few makes
     the last mission nearly impossible; many makes it fair.
   - *How the Maul is controlled.* A control spike, a piece of Registrar
-    hardware driven into its molten core. Destroy the spike and the Maul
-    goes wild and attacks whoever is nearest, the enemy included.
+    hardware driven into its molten core (shape and placement settled
+    2026-11-13, tenth session: a black, exact, square-sided stake driven into
+    the top of the back between crystal clusters, standing about 1 m proud
+    with a broken ring-segment collar and amber lenses). Destroy the spike
+    and the Maul goes wild and attacks whoever is nearest, the enemy
+    included.
   - *Maul and Cinder.* Cinders are wild: nothing controls them, and they
     eat the enemy's dead as readily as ours. A Cinder grows as it eats, but
     it only becomes a full Maul between battles, never during one.
   - *How the Cinder looks.* A glowing, cube-shaped rock that rolls around,
-    almost cute. Its cube and the Registrar's cube sign must never be
-    confused (the rule is in `ART_BIBLE.md`).
-  - *Spotting a buried Gorger.* Shifting ground and dust that a careful
-    soldier can see from a few tiles away. The handheld radar finds one
-    reliably.
+    almost cute, carrying no Registrar marks at all — pure living stone
+    (decided 2026-11-13, tenth session). Its cube and the Registrar's cube
+    sign must never be confused (the rule is in `ART_BIBLE.md`).
+  - *Spotting a buried Gorger.* Faint signs on screen (settled 2026-11-13,
+    tenth session: about 1 square of slowly heaving soil with a thin wisp of
+    dust every few seconds) that a careful soldier can see from a few tiles
+    away. The handheld radar finds one reliably.
   - *The human worker.* It first appears after the Registrar has read one
     of the player's soldiers. Early batches carry no weapon: they run at
     the squad, cling, and call out in broken recorded lines. Late batches
@@ -120,9 +128,13 @@ See `ROADMAP.md`.
   - Multiplayer: what a joined player controls and gains; how players tell
     real chat from the Registrar's; soldiers crossing between games.
   - The order of the reveal that nobody is home, and of the name.
-  - Whether the many-legged marksman picture was meant for the Lash.
-  - How the Bloat looks (no picture yet). The Cinder now has a description
-    but no picture.
+  - ~~Whether the many-legged marksman picture was meant for the Lash.~~
+    Closed in the tenth session (2026-11-13): confirmed as the Lash.
+  - ~~How the Bloat looks.~~ Closed in the tenth session (2026-11-13): one
+    thin-skinned, see-through amber-grey gas bladder about 1.5 m across,
+    veined in red, with the dark frame showing as ribs and limp hanging
+    feelers. First Blender models exist for both Bloat and Cinder
+    (`source_assets/blender/creatures/`).
   - Enemy craft, and the look of the Seed and the Root.
   - Waiting with the sea campaign: the sea roster and the sea Regent
     details.
@@ -148,9 +160,12 @@ See `ROADMAP.md`.
      settle.)
   7. Does a freed Tender count for the ending if it is alive at base, or
      only if it is aboard the transport to the Moon?
-- **Documents not yet in step.** `LORE.md` keeps its older "Still to
-  decide" list, which still shows questions this session closed. Where the
-  two disagree, the "Third session" section wins.
+- **Documents synced through the tenth session.** `ART_BIBLE.md`,
+  `NAMES.md`, `CODE_MAP.md` and `LORE.md` ("Still to decide") have been
+  brought in step with the settled decisions through the tenth session
+  (battlefield square 2 m, creature looks and footprints, 24 face sliders +
+  age/weight, six portrait stages, 11 ribbon names including `CHARMED`,
+  weapon flashlight, two flares, and yellow-green Glow).
 
 ## Second lore session (2026-11-13)
 
@@ -274,10 +289,16 @@ See `ROADMAP.md`.
 
 ## Next, in order
 
-1. **Read `docs/HANDOFF.md`.** It lists the thirteen design jobs not yet
-   run, in order, and what is waiting on the owner.
-2. **Graphics phase 3, the rest:** fire (G3), glow (G4), then night,
-   overcast and storm skies (G5). Flashlights and flares are built.
+1. **Tenth-session design pass (second round, `docs/HANDOFF.md`).** The
+   design pass of the tenth session is under way (scale sheet, ten land
+   creatures, soldier kit/head/portraits, 11 ribbons and dress uniform, and
+   phase 3 lights/skies). Apart from the drawing-only flashlights and `--fx`
+   flares, nothing from the tenth session is in the game yet. Run and judge
+   the remaining design jobs in `docs/briefs/`, and ask the owner the open
+   build questions (`ROADMAP.md`, items 62 to 69).
+2. **Graphics phase 3, the rest:** fire (G3), yellow-green Glow lights (G4),
+   then night, overcast and storm skies (G5). Flashlights and flares are
+   built.
 3. Phases 4–9 as listed in `ROADMAP.md`, which now holds the full list of
    things to design and animate and which AI model does which part.
 4. The game systems track in `ROADMAP.md`, alongside the graphics phases.
