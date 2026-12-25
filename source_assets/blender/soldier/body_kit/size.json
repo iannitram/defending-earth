@@ -1,0 +1,11 @@
+{
+  "name": "soldier",
+  "width_m": 0.52,
+  "depth_m": 0.629,
+  "height_m": 1.817,
+  "footprint_squares": [
+    1,
+    1
+  ],
+  "triangles": 22864
+}
