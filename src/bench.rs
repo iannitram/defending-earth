@@ -1034,6 +1034,7 @@ fn build_bench_setup(
         minute_of_day,
         kind: crate::data::MissionKind::Normal,
         gravity: crate::data::EARTH_GRAVITY,
+        goal: crate::data::MissionGoal::EliminateAll,
     };
     (soldiers, spec)
 }

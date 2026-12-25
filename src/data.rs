@@ -1072,6 +1072,13 @@ pub fn recovery_days_for_soldier(hp: i32, max_hp: i32, wounds: i32) -> u32 {
 pub const EARTH_GRAVITY: f32 = 1.0;
 pub const MOON_GRAVITY: f32 = 0.166;
 
+/// What a mission must do to be won.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum MissionGoal {
+    #[default]
+    EliminateAll,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum MissionKind {
     #[default]

@@ -456,6 +456,7 @@ pub struct MissionSpec {
     pub minute_of_day: i32,
     pub kind: MissionKind,
     pub gravity: f32,
+    pub goal: MissionGoal,
 }
 
 impl MissionSpec {
@@ -1021,6 +1022,7 @@ impl Game {
             minute_of_day: self.date.minute,
             kind,
             gravity,
+            goal: MissionGoal::default(),
         };
         for s in &mut self.soldiers {
             s.history.pre_battle_medkits = s.medkits;
@@ -2787,7 +2789,7 @@ async fn amain() {
                         name: "SUNKEN LINER // DEEP CONTACT".into(), lat: 20.0, lon: -160.0,
                         underwater: true, raid: false, biome: 13, aliens: vec![2,2,3,1,0], tier: 4,
                         site: None, reward: 300_000, final_mission: false,
-                        month: Month::May, minute_of_day: 860, kind: MissionKind::Normal, gravity: EARTH_GRAVITY,
+                        month: Month::May, minute_of_day: 860, kind: MissionKind::Normal, gravity: EARTH_GRAVITY, goal: MissionGoal::EliminateAll,
                     };
                     tactical::start(&mut game, spec);
                 }

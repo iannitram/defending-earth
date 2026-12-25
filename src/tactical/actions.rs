@@ -585,7 +585,7 @@ impl Battle {
             else { None };
         if let Some(kind) = kind {
             let (s, v) = (&self.units[shooter_idx], &self.units[target_idx]);
-            let soldier = |u: &Unit| if u.is_hearth_soldier() { Some(u.soldier_idx) } else { None };
+            let soldier = |u: &Unit| if u.is_hearth_soldier() { u.soldier_idx } else { None };
             self.incidents.push(Incident {
                 kind, turn: self.turn, shooter: shooter_idx, victim: target_idx,
                 shooter_name: s.name.clone(), victim_name: v.name.clone(),
@@ -758,14 +758,18 @@ impl Battle {
 
     pub(crate) fn check_end(&mut self) {
         if self.phase == Phase::Victory || self.phase == Phase::Defeat { return; }
-        if self.alive_aliens() == 0 {
-            self.phase = Phase::Victory;
-            self.end_timer = 0.0;
-            self.log("AREA SECURE. ALL HOSTILES NEUTRALISED.", ui::GREEN);
-        } else if self.alive_players() == 0 {
-            self.phase = Phase::Defeat;
-            self.end_timer = 0.0;
-            self.log("SQUAD LOST. THE MISSION IS A FAILURE.", ui::RED);
+        match self.goal {
+            MissionGoal::EliminateAll => {
+                if self.alive_aliens() == 0 {
+                    self.phase = Phase::Victory;
+                    self.end_timer = 0.0;
+                    self.log("AREA SECURE. ALL HOSTILES NEUTRALISED.", ui::GREEN);
+                } else if self.alive_players() == 0 {
+                    self.phase = Phase::Defeat;
+                    self.end_timer = 0.0;
+                    self.log("SQUAD LOST. THE MISSION IS A FAILURE.", ui::RED);
+                }
+            }
         }
     }
 
@@ -1366,7 +1370,7 @@ impl Battle {
                     if friendly {
                         if let Some(a) = attacker {
                             let (s, v) = (&self.units[a], &self.units[i]);
-                            let soldier = |u: &Unit| if u.is_hearth_soldier() { Some(u.soldier_idx) } else { None };
+                            let soldier = |u: &Unit| if u.is_hearth_soldier() { u.soldier_idx } else { None };
                             self.incidents.push(Incident {
                                 kind: IncidentKind::FriendlyFire,
                                 turn: self.turn,
@@ -1434,7 +1438,7 @@ impl Battle {
                 if friendly {
                     if let Some(a) = attacker {
                         let (s, v) = (&self.units[a], &self.units[i]);
-                        let soldier = |u: &Unit| if u.is_hearth_soldier() { Some(u.soldier_idx) } else { None };
+                        let soldier = |u: &Unit| if u.is_hearth_soldier() { u.soldier_idx } else { None };
                         self.incidents.push(Incident {
                             kind: IncidentKind::FriendlyFire,
                             turn: self.turn,
@@ -3274,7 +3278,7 @@ pub fn start_selftest(g: &mut Game) {
     let spec = MissionSpec {
         name: "AUTOMATED FIELD TEST".into(), lat: 0.0, lon: 0.0, underwater: false, raid: false,
         biome: 0, aliens: vec![0], tier: 1, site: None, reward: 0, final_mission: false,
-        month: Month::May, minute_of_day: 900, kind: MissionKind::Normal, gravity: EARTH_GRAVITY,
+        month: Month::May, minute_of_day: 900, kind: MissionKind::Normal, gravity: EARTH_GRAVITY, goal: MissionGoal::EliminateAll,
     };
     let mut b = Battle::new(g, spec);
     for y in 11..14 { for x in 3..18 {
@@ -3467,7 +3471,7 @@ impl Battle {
         let mut deployed_survivors = Vec::new();
         let mut lost_alive = Vec::new();
         for u in self.units.iter().filter(|u| u.is_hearth_soldier()) {
-            if let Some(s) = soldiers.get_mut(u.soldier_idx) {
+            if let Some((si, s)) = u.soldier_idx.and_then(|si| soldiers.get_mut(si).map(|s| (si, s))) {
                 s.missions = s.missions.saturating_add(1);
                 s.history.missions = s.missions;
                 s.kills = s.kills.saturating_add(u.kills);
@@ -3489,7 +3493,7 @@ impl Battle {
                     s.medkits = u.medkits;
                     s.has_knife = u.has_knife;
                     s.wounds = u.wounds;
-                    deployed_survivors.push(u.soldier_idx);
+                    deployed_survivors.push(si);
                 } else if self.withdrawn {
                     let sq = (u.x.round() as i32, u.y.round() as i32);
                     let boarded = u.alive && !u.is_stun_knockout() && !u.mind_controlled && self.is_in_evac_zone(sq.0, sq.1);
@@ -3503,29 +3507,29 @@ impl Battle {
                         s.medkits = u.medkits;
                         s.has_knife = u.has_knife;
                         s.wounds = u.wounds;
-                        deployed_survivors.push(u.soldier_idx);
+                        deployed_survivors.push(si);
                     } else {
                         s.hp = u.hp.max(1);
                         s.stun = 0;
                         s.wounds = u.wounds;
                         let kind = if u.mind_controlled { LostKind::Taken } else { LostKind::LeftBehind };
-                        lost_alive.push((u.soldier_idx, kind));
+                        lost_alive.push((si, kind));
                     }
                 } else if u.mind_controlled {
                     s.hp = u.hp.max(1);
                     s.stun = 0;
                     s.wounds = u.wounds;
-                    lost_alive.push((u.soldier_idx, LostKind::Taken));
+                    lost_alive.push((si, LostKind::Taken));
                 } else if u.is_stun_knockout() {
                     s.hp = u.hp.max(1);
                     s.stun = 0;
                     s.wounds = u.wounds;
-                    lost_alive.push((u.soldier_idx, LostKind::Abducted));
+                    lost_alive.push((si, LostKind::Abducted));
                 } else if self.phase == Phase::Defeat {
                     s.hp = u.hp.max(1);
                     s.stun = 0;
                     s.wounds = u.wounds;
-                    lost_alive.push((u.soldier_idx, LostKind::LeftBehind));
+                    lost_alive.push((si, LostKind::LeftBehind));
                 } else {
                     s.hp = u.hp.max(1);
                     s.stun = 0;
@@ -3536,7 +3540,7 @@ impl Battle {
                     s.medkits = u.medkits;
                     s.has_knife = u.has_knife;
                     s.wounds = u.wounds;
-                    deployed_survivors.push(u.soldier_idx);
+                    deployed_survivors.push(si);
                 }
             }
         }

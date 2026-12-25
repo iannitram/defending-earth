@@ -280,8 +280,8 @@ they touch different files; the card's "Files you may write" says which.
 
 | Wave | What | Lane | Size | Status |
 |---|---|---|---|---|
-| W17 | A mission goal field (no change in play) | code | small | READY |
-| W18 | Enemy units stop pointing at soldier 0 | code | small | READY |
+| W17 | A mission goal field (no change in play) | code | small | DONE 2026-12-25 |
+| W18 | Enemy units stop pointing at soldier 0 | code | small | DONE 2026-12-25 |
 | W19 | Separate dice for world, recruits, crews and spotting | code | medium | AFTER W09 |
 | W20 | Pull campaign state out of `Game` | code | large | AFTER W19 |
 | W21 | Campaign actions out of the drawing code | code | large | AFTER W20 |

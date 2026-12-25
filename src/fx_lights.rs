@@ -1865,6 +1865,7 @@ mod tests {
             minute_of_day: 720,
             kind: crate::data::MissionKind::Normal,
             gravity: crate::data::EARTH_GRAVITY,
+            goal: crate::data::MissionGoal::EliminateAll,
         };
         Battle {
             dice: crate::dice::Dice::from_seed(7),
@@ -1881,6 +1882,7 @@ mod tests {
             cam_pan: Vec2::ZERO,
             effects: Vec::new(),
             log: Vec::new(),
+            goal: mission.goal,
             mission,
             underwater,
             biome: 0,
