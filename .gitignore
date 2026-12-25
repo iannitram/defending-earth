@@ -11,3 +11,4 @@ source_assets/ribbons/bars/*.png
 source_assets/blender/soldier/*/renders/*
 !source_assets/blender/soldier/*/renders/contact.png
 !source_assets/blender/soldier/*/renders/*_strip.png
+source_assets/blender/tests/out/

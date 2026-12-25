@@ -358,8 +358,8 @@ answered. Their design is in Part 4.
 |---|---|---|---|---|
 | W60 | Real battle fire uses the phase 3 fire | eye | small | READY |
 | W61 | Flares become things soldiers carry and throw | code, then eye | medium | ASK Q62 Q63 |
-| W62 | The exporter: shared corners and a command line | code | medium | READY |
-| W63 | First model on the battlefield (the Cinder) | eye | medium | AFTER W62 |
+| W62 | The exporter: shared corners, a command line, skeletons and clips | code | medium | DONE 2026-12-25 |
+| W63 | First model on the battlefield (the Cinder) | eye | medium | READY |
 | W64 | The map is built once, not every frame | eye | medium | READY |
 | W65 | Low-detail game models and baked surfaces | eye | large | AFTER W63, ASK Q65 Q66 |
 | W66 | Bending models: the animation system | eye | large | AFTER W65 |
@@ -2415,6 +2415,28 @@ a new model store on `Game` loaded once at start from `assets/models/`;
 `MB` in the same file, which the emitted geometry must join. Judged in
 screenshots at the real camera height; frame time measured with 12
 Cinders.
+
+---
+
+**Found while building the exporter (2026-12-25). Each needs a change in
+`src/model.rs` before or during this wave:**
+1. A bone has no bind position. The game cannot tell where `hand_R` is, so
+   it cannot attach a weapon. The exporter writes the identity for every
+   `rest_matrix`, because `evaluate_clip_palette` returns it as a finished
+   matrix when no clip plays.
+2. `emit_to_geo` writes to `gfx::Geo`, but the battlefield's mesh builder
+   `MB` uses its own buffers. It also returns `VertexBufferOverflow` instead
+   of starting a new mesh.
+3. `validate_against_scale_sheet` measures the rest pose with kit. The
+   soldier (arms out, rifle in hand) and the middle Cinder both fail it.
+4. One colour per vertex serves both surface and glow, so dark rock with an
+   orange glow on the same vertex cannot be stored.
+5. `emit_to_geo` allocates arrays the size of the whole model on every call.
+
+Use the single middle Cinder, not the collection `model`, which holds all
+three sizes side by side. Exported test files are made by
+`source_assets/blender/export_dem.py` into `source_assets/blender/tests/out/`
+(not kept in git); `tests/read_dem.py` checks one as the loader would.
 
 ---
 
