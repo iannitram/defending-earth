@@ -3,15 +3,17 @@
 //! Runs full tactical battles using the exact same `GameData`, `Dice`, and
 //! Slice 1–5 `Battle` rule methods as the windowed game, without opening an
 //! X11/OpenGL window or loading fonts, textures, or audio.
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::data::{Cat, GameData, Month, Soldier, tu_cost};
+use crate::data::{Cat, GameData, LostKind, Month, Soldier, tu_cost};
 use crate::debrief_ui::parse_seed_input;
 use crate::dice::{Dice, Roll};
 use crate::tactical::{
-    AiStep, Battle, CoverKind, GroundShotEvent, HitVia, IncidentKind, MoveEvent, Phase, RADAR_SCAN_RADIUS,
-    RADAR_SCAN_TU, ReachAction, ReachEvent, RoundOutcome, ShotEvent, ShotMode, Side, Struck, TH,
-    TW, ThrowEvent, TurnEvent,
+    AiStep, Battle, CoverKind, ExplosionEvent, GroundShotEvent, HitVia, IncidentKind, MoveEvent, ObstacleChange,
+    PanicKind, Phase, RADAR_SCAN_RADIUS, RADAR_SCAN_TU, ReachAction, ReachEvent, RoundOutcome, SHOTGUN_PELLETS,
+    ShotEvent, ShotMode, Side, Struck, TH, TW, ThrowEvent, TurnEvent,
 };
 use crate::{MissionSpec, make_soldier_with_dice, roll_alien_with_dice};
 
@@ -30,6 +32,39 @@ pub struct BenchConfig {
     pub out_path: Option<String>,
 }
 
+/// Which reports `--bench-report` asked for. They change only what is printed and written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BenchSections {
+    pub summary: bool,
+    pub calibration: bool,
+    pub coverage: bool,
+}
+
+impl Default for BenchSections {
+    fn default() -> Self {
+        Self { summary: true, calibration: false, coverage: false }
+    }
+}
+
+fn parse_sections(list: &str) -> Result<BenchSections, String> {
+    let mut s = BenchSections { summary: false, calibration: false, coverage: false };
+    for word in list.split(',') {
+        match word {
+            "summary" => s.summary = true,
+            "calibration" => s.calibration = true,
+            "coverage" => s.coverage = true,
+            "all" => s = BenchSections { summary: true, calibration: true, coverage: true },
+            _ => {
+                return Err(format!(
+                    "--bench-report expects summary, calibration, coverage or all, got '{}'",
+                    word
+                ));
+            }
+        }
+    }
+    Ok(s)
+}
+
 impl Default for BenchConfig {
     fn default() -> Self {
         Self {
@@ -39,6 +74,180 @@ impl Default for BenchConfig {
             underwater: false,
             max_turns: DEFAULT_BENCH_MAX_TURNS,
             out_path: None,
+        }
+    }
+}
+
+/// Every event the rules can produce that the bench can see, in report order.
+pub const COVERAGE_EVENTS: [&str; 74] = [
+    // Weapons fire
+    "aimed shot hit",
+    "aimed shot missed",
+    "shotgun blast",
+    "cover hit on scenery",
+    "cover hit on a friend",
+    "stray round",
+    "stray through smoke",
+    "stray hit a unit",
+    "stray struck scenery",
+    "stray stopped by high ground",
+    "miss with no stray",
+    "stray kill",
+    "friendly-fire incident",
+    "friendly-harm morale loss",
+    "wound inflicted",
+    "stun damage dealt",
+    "unit killed by a hit",
+    "unit knocked out by a hit",
+    "scenery damaged",
+    "scenery crumbled",
+    "scenery destroyed",
+    "unbreakable scenery struck",
+    "reaction shot",
+    "move stopped early",
+    "melee hit",
+    "melee missed",
+    // Thrown and launched
+    "grenade thrown",
+    "smoke thrown",
+    "throw on target",
+    "throw scattered",
+    "ground shot",
+    "ground shot scattered",
+    "explosion",
+    "blast raised smoke",
+    "blast started fire",
+    // Turn start
+    "mind control ended",
+    "wound bled",
+    "fire burned",
+    "morale recovered",
+    "death at turn start",
+    "choke stun",
+    "choke knockout",
+    "panic held off",
+    "panic: freeze",
+    "panic: flee",
+    "panic: berserk",
+    // Reach
+    "Reach read",
+    "Reach rout passed",
+    "Reach rout failed",
+    "Reach take passed",
+    "Reach take failed",
+    // Creatures
+    "alien chose a grenade",
+    "alien chose to move closer",
+    "alien chose to fire",
+    "Bloat burst",
+    "Kite mark",
+    "Kite daze",
+    "Lash indirect shot",
+    "Gorger eruption",
+    "radar reveal",
+    "magma blast",
+    "corpse eaten",
+    "spike broken",
+    "Cinder born",
+    "Cinder grown",
+    "wild turn",
+    // Soldiers and battle end
+    "soldier killed",
+    "soldier lost: left behind",
+    "soldier lost: taken",
+    "soldier lost: abducted",
+    "enemy captured alive",
+    "withdraw",
+    "battle won",
+    "battle lost",
+];
+
+/// How often each of `COVERAGE_EVENTS` happened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Coverage(pub [u32; COVERAGE_EVENTS.len()]);
+
+impl Default for Coverage {
+    fn default() -> Self {
+        Self([0; COVERAGE_EVENTS.len()])
+    }
+}
+
+impl Coverage {
+    fn add(&mut self, name: &str, n: u32) {
+        let i = COVERAGE_EVENTS.iter().position(|e| *e == name).expect("unknown coverage event name");
+        self.0[i] += n;
+    }
+
+    fn hit(&mut self, name: &str) {
+        self.add(name, 1);
+    }
+
+    fn merge(&mut self, other: &Coverage) {
+        for (a, b) in self.0.iter_mut().zip(other.0.iter()) {
+            *a += b;
+        }
+    }
+}
+
+/// Shown against rolled for one roll label and one band of ten points of shown odds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OddsBucket {
+    pub tries: u32,
+    pub passes: u32,
+    /// Sum of the shown odds, out of 100 each.
+    pub odds_sum: i64,
+    /// Sum of p * (1 - p).
+    pub variance: f64,
+    /// Rolls shown as 100 that failed, or shown as 0 that passed.
+    pub impossible: u32,
+}
+
+impl OddsBucket {
+    pub fn expected(&self) -> f64 {
+        self.odds_sum as f64 / 100.0
+    }
+
+    /// Standard deviations between the passes seen and expected. 0 when no pass or fail was possible.
+    pub fn z(&self) -> f64 {
+        if self.variance > 0.0 {
+            (self.passes as f64 - self.expected()) / self.variance.sqrt()
+        } else {
+            0.0
+        }
+    }
+
+    pub fn flagged(&self) -> bool {
+        self.impossible > 0 || (self.tries >= CALIBRATION_MIN_TRIES && self.z().abs() > CALIBRATION_MAX_Z)
+    }
+}
+
+pub const CALIBRATION_MIN_TRIES: u32 = 30;
+pub const CALIBRATION_MAX_Z: f64 = 3.0;
+
+/// Percent checks, bucketed by (label, band), plus the labels that carry no odds and their counts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Calibration {
+    pub buckets: BTreeMap<(&'static str, i32), OddsBucket>,
+    pub left_out: BTreeMap<&'static str, u32>,
+}
+
+impl Calibration {
+    pub fn add_rolls(&mut self, rolls: &[Roll]) {
+        for r in rolls {
+            let (Some(odds), Some(passed)) = (r.odds, r.passed) else {
+                *self.left_out.entry(r.what).or_default() += 1;
+                continue;
+            };
+            let shown = odds.clamp(0, 100);
+            let b = self.buckets.entry((r.what, shown / 10 * 10)).or_default();
+            let p = shown as f64 / 100.0;
+            b.tries += 1;
+            b.passes += u32::from(passed);
+            b.odds_sum += shown as i64;
+            b.variance += p * (1.0 - p);
+            if (shown == 100 && !passed) || (shown == 0 && passed) {
+                b.impossible += 1;
+            }
         }
     }
 }
@@ -100,6 +309,7 @@ pub struct SingleBattleSummary {
     pub gorger_meat_recovered: i32,
     pub glow_pools_collected: u32,
     pub logged_rolls: usize,
+    pub coverage: Coverage,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -146,6 +356,8 @@ pub struct BenchReport {
     pub glow_pools_collected: u32,
     pub total_logged_rolls: usize,
     pub battles: Vec<SingleBattleSummary>,
+    pub calibration: Calibration,
+    pub coverage: Coverage,
 }
 
 /// Parses command-line arguments to detect `--bench` mode before any window opens.
@@ -234,6 +446,13 @@ pub fn parse_bench_args(args: &[String]) -> Result<Option<BenchConfig>, String> 
                 cfg.out_path = Some(val.clone());
                 i += 2;
             }
+            "--bench-report" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err("--bench-report requires a list such as calibration,coverage".to_string());
+                };
+                parse_sections(val)?; // read again by `bench_sections`
+                i += 2;
+            }
             other if other.starts_with("--bench-") => {
                 return Err(format!("unknown bench flag '{}'", other));
             }
@@ -243,6 +462,16 @@ pub fn parse_bench_args(args: &[String]) -> Result<Option<BenchConfig>, String> 
         }
     }
     Ok(Some(cfg))
+}
+
+/// The reports the last `--bench-report` asks for; the summary alone without the flag.
+/// `parse_bench_args` rejects a bad list first.
+pub fn bench_sections(args: &[String]) -> BenchSections {
+    args.iter()
+        .rposition(|a| a == "--bench-report")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|list| parse_sections(list).ok())
+        .unwrap_or_default()
 }
 
 /// Entry hook called at the top of `fn main()` before `macroquad::Window::from_config`.
@@ -257,9 +486,10 @@ pub fn try_run_cli_from_env() -> Option<i32> {
         }
         Ok(Some(cfg)) => {
             let report = run_bench(&cfg);
-            print!("{}", format_bench_report(&report));
+            let sections = bench_sections(&args);
+            print!("{}", format_bench_output(&report, sections));
             if let Some(out_path) = &cfg.out_path {
-                let json = bench_report_to_json(&report);
+                let json = bench_report_to_json_with(&report, sections);
                 let p = Path::new(out_path);
                 if let Some(parent) = p.parent() {
                     if !parent.as_os_str().is_empty() {
@@ -292,79 +522,308 @@ struct RoundEventCounter {
     corpses_eaten: u32,
     radar_reveals: u32,
     wild_turns: u32,
+    coverage: Coverage,
+    /// Who landed each weapon hit; creature kinds are looked up when the battle ends.
+    hit_by: Vec<usize>,
+    /// Rounds that missed with no stray, melee included.
+    no_stray_rounds: u32,
+}
+
+/// What a unit looked like just before an alien-side step, for events that leave no `AiStep` entry.
+struct UnitBefore {
+    buried: bool,
+    marked: bool,
+}
+
+fn snapshot_units(b: &Battle) -> Vec<UnitBefore> {
+    b.units
+        .iter()
+        .map(|u| UnitBefore { buried: u.status.buried, marked: u.status.marked_by_kite })
+        .collect()
 }
 
 impl RoundEventCounter {
     fn observe_shots(&mut self, events: &[ShotEvent]) {
         for e in events {
             match *e {
+                ShotEvent::Fired { rounds, .. } => {
+                    if rounds == SHOTGUN_PELLETS {
+                        self.coverage.hit("shotgun blast");
+                    }
+                }
                 ShotEvent::Round { outcome, struck, .. } => match outcome {
-                    RoundOutcome::Hit | RoundOutcome::NoStray => {}
+                    RoundOutcome::Hit => {}
+                    RoundOutcome::NoStray => self.no_stray_rounds += 1,
                     RoundOutcome::CoverHit { cover } => match cover.kind {
-                        CoverKind::Friend(_) => self.cover_hits_friend += 1,
+                        CoverKind::Friend(_) => {
+                            self.cover_hits_friend += 1;
+                            self.coverage.hit("cover hit on a friend");
+                        }
                         CoverKind::Rock | CoverKind::Block | CoverKind::Crystal => {
-                            self.cover_hits_scenery += 1
+                            self.cover_hits_scenery += 1;
+                            self.coverage.hit("cover hit on scenery");
                         }
                         CoverKind::Smoke => {}
                     },
-                    RoundOutcome::Stray { .. } => {
+                    RoundOutcome::Stray { from_smoke, .. } => {
                         self.stray_rounds += 1;
-                        if matches!(struck, Struck::Unit(_)) {
-                            self.stray_unit_hits += 1;
+                        self.coverage.hit("stray round");
+                        if from_smoke {
+                            self.coverage.hit("stray through smoke");
+                        }
+                        match struck {
+                            Struck::Unit(_) => {
+                                self.stray_unit_hits += 1;
+                                self.coverage.hit("stray hit a unit");
+                            }
+                            Struck::Scenery { .. } => self.coverage.hit("stray struck scenery"),
+                            Struck::Ground => self.coverage.hit("stray stopped by high ground"),
+                            Struck::Nothing => {}
                         }
                     }
                 },
-                ShotEvent::UnitHit { via: HitVia::Stray, .. } => {
-                    self.stray_unit_hit_events += 1;
+                ShotEvent::UnitHit { by, via, stun, wound, damage, .. } => {
+                    if via == HitVia::Stray {
+                        self.stray_unit_hit_events += 1;
+                    }
+                    self.hit_by.push(by);
+                    if stun && damage > 0 {
+                        self.coverage.hit("stun damage dealt");
+                    }
+                    if wound > 0 {
+                        self.coverage.hit("wound inflicted");
+                    }
                 }
+                ShotEvent::SceneryHit { change, .. } => self.observe_scenery(change),
+                ShotEvent::FriendlyMorale { .. } => self.coverage.hit("friendly-harm morale loss"),
+                ShotEvent::Died { stunned, .. } => self.observe_death(stunned),
                 ShotEvent::BloatBurst { .. } => {
                     self.bloat_bursts += 1;
                 }
                 ShotEvent::SpikeBroken { .. } => {
                     self.maul_spikes_broken += 1;
                 }
-                _ => {}
+                ShotEvent::Refused { .. } | ShotEvent::PassRoll { .. } | ShotEvent::CinderSpawned { .. } => {}
             }
         }
+    }
+
+    fn observe_scenery(&mut self, change: ObstacleChange) {
+        self.coverage.hit(match change {
+            ObstacleChange::Damaged => "scenery damaged",
+            ObstacleChange::Crumbled => "scenery crumbled",
+            ObstacleChange::Destroyed { .. } => "scenery destroyed",
+            ObstacleChange::Unbreakable => "unbreakable scenery struck",
+        });
+    }
+
+    fn observe_death(&mut self, stunned: bool) {
+        self.coverage.hit(if stunned { "unit knocked out by a hit" } else { "unit killed by a hit" });
     }
 
     fn observe_moves(&mut self, events: &[MoveEvent]) {
         for e in events {
-            if let MoveEvent::ReactionShot { events: sev, .. } = e {
-                self.observe_shots(sev);
+            match e {
+                MoveEvent::ReactionShot { events: sev, .. } => {
+                    self.coverage.hit("reaction shot");
+                    self.observe_shots(sev);
+                }
+                MoveEvent::Stopped { .. } => self.coverage.hit("move stopped early"),
+                MoveEvent::Step { .. } => {}
             }
         }
+    }
+
+    fn observe_panic(&mut self, kind: PanicKind) {
+        self.coverage.hit(match kind {
+            PanicKind::Freeze => "panic: freeze",
+            PanicKind::Flee => "panic: flee",
+            PanicKind::Berserk => "panic: berserk",
+        });
     }
 
     fn observe_turn_events(&mut self, events: &[TurnEvent]) {
         for e in events {
-            if matches!(e, TurnEvent::Choked { .. }) {
-                self.choke_stuns += 1;
+            match *e {
+                TurnEvent::MindControlEnded { .. } => self.coverage.hit("mind control ended"),
+                TurnEvent::WoundBled { .. } => self.coverage.hit("wound bled"),
+                TurnEvent::FireBurned { .. } => self.coverage.hit("fire burned"),
+                TurnEvent::MoraleRecovered { .. } => self.coverage.hit("morale recovered"),
+                TurnEvent::Died { .. } => self.coverage.hit("death at turn start"),
+                TurnEvent::Choked { knocked_out, .. } => {
+                    self.choke_stuns += 1;
+                    self.coverage.hit("choke stun");
+                    if knocked_out {
+                        self.coverage.hit("choke knockout");
+                    }
+                }
+                TurnEvent::Panicked { kind, .. } => self.observe_panic(kind),
             }
         }
     }
 
-    fn observe_explosions(&mut self, events: &[crate::tactical::ExplosionEvent]) {
+    fn observe_reaches(&mut self, events: &[ReachEvent]) {
         for e in events {
             match *e {
-                crate::tactical::ExplosionEvent::BloatBurst { .. } => self.bloat_bursts += 1,
-                crate::tactical::ExplosionEvent::SpikeBroken { .. } => self.maul_spikes_broken += 1,
-                _ => {}
+                ReachEvent::Refused { .. } => {}
+                ReachEvent::Read { .. } => self.coverage.hit("Reach read"),
+                ReachEvent::Rout { succeeded, panic, .. } => {
+                    self.coverage.hit(if succeeded { "Reach rout passed" } else { "Reach rout failed" });
+                    if let Some(kind) = panic {
+                        self.observe_panic(kind);
+                    }
+                }
+                ReachEvent::Take { succeeded, .. } => {
+                    self.coverage.hit(if succeeded { "Reach take passed" } else { "Reach take failed" });
+                }
+            }
+        }
+    }
+
+    fn observe_throws(&mut self, events: &[ThrowEvent]) {
+        for e in events {
+            if let ThrowEvent::Thrown { smoke, hit, explosion, .. } = e {
+                self.coverage.hit(if *smoke { "smoke thrown" } else { "grenade thrown" });
+                self.coverage.hit(if *hit { "throw on target" } else { "throw scattered" });
+                self.observe_explosions(explosion);
+            }
+        }
+    }
+
+    fn observe_ground_shots(&mut self, events: &[GroundShotEvent]) {
+        for e in events {
+            if let GroundShotEvent::Fired { scatter_angle, explosion, .. } = e {
+                self.coverage.hit("ground shot");
+                if scatter_angle.is_some() {
+                    self.coverage.hit("ground shot scattered");
+                }
+                self.observe_explosions(explosion);
+            }
+        }
+    }
+
+    fn observe_explosions(&mut self, events: &[ExplosionEvent]) {
+        for e in events {
+            match *e {
+                ExplosionEvent::Detonated { .. } => self.coverage.hit("explosion"),
+                ExplosionEvent::SceneryHit { change, .. } => self.observe_scenery(change),
+                ExplosionEvent::TileCloud { smoke_added, fire_added, .. } => {
+                    if smoke_added > 0 {
+                        self.coverage.hit("blast raised smoke");
+                    }
+                    if fire_added > 0 {
+                        self.coverage.hit("blast started fire");
+                    }
+                }
+                ExplosionEvent::UnitHit { stun, damage, .. } => {
+                    if stun && damage > 0 {
+                        self.coverage.hit("stun damage dealt");
+                    }
+                }
+                ExplosionEvent::FriendlyMorale { .. } => self.coverage.hit("friendly-harm morale loss"),
+                ExplosionEvent::UnitDied { stunned, .. } => self.observe_death(stunned),
+                ExplosionEvent::BloatBurst { .. } => self.bloat_bursts += 1,
+                ExplosionEvent::SpikeBroken { .. } => self.maul_spikes_broken += 1,
+                ExplosionEvent::CinderSpawned { .. } => {}
             }
         }
     }
 
     fn observe_ai_step(&mut self, step: &AiStep) {
         self.observe_turn_events(&step.turns);
-        for e in &step.throws {
-            if let ThrowEvent::Thrown { explosion, .. } = e {
-                self.observe_explosions(explosion);
-            }
-        }
+        self.observe_reaches(&step.reaches);
+        self.observe_throws(&step.throws);
         self.observe_moves(&step.moves);
         self.observe_shots(&step.shots);
         self.corpses_eaten += step.corpses_eaten.len() as u32;
+        for e in &step.explosions {
+            // Only the Maul's magma blast puts an explosion straight into a step.
+            if matches!(e, ExplosionEvent::Detonated { .. }) {
+                self.coverage.hit("magma blast");
+            }
+        }
         self.observe_explosions(&step.explosions);
+    }
+
+    /// Land creature events that only show as a change on the board. Reads the battle, changes nothing.
+    fn observe_creatures(&mut self, b: &Battle, before: &[UnitBefore], step: &AiStep, underwater: bool) {
+        if underwater {
+            return;
+        }
+        for (u, was) in b.units.iter().zip(before) {
+            if u.status.marked_by_kite && !was.marked {
+                self.coverage.hit("Kite mark");
+            }
+        }
+        let Some(i) = step.unit else { return };
+        let u = &b.units[i];
+        if !u.is_alien_species() {
+            return;
+        }
+        for e in &step.shots {
+            let ShotEvent::Fired { shooter, from, at, .. } = *e else { continue };
+            if shooter != i {
+                continue;
+            }
+            if u.alien_kind == 2 && !b.los(from.0, from.1, at.0, at.1) {
+                self.coverage.hit("Lash indirect shot");
+            }
+            if u.alien_kind == 7 && before.get(i).is_some_and(|w| w.buried) {
+                self.coverage.hit("Gorger eruption");
+                break;
+            }
+        }
+    }
+
+    /// The counts that come from the dice log and from the board as the battle ended.
+    fn finish_coverage(&mut self, b: &Battle, rolls: &[Roll], underwater: bool) {
+        let mut melee_missed = 0u32;
+        for r in rolls {
+            let name = match (r.what, r.passed) {
+                ("shot", Some(true)) => "aimed shot hit",
+                ("shot", Some(false)) => "aimed shot missed",
+                ("melee", Some(true)) => "melee hit",
+                ("melee", Some(false)) => {
+                    melee_missed += 1;
+                    "melee missed"
+                }
+                ("panic hold", Some(true)) => "panic held off",
+                ("alien throws grenade", Some(true)) => "alien chose a grenade",
+                ("alien moves closer", Some(true)) => "alien chose to move closer",
+                ("alien fires", Some(true)) => "alien chose to fire",
+                _ => continue,
+            };
+            self.coverage.hit(name);
+        }
+        self.coverage.add("miss with no stray", self.no_stray_rounds.saturating_sub(melee_missed));
+        for inc in &b.incidents {
+            self.coverage.hit(match inc.kind {
+                IncidentKind::FriendlyFire => "friendly-fire incident",
+                IncidentKind::StrayKill => "stray kill",
+            });
+        }
+        if !underwater {
+            for &by in &self.hit_by {
+                let u = &b.units[by];
+                if u.is_alien_species() && u.alien_kind == 1 {
+                    self.coverage.hit("Kite daze");
+                }
+            }
+        }
+        // Read from the board: a death at turn start bursts or calves without leaving an event.
+        for u in &b.units {
+            if u.status.burst_done {
+                self.coverage.hit("Bloat burst");
+            }
+            self.coverage.add("Cinder grown", u.status.growth as u32);
+        }
+        self.coverage.add("radar reveal", self.radar_reveals);
+        self.coverage.add("corpse eaten", self.corpses_eaten);
+        self.coverage.add("spike broken", self.maul_spikes_broken);
+        self.coverage.add("wild turn", self.wild_turns);
+        if b.withdrawn {
+            self.coverage.hit("withdraw");
+        }
     }
 }
 
@@ -703,6 +1162,7 @@ fn step_hearth_turn_headless(b: &mut Battle, data: &GameData, counter: &mut Roun
                         ReachAction::Rout
                     };
                     let rev = b.resolve_reach(data, i, ti, r_act);
+                    counter.observe_reaches(&rev);
                     if rev.iter().any(|e| !matches!(e, ReachEvent::Refused { .. })) {
                         b.check_end();
                         continue;
@@ -730,11 +1190,7 @@ fn step_hearth_turn_headless(b: &mut Battle, data: &GameData, counter: &mut Roun
                             .unwrap_or(false);
                         let gmode = if aimed_ok { ShotMode::Aimed } else { ShotMode::Snap };
                         let gev = b.resolve_ground_shot(data, i, tx, ty, gmode);
-                        for ge in &gev {
-                            if let GroundShotEvent::Fired { explosion, .. } = ge {
-                                counter.observe_explosions(explosion);
-                            }
-                        }
+                        counter.observe_ground_shots(&gev);
                         if gev.iter().any(|e| matches!(e, GroundShotEvent::Fired { .. })) {
                             b.check_end();
                             continue;
@@ -764,11 +1220,7 @@ fn step_hearth_turn_headless(b: &mut Battle, data: &GameData, counter: &mut Roun
                 {
                     tried_throw = true;
                     let tev = b.resolve_throw(data, i, tx, ty, false);
-                    for te in &tev {
-                        if let ThrowEvent::Thrown { explosion, .. } = te {
-                            counter.observe_explosions(explosion);
-                        }
-                    }
+                    counter.observe_throws(&tev);
                     if tev.iter().any(|e| matches!(e, ThrowEvent::Thrown { .. })) {
                         b.check_end();
                         continue;
@@ -1021,8 +1473,11 @@ pub fn run_single_battle_headless(
         }
 
         // Aliens, then wild creatures: the same rule code as the windowed game (`update_ai`)
-        while let Some(step) = b.resolve_alien_side_step(data) {
+        loop {
+            let before = snapshot_units(&b);
+            let Some(step) = b.resolve_alien_side_step(data) else { break };
             counter.observe_ai_step(&step);
+            counter.observe_creatures(&b, &before, &step, underwater);
             b.check_end();
             if step.wild_turn_started && b.phase == Phase::Alien && b.alive_wild() > 0 {
                 counter.wild_turns += 1;
@@ -1111,6 +1566,23 @@ pub fn run_single_battle_headless(
         .count() as u32;
     let panics = b.units.iter().map(|u| u.times_panicked).sum();
     let rolls = b.dice.take_log();
+    counter.finish_coverage(&b, &rolls, underwater);
+    let cov = &mut counter.coverage;
+    cov.add("Cinder born", cinders_spawned);
+    cov.add("soldier killed", hearth_kia);
+    for (_, kind) in &post.lost_alive {
+        cov.hit(match kind {
+            LostKind::LeftBehind => "soldier lost: left behind",
+            LostKind::Taken => "soldier lost: taken",
+            LostKind::Abducted => "soldier lost: abducted",
+        });
+    }
+    cov.add("enemy captured alive", aliens_stunned_captured);
+    match outcome {
+        BenchOutcomeKind::HearthWin => cov.hit("battle won"),
+        BenchOutcomeKind::HearthLoss => cov.hit("battle lost"),
+        BenchOutcomeKind::Timeout => {}
+    }
 
     let summary = SingleBattleSummary {
         battle_number,
@@ -1151,6 +1623,7 @@ pub fn run_single_battle_headless(
         gorger_meat_recovered: loot.gorger_meat,
         glow_pools_collected: loot.pool_tiles_collected,
         logged_rolls: rolls.len(),
+        coverage: counter.coverage,
     };
     (summary, rolls)
 }
@@ -1201,6 +1674,8 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
     let mut glow_pools_collected = 0u32;
     let mut total_logged_rolls = 0usize;
     let mut battles = Vec::with_capacity(cfg.battles);
+    let mut calibration = Calibration::default();
+    let mut coverage = Coverage::default();
 
     for idx in 0..cfg.battles {
         let battle_number = (idx + 1) as u32;
@@ -1214,7 +1689,7 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
             cfg.underwater,
         );
         let fx_seed = BENCH_FX_SEED ^ (battle_number as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let (summary, _rolls) = run_single_battle_headless(
+        let (summary, rolls) = run_single_battle_headless(
             data,
             cfg.seed,
             battle_number,
@@ -1260,6 +1735,8 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
         gorger_meat_recovered += summary.gorger_meat_recovered;
         glow_pools_collected += summary.glow_pools_collected;
         total_logged_rolls += summary.logged_rolls;
+        calibration.add_rolls(&rolls);
+        coverage.merge(&summary.coverage);
         battles.push(summary);
     }
 
@@ -1317,6 +1794,8 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
         glow_pools_collected,
         total_logged_rolls,
         battles,
+        calibration,
+        coverage,
     }
 }
 
@@ -1398,6 +1877,106 @@ Total logged dice rolls:  {}
         r.glow_pools_collected,
         r.total_logged_rolls,
     )
+}
+
+/// Shown odds against rolled results, one row per roll label and band.
+pub fn format_calibration(c: &Calibration) -> String {
+    let mut out = String::from("\nSHOWN AGAINST ROLLED (percent checks only)\n");
+    let _ = writeln!(out, "{:<22} {:>7} {:>7} {:>7} {:>10} {:>7}", "label", "shown", "tries", "passes", "expected", "z");
+    let mut flags = 0;
+    for (&(label, band), b) in &c.buckets {
+        let shown = if band >= 100 { "100".to_string() } else { format!("{}-{}", band, band + 9) };
+        let _ = write!(
+            out,
+            "{:<22} {:>7} {:>7} {:>7} {:>10.1} {:>7.2}",
+            label, shown, b.tries, b.passes, b.expected(), b.z()
+        );
+        if b.flagged() {
+            flags += 1;
+            out.push_str("  FLAGGED");
+        }
+        if b.impossible > 0 {
+            let _ = write!(out, " ({} impossible results)", b.impossible);
+        }
+        out.push('\n');
+    }
+    let _ = writeln!(
+        out,
+        "Flagged: {} (|z| over {} with at least {} tries, or a sure thing that came up wrong)",
+        flags, CALIBRATION_MAX_Z, CALIBRATION_MIN_TRIES
+    );
+    let left: Vec<String> = c.left_out.iter().map(|(label, n)| format!("{} ({})", label, n)).collect();
+    let _ = writeln!(out, "Left out, no odds: {}", left.join(", "));
+    out
+}
+
+/// Every event in `COVERAGE_EVENTS` with its count over the run.
+pub fn format_coverage(c: &Coverage) -> String {
+    let mut out = String::from("\nEVENT COVERAGE\n");
+    for (name, &n) in COVERAGE_EVENTS.iter().zip(c.0.iter()) {
+        let _ = write!(out, "{:<30} {:>7}", name, n);
+        if n == 0 {
+            out.push_str("  NEVER FIRED");
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// The text `--bench` prints: the reports asked for, in a fixed order.
+pub fn format_bench_output(r: &BenchReport, sections: BenchSections) -> String {
+    let mut out = String::new();
+    if sections.summary {
+        out.push_str(&format_bench_report(r));
+    }
+    if sections.calibration {
+        out.push_str(&format_calibration(&r.calibration));
+    }
+    if sections.coverage {
+        out.push_str(&format_coverage(&r.coverage));
+    }
+    out
+}
+
+/// `bench_report_to_json`, plus the `calibration` and `coverage` keys when asked for.
+pub fn bench_report_to_json_with(r: &BenchReport, sections: BenchSections) -> String {
+    let base = bench_report_to_json(r);
+    if !sections.calibration && !sections.coverage {
+        return base;
+    }
+    let Ok(serde_json::Value::Object(mut doc)) = serde_json::from_str(&base) else { return base };
+    if sections.calibration {
+        let buckets: Vec<serde_json::Value> = r
+            .calibration
+            .buckets
+            .iter()
+            .map(|(&(label, band), b)| {
+                serde_json::json!({
+                    "label": label,
+                    "shown_from": band,
+                    "tries": b.tries,
+                    "passes": b.passes,
+                    "expected": b.expected(),
+                    "z": b.z(),
+                    "impossible": b.impossible,
+                    "flagged": b.flagged(),
+                })
+            })
+            .collect();
+        doc.insert("calibration".into(), serde_json::json!({
+            "buckets": buckets,
+            "left_out": r.calibration.left_out.iter().map(|(k, v)| (k.to_string(), serde_json::Value::from(*v))).collect::<serde_json::Map<_, _>>(),
+        }));
+    }
+    if sections.coverage {
+        let events: Vec<serde_json::Value> = COVERAGE_EVENTS
+            .iter()
+            .zip(r.coverage.0.iter())
+            .map(|(name, &count)| serde_json::json!({ "event": name, "count": count }))
+            .collect();
+        doc.insert("coverage".into(), events.into());
+    }
+    serde_json::to_string_pretty(&serde_json::Value::Object(doc)).unwrap_or(base)
 }
 
 /// Serializes `report` to pretty-printed JSON (`--bench-out`).
@@ -1746,5 +2325,93 @@ mod tests {
         assert_eq!(hearth_unconscious, 2);
         assert!(post.kia + hearth_unconscious <= 8, "KIA must never double-count stun-unconscious soldiers");
         assert_eq!(post.kia + post.lost_alive.len() as u32, 8);
+    }
+
+    #[test]
+    fn calibration_flags_a_rigged_bucket_and_passes_a_fair_one() {
+        let roll = |what, odds, passed| Roll {
+            who: "t".to_string(),
+            what,
+            odds: Some(odds),
+            roll: 0,
+            passed: Some(passed),
+        };
+        let mut rolls = Vec::new();
+        for i in 0..100 {
+            rolls.push(roll("fair", 50, i % 2 == 0));
+            rolls.push(roll("rigged", 55, i % 10 != 0));
+        }
+        rolls.push(roll("sure", 100, false));
+        rolls.push(roll("never", 0, true));
+        rolls.push(Roll { who: "t".to_string(), what: "damage", odds: None, roll: 4, passed: None });
+        let mut c = Calibration::default();
+        c.add_rolls(&rolls);
+
+        let fair = &c.buckets[&("fair", 50)];
+        assert_eq!((fair.tries, fair.passes, fair.odds_sum), (100, 50, 5000));
+        assert!(fair.z().abs() < 0.001 && !fair.flagged());
+        let rigged = &c.buckets[&("rigged", 50)];
+        assert_eq!((rigged.tries, rigged.passes), (100, 90));
+        assert!(rigged.z() > CALIBRATION_MAX_Z && rigged.flagged());
+        assert!(c.buckets[&("sure", 100)].flagged());
+        assert!(c.buckets[&("never", 0)].flagged());
+        assert_eq!(c.left_out.get("damage"), Some(&1));
+        let text = format_calibration(&c);
+        assert_eq!(text.matches("  FLAGGED").count(), 3);
+    }
+
+    #[test]
+    fn coverage_lists_every_event_name_once_and_marks_zeroes() {
+        let mut names = COVERAGE_EVENTS.to_vec();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), COVERAGE_EVENTS.len());
+
+        let mut c = Coverage::default();
+        c.add("wild turn", 3);
+        let text = format_coverage(&c);
+        for name in COVERAGE_EVENTS {
+            let lines: Vec<&str> = text.lines().filter(|l| l.starts_with(&format!("{:<30} ", name))).collect();
+            assert_eq!(lines.len(), 1, "{}", name);
+            assert_eq!(lines[0].ends_with("NEVER FIRED"), name != "wild turn", "{}", name);
+        }
+
+        // A real run counts what the summary counts.
+        let data = GameData::load();
+        let rep = run_bench_with_data(&data, &BenchConfig { battles: 3, seed: 11, ..BenchConfig::default() });
+        let count = |name: &str| rep.coverage.0[COVERAGE_EVENTS.iter().position(|e| *e == name).unwrap()];
+        assert_eq!(count("stray round"), rep.stray_rounds);
+        assert_eq!(count("cover hit on scenery"), rep.cover_hits_scenery);
+        assert_eq!(count("reaction shot"), rep.overwatch_reaction_shots);
+        assert_eq!(count("battle won"), rep.hearth_wins);
+        assert_eq!(count("battle lost"), rep.hearth_losses);
+    }
+
+    #[test]
+    fn default_report_is_unchanged_by_the_new_flag() {
+        let args = |extra: &[&str]| {
+            let mut args = svec(&["defending_earth", "--bench", "2", "--seed", "5"]);
+            args.extend(svec(extra));
+            args
+        };
+        let parse = |extra: &[&str]| parse_bench_args(&args(extra)).map(|c| c.expect("bench"));
+        let plain = parse(&[]).expect("valid");
+        assert_eq!(plain, parse(&["--bench-report", "all"]).expect("valid"));
+        let off = bench_sections(&args(&[]));
+        assert_eq!(off, bench_sections(&args(&["--bench-report", "summary"])));
+        assert_eq!(bench_sections(&args(&["--bench-report", "calibration,coverage"])),
+            BenchSections { summary: false, calibration: true, coverage: true });
+        assert!(parse(&["--bench-report", "bogus"]).is_err());
+        assert!(parse(&["--bench-report"]).is_err());
+
+        let rep = run_bench(&plain);
+        assert_eq!(format_bench_output(&rep, off), format_bench_report(&rep));
+        assert_eq!(bench_report_to_json_with(&rep, off), bench_report_to_json(&rep));
+        assert!(!bench_report_to_json(&rep).contains("\"calibration\""));
+
+        let all = bench_sections(&args(&["--bench-report", "all"]));
+        assert!(format_bench_output(&rep, all).starts_with(&format_bench_report(&rep)));
+        let json: serde_json::Value = serde_json::from_str(&bench_report_to_json_with(&rep, all)).expect("json");
+        assert!(json["calibration"]["buckets"].is_array() && json["coverage"].is_array());
     }
 }

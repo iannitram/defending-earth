@@ -46,9 +46,15 @@ DISPLAY=:0 ./target/release/defending_earth                      # play
 DISPLAY=:0 ./target/release/defending_earth --self-test out.json # scripted battle, must pass
 DISPLAY=:0 ./target/release/defending_earth --demo tactical --screenshot shots/x.png
 DISPLAY=:0 ./target/release/defending_earth --ai-test            # headless-ish AI run, prints counters
+./target/release/defending_earth --bench 200 --seed 2027 --bench-report all # no window
 cargo build --release --example lightlab
 DISPLAY=:0 ./target/release/examples/lightlab --view tele --clock "2026-06-21 8am" --frames 40 --screenshot out.png
 ```
+
+`--bench-report <list>` takes `summary` (the default), `calibration` (shown
+odds against rolled results, `Calibration`), `coverage` (a count of every name
+in `COVERAGE_EVENTS`, zeroes marked `NEVER FIRED`) or `all`, comma separated.
+With `--bench-out`, the last two add the `calibration` and `coverage` JSON keys.
 
 `--demo <name>`: title, map (situation map), campaign, base (also `equip`),
 facilities, research, workshop, market, fleet, finances, launch, assembly,
