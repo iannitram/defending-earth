@@ -93,7 +93,7 @@ Inventory (`I`):
 Trauma kit in the field (`H`). The first press readies the kit. A second press,
 or a click on the soldier's own square, treats that soldier. A click on a
 living, conscious friend on one of the 8 squares beside them treats the friend.
-`Esc` or any other order puts the kit back. A treatment gives back 12 HP,
+`Esc` or any other order puts the kit back. A treatment gives back 12 HP (18 from a FIELD SURGEON),
 closes one wound, costs the user 10 TU and uses up one of their kits. A
 knocked-out soldier cannot be treated. The three inventory buttons treat only
 the soldier opening the inventory, and do not use up a kit.
@@ -102,7 +102,7 @@ A soldier carrying more weight than their Strength is shown as overburdened.
 
 Four tactical sides exist (`Side::Player`, `Side::Alien`, `Side::Wild`, `Side::Civilian`). Only units with `orig_side == Side::Player` (`Unit::is_hearth_soldier()`) map back to `Game.soldiers`. At the end of `Side::Alien`'s phase, any living or Reach-taken `Side::Wild` creatures run their own `resolve_turn_start(Side::Wild)` and wild AI phase, hunting the nearest living non-`Side::Wild` unit (`Player`, `Alien`, or `Civilian`). Battle victory (`Phase::Victory`) triggers once zero `Side::Alien` units remain alive; living `Side::Wild` Cinders or broken-spike Mauls and `Side::Civilian` bystanders do not block victory (to settle).
 
-Start of each side's turn, in order: expired Reach mind control restores `u.side = u.orig_side` (`Player`, `Alien`, or `Wild`, `−30` morale); on `Side::Alien`'s turn `marked_by_kite` clears on non-`Alien` units; TU refills; each open wound bleeds 1 HP; burning tiles deal fire damage (skipping buried units and molten Maul/Cinder species); Bloat choking clouds (`Tile::choke() > 0`) add `6 + choke ÷ 5` non-lethal stun (`TurnEvent::Choked`, knocking unconscious at `stun ≥ max_hp`); on the HEARTH turn fire, smoke, and choking clouds decay and spread; morale recovers `+15`; `CreatureStatus` hooks run (`melt` wears `1` point per stack off front/left/right/rear armour and decrements by `1`; `dazed` halves TU, suppresses overwatch, and decrements by `1`), followed by fear and bond hooks; panic check (`morale < 50`).
+Start of each side's turn, in order: expired Reach mind control restores `u.side = u.orig_side` (`Player`, `Alien`, or `Wild`, `−30` morale); on `Side::Alien`'s turn `marked_by_kite` clears on non-`Alien` units; TU refills; each open wound bleeds 1 HP; burning tiles deal fire damage (skipping buried units and molten Maul/Cinder species); Bloat choking clouds (`Tile::choke() > 0`) add `6 + choke ÷ 5` non-lethal stun (`TurnEvent::Choked`, knocking unconscious at `stun ≥ max_hp`); on the HEARTH turn fire, smoke, and choking clouds decay and spread; morale recovers `+15` (`+10` near a COLD squadmate); `CreatureStatus` hooks run (`melt` wears `1` point per stack off front/left/right/rear armour and decrements by `1`; `dazed` halves TU, suppresses overwatch, and decrements by `1`), followed by fear and bond hooks; panic check (`morale < 50`; BRAVE and SHELL-SHOCKED differ, section 9); on the HEARTH turn PROTECTIVE soldiers may run to a fallen squadmate. A RECKLESS soldier with an enemy in sight gets `+15%` TU at the refill.
 
 ## 4. Shooting, cover, strays and friendly fire
 
@@ -118,7 +118,8 @@ Hit chance (`ShotOdds`, identical on screen and when rolled):
 
 1. `acc` = the shooter's firing accuracy. Kneeling: `acc × 115 ÷ 100`.
 2. `health_mod` = `75 + 25 × HP ÷ max HP − 10 × open wounds`, never below 10.
-3. `base` = `(health_mod × acc ÷ 100) × weapon accuracy for the mode ÷ 100`.
+3. `base` = `(health_mod × acc ÷ 100) × weapon accuracy for the mode ÷ 100`,
+   plus the aim points of the shooter's strength and earned traits (section 9).
 4. `height` = +10 from higher ground, −10 from lower ground.
 5. `range` = −2 per square past the weapon category's comfortable range
    (Pistol 8, Rifle 16, Cannon 14, Heavy 14, Launcher 18 squares; `SHOTGUN` comfortable range 5 squares at −6 per square beyond 5 and 5-square stray reach; straight-line
@@ -315,7 +316,66 @@ Leadership is set by the highest rank alive on the side:
   least 1). The side that made the kill gains `20 × leadership ÷ 100`.
 * Panic check: if morale is below 50 and `rand(100) ≤ 100 − morale × 2`, roll
   `rand(3)`: 0 the unit freezes; 1 or 2 it panics and loses its TU; 3 it goes
-  berserk (TU to 0, morale +20).
+  berserk (TU to 0, morale +20). Some strengths and earned traits change the
+  50 or the odds to hold (next two parts).
+
+### Strengths
+
+Every HEARTH soldier has one strength. Enemies, wild creatures and civilians
+have none, and a unit with none plays by the plain rules. The numbers are
+named constants in one block at the top of `src/tactical.rs`; all are starting
+figures, to settle with the bench. A squadmate here is a living HEARTH soldier
+on the same side.
+
+| Strength | Rule | Constants |
+|---|---|---|
+| BRAVE | Panic is tested below 35 morale, not 50 | `BRAVE_PANIC_BELOW` 35 (`PANIC_BELOW` 50) |
+| COLD | Loses no morale when a unit of its side dies. +20 defence against Reach. Squadmates within 3 squares get back 10 morale a turn, not 15 | `COLD_REACH_DEFENCE` 20, `COLD_RADIUS` 3, `COLD_SQUAD_RECOVERY` 10 (`MORALE_RECOVERY` 15) |
+| EMPATH | −20 defence against Reach. Loses 15 morale for each civilian who dies in its line of sight (no mission has civilians yet) | `EMPATH_REACH_DEFENCE` −20, `EMPATH_CIVILIAN_LOSS` 15 |
+| PROTECTIVE | When an enemy's shot or close attack hits a squadmate, one snap shot at the attacker at once, at +15 aim. May run to a fallen squadmate. Both below | `PROTECTIVE_RETURN_AIM` 15 |
+| RECKLESS | +15 percent TU when an enemy is in line of sight at the start of the turn. −15 aim while under fire | `RECKLESS_TU_PERCENT` 15, `RECKLESS_UNDER_FIRE_AIM` −15 |
+| STEADY | Wounds and lost health never lower the odds of a shot or a knife strike (`health_mod` stays 100). Throwing is not changed | none |
+| SUPERSTITIOUS | +1 aim for each mission in a row with the same weapon, up to +10. Double morale loss when a unit of its side dies within 4 squares | `SUPERSTITIOUS_AIM_PER_MISSION` 1, `SUPERSTITIOUS_AIM_MAX` 10, `SUPERSTITIOUS_DEATH_FACTOR` 2, `SUPERSTITIOUS_DEATH_RADIUS` 4 |
+| LONER | +10 aim with no squadmate within 4 squares. −5 with two or more within 2 squares | `LONER_ALONE_AIM` 10, `LONER_ALONE_RADIUS` 4, `LONER_CROWD_AIM` −5, `LONER_CROWD_SIZE` 2, `LONER_CROWD_RADIUS` 2 |
+
+* **Aim** points go into `base` (section 4), so the odds on screen are the odds
+  rolled. They count for shots and ground shots, not for close attacks or throws.
+* **Under fire** (`Unit::under_fire`): an enemy shot was aimed at the soldier,
+  hit or miss, since their own last turn began. In their own turn that covers
+  the enemy turn just played.
+* **PROTECTIVE, the return shot** (`return_fire_for`): needs line of sight to
+  both the squadmate and the attacker, a weapon that can take a reaction shot,
+  ammunition, and the TU for a snap shot, which it spends. OVERWATCH is not
+  needed. Once for each soldier in each half of the turn. An attacker killed
+  this way fires no more rounds of its burst. Blasts do not set it off.
+* **PROTECTIVE, the run** (`resolve_protective_run`): at the start of the
+  player's turn, if a squadmate went down in sight since the soldier's last
+  turn, one roll (`"protective hold"`) with odds equal to their own morale. On
+  a fail they walk to the nearest free square beside the fallen as far as
+  their TU go. Enemies on OVERWATCH may fire at them.
+* **Reveal.** A strength stays hidden until it changes a result: the odds of a
+  shot that is fired, a panic test that was not needed, a morale loss or
+  recovery, a Reach attack that turns out the other way, extra TU, a return
+  shot, a run. Then the battle log names it and it stays on the soldier's file.
+
+### Earned traits
+
+Checked after each battle (`evaluate_earned_traits`). Never hidden.
+
+| Trait | Rule | Constants |
+|---|---|---|
+| IRON NERVE | +15 to the odds to hold when panic is tested | `IRON_NERVE_HOLD` 15 |
+| LONE SURVIVOR | +5 aim, always | `LONE_SURVIVOR_AIM` 5 |
+| DEADEYE | +5 aim on aimed shots | `DEADEYE_AIM` 5 |
+| FIELD SURGEON | A trauma kit in these hands heals 18 HP, not 12 | `FIELD_SURGEON_HEAL` 18 (`KIT_HEAL` 12) |
+| BREACH VETERAN | +10 aim at targets within 3 squares | `BREACH_VETERAN_AIM` 10, `BREACH_VETERAN_RADIUS` 3 |
+| APEX HUNTER | +15 percent damage that gets past armour, from shots and close attacks, against the Maul, the Gorger, the Brooder and the Lathe | `APEX_HUNTER_DAMAGE_PERCENT` 115, `APEX_HUNTER_KINDS` 3, 5, 6, 7 |
+| SHELL-SHOCKED | Panic is tested below 65 morale. Wears off after 5 missions in a row without a panic; the panic count then starts again at 0 | `SHELL_SHOCKED_PANIC_BELOW` 65, `SHELL_SHOCKED_CALM_MISSIONS` 5 |
+
+* **To settle:** the odds to hold are twice the morale, so from 50 to 64 morale
+  the SHELL-SHOCKED test always holds and the trait does nothing yet.
+* **To settle:** a soldier who is both BRAVE and SHELL-SHOCKED is tested below
+  50, like anyone else, until the owner says which rule wins.
 
 ## 10. Reach
 

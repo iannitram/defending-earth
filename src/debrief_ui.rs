@@ -178,7 +178,7 @@ pub fn roll_category(what: &str) -> u8 {
     {
         return FILTER_SHOTS_DAMAGE;
     }
-    if matches!(w, "panic hold" | "panic kind" | "reach attack")
+    if matches!(w, "panic hold" | "panic kind" | "reach attack" | "protective hold")
         || w.contains("panic")
         || w.contains("morale")
         || w.contains("reach")

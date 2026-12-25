@@ -3582,6 +3582,221 @@
       },
       "unit": "rules",
       "source": "src/tactical.rs spawn_cinders_from_maul, src/tactical/actions.rs damage_maul_spike"
+    },
+    {
+      "name": "strength: RECKLESS_UNDER_FIRE_AIM",
+      "group": "soldiers, strengths",
+      "value": -15,
+      "unit": "aim points",
+      "source": "src/tactical.rs RECKLESS_UNDER_FIRE_AIM"
+    },
+    {
+      "name": "strength: SUPERSTITIOUS_AIM_PER_MISSION",
+      "group": "soldiers, strengths",
+      "value": 1,
+      "unit": "aim points",
+      "source": "src/tactical.rs SUPERSTITIOUS_AIM_PER_MISSION"
+    },
+    {
+      "name": "strength: SUPERSTITIOUS_AIM_MAX",
+      "group": "soldiers, strengths",
+      "value": 10,
+      "unit": "aim points",
+      "source": "src/tactical.rs SUPERSTITIOUS_AIM_MAX"
+    },
+    {
+      "name": "strength: LONER_ALONE_AIM",
+      "group": "soldiers, strengths",
+      "value": 10,
+      "unit": "aim points",
+      "source": "src/tactical.rs LONER_ALONE_AIM"
+    },
+    {
+      "name": "strength: LONER_ALONE_RADIUS",
+      "group": "soldiers, strengths",
+      "value": 4,
+      "unit": "squares",
+      "source": "src/tactical.rs LONER_ALONE_RADIUS"
+    },
+    {
+      "name": "strength: LONER_CROWD_AIM",
+      "group": "soldiers, strengths",
+      "value": -5,
+      "unit": "aim points",
+      "source": "src/tactical.rs LONER_CROWD_AIM"
+    },
+    {
+      "name": "strength: LONER_CROWD_RADIUS",
+      "group": "soldiers, strengths",
+      "value": 2,
+      "unit": "squares",
+      "source": "src/tactical.rs LONER_CROWD_RADIUS"
+    },
+    {
+      "name": "strength: LONER_CROWD_SIZE",
+      "group": "soldiers, strengths",
+      "value": 2,
+      "unit": "squadmates",
+      "source": "src/tactical.rs LONER_CROWD_SIZE"
+    },
+    {
+      "name": "earned trait: LONE_SURVIVOR_AIM",
+      "group": "soldiers, earned traits",
+      "value": 5,
+      "unit": "aim points",
+      "source": "src/tactical.rs LONE_SURVIVOR_AIM"
+    },
+    {
+      "name": "earned trait: DEADEYE_AIM",
+      "group": "soldiers, earned traits",
+      "value": 5,
+      "unit": "aim points",
+      "source": "src/tactical.rs DEADEYE_AIM"
+    },
+    {
+      "name": "earned trait: BREACH_VETERAN_AIM",
+      "group": "soldiers, earned traits",
+      "value": 10,
+      "unit": "aim points",
+      "source": "src/tactical.rs BREACH_VETERAN_AIM"
+    },
+    {
+      "name": "earned trait: BREACH_VETERAN_RADIUS",
+      "group": "soldiers, earned traits",
+      "value": 3,
+      "unit": "squares",
+      "source": "src/tactical.rs BREACH_VETERAN_RADIUS"
+    },
+    {
+      "name": "morale: PANIC_BELOW",
+      "group": "morale",
+      "value": 50,
+      "unit": "morale",
+      "source": "src/tactical.rs PANIC_BELOW"
+    },
+    {
+      "name": "strength: BRAVE_PANIC_BELOW",
+      "group": "soldiers, strengths",
+      "value": 35,
+      "unit": "morale",
+      "source": "src/tactical.rs BRAVE_PANIC_BELOW"
+    },
+    {
+      "name": "earned trait: SHELL_SHOCKED_PANIC_BELOW",
+      "group": "soldiers, earned traits",
+      "value": 65,
+      "unit": "morale",
+      "source": "src/tactical.rs SHELL_SHOCKED_PANIC_BELOW"
+    },
+    {
+      "name": "earned trait: SHELL_SHOCKED_CALM_MISSIONS",
+      "group": "soldiers, earned traits",
+      "value": 5,
+      "unit": "missions",
+      "source": "src/tactical.rs SHELL_SHOCKED_CALM_MISSIONS"
+    },
+    {
+      "name": "earned trait: IRON_NERVE_HOLD",
+      "group": "soldiers, earned traits",
+      "value": 15,
+      "unit": "percent points",
+      "source": "src/tactical.rs IRON_NERVE_HOLD"
+    },
+    {
+      "name": "morale: MORALE_RECOVERY",
+      "group": "morale",
+      "value": 15,
+      "unit": "morale",
+      "source": "src/tactical.rs MORALE_RECOVERY"
+    },
+    {
+      "name": "strength: COLD_SQUAD_RECOVERY",
+      "group": "soldiers, strengths",
+      "value": 10,
+      "unit": "morale",
+      "source": "src/tactical.rs COLD_SQUAD_RECOVERY"
+    },
+    {
+      "name": "strength: COLD_RADIUS",
+      "group": "soldiers, strengths",
+      "value": 3,
+      "unit": "squares",
+      "source": "src/tactical.rs COLD_RADIUS"
+    },
+    {
+      "name": "strength: COLD_REACH_DEFENCE",
+      "group": "soldiers, strengths",
+      "value": 20,
+      "unit": "Reach defence",
+      "source": "src/tactical.rs COLD_REACH_DEFENCE"
+    },
+    {
+      "name": "strength: EMPATH_REACH_DEFENCE",
+      "group": "soldiers, strengths",
+      "value": -20,
+      "unit": "Reach defence",
+      "source": "src/tactical.rs EMPATH_REACH_DEFENCE"
+    },
+    {
+      "name": "strength: EMPATH_CIVILIAN_LOSS",
+      "group": "soldiers, strengths",
+      "value": 15,
+      "unit": "morale",
+      "source": "src/tactical.rs EMPATH_CIVILIAN_LOSS"
+    },
+    {
+      "name": "strength: SUPERSTITIOUS_DEATH_FACTOR",
+      "group": "soldiers, strengths",
+      "value": 2,
+      "unit": "multiplier",
+      "source": "src/tactical.rs SUPERSTITIOUS_DEATH_FACTOR"
+    },
+    {
+      "name": "strength: SUPERSTITIOUS_DEATH_RADIUS",
+      "group": "soldiers, strengths",
+      "value": 4,
+      "unit": "squares",
+      "source": "src/tactical.rs SUPERSTITIOUS_DEATH_RADIUS"
+    },
+    {
+      "name": "strength: RECKLESS_TU_PERCENT",
+      "group": "soldiers, strengths",
+      "value": 15,
+      "unit": "percent",
+      "source": "src/tactical.rs RECKLESS_TU_PERCENT"
+    },
+    {
+      "name": "strength: PROTECTIVE_RETURN_AIM",
+      "group": "soldiers, strengths",
+      "value": 15,
+      "unit": "aim points",
+      "source": "src/tactical.rs PROTECTIVE_RETURN_AIM"
+    },
+    {
+      "name": "earned trait: FIELD_SURGEON_HEAL",
+      "group": "soldiers, earned traits",
+      "value": 18,
+      "unit": "HP",
+      "source": "src/tactical.rs FIELD_SURGEON_HEAL"
+    },
+    {
+      "name": "earned trait: APEX_HUNTER_DAMAGE_PERCENT",
+      "group": "soldiers, earned traits",
+      "value": 115,
+      "unit": "percent",
+      "source": "src/tactical.rs APEX_HUNTER_DAMAGE_PERCENT"
+    },
+    {
+      "name": "earned trait: APEX_HUNTER_KINDS",
+      "group": "soldiers, earned traits",
+      "value": [
+        3,
+        5,
+        6,
+        7
+      ],
+      "unit": "land creature kinds",
+      "source": "src/tactical.rs APEX_HUNTER_KINDS"
     }
   ]
 }

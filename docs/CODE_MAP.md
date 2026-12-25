@@ -977,11 +977,16 @@ count is always 0.
   `TurnEvent::FearRevealed` the first time, `None` after. `play_turn_events`
   logs it as `NAME: TRAIT` (`reveal_line`). `resolve_post_battle_outcome`
   copies the marks back to the soldier's file, so the soldier screen stops
-  saying UNKNOWN. No rule reads the traits or calls a reveal yet (W28, W29).
+  saying UNKNOWN. The strengths and earned traits take effect (W29, see 3c);
+  the fears do not yet (W28).
   - Call a reveal from the rules, never while `Battle.pending_ai` is playing
     back: the next frame would replace the mark.
-  - `play_ai_step` plays `AiStep.turns` only for the step that starts the
-    wild turn. A reveal inside any other enemy step needs that widened.
+  - A rule reveals a strength with `Battle::note_strength`, which puts the
+    event in `Battle.notices`. `resolve_turn_start` and every enemy step
+    (`AiStep.turns`) hand theirs over with their own events (`take_notices`).
+    The rest are logged by `play_notices` once nobody is shown walking. A new
+    rule only has to call `note_strength`. The bench empties the list after
+    the squad's half of the turn.
   - The bench's soldiers carry traits too: `make_soldier_with_dice` deals
     them from one fixed seed and the soldier's number, land fears only.
 - Suggested: on land it never deals a "sea only" fear, so no land soldier
@@ -1023,11 +1028,25 @@ count is always 0.
     rules layer.
 
 **3c. Where the trait rules hook in**
-- STEADY: `hit_chance` (`data.rs` 582–591), where wounds cut accuracy. It is the helper behind `ShotOdds.base`.
-- BRAVE, COLD, EMPATH, LONER, SUPERSTITIOUS: the team morale loss in
-  `on_unit_death` and `kill_unit` (`tactical.rs` 1277–1329) and `check_unit_panic`.
-- PROTECTIVE and RECKLESS: `opportunity_fire` (`tactical.rs` 2183–2212) and
-  `start_player_turn` (1386–1410).
+- Built (W29). All numbers are in one block at the top of `tactical.rs`
+  ("Strengths and earned traits").
+- Aim: `trait_aim` (called by `aim_odds`), `shot_detail` for BREACH VETERAN,
+  the `steady` argument of `hit_chance`. `note_aim_strength` reveals a
+  strength when it moves the final odds. `Unit::under_fire` reads `shot_at`
+  and `shot_at_before`. `SoldierHistory.weapon_carried` and
+  `missions_with_weapon` are counted in `apply_post_battle_outcome_to_roster`.
+- Panic: `Unit::panic_below` and `resolve_unit_panic`. Morale:
+  `side_morale_loss`, `empath_civilian_loss`, the recovery in
+  `resolve_turn_start`. Reach: `resolve_reach`.
+- PROTECTIVE: `return_fire_for` (called by `hit_unit_with_power`; its shot's
+  events sit inside the attacker's own list), `remember_fallen`,
+  `resolve_protective_run` and `TurnEvent::RanToFallen`.
+- RECKLESS time units: the refill in `resolve_turn_start` (`sees_a_foe`).
+  FIELD SURGEON: `kit_heal`. APEX HUNTER: `hit_unit_with_power`.
+- SHELL-SHOCKED wears off in `evaluate_earned_traits`;
+  `missions_since_panic` is counted in `resolve_post_battle_outcome`.
+- Tests: `tactical/trait_tests.rs`. `BenchConfig.plain_soldiers` deploys a
+  squad with no traits, which must still give the numbers from before W29.
 - EMPATH "can tell a copy from a real person": used by the late human
   worker in package 7.
 - Hidden until shown: the first time a trigger fires, set the `seen` flag

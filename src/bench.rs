@@ -31,6 +31,9 @@ pub struct BenchConfig {
     pub max_turns: u32,
     pub out_path: Option<String>,
     pub skill: BenchSkill,
+    /// Deploys the squad with no strengths, fears or earned traits. No flag sets it: it lets a test
+    /// hold the plain rules to the numbers they gave before traits had any effect.
+    pub plain_soldiers: bool,
 }
 
 /// Who plays the squad. `Legacy` is the policy the baseline was made with and the default;
@@ -107,12 +110,13 @@ impl Default for BenchConfig {
             max_turns: DEFAULT_BENCH_MAX_TURNS,
             out_path: None,
             skill: BenchSkill::Legacy,
+            plain_soldiers: false,
         }
     }
 }
 
 /// Every event the rules can produce that the bench can see, in report order.
-pub const COVERAGE_EVENTS: [&str; 76] = [
+pub const COVERAGE_EVENTS: [&str; 85] = [
     // Weapons fire
     "aimed shot hit",
     "aimed shot missed",
@@ -162,7 +166,16 @@ pub const COVERAGE_EVENTS: [&str; 76] = [
     "panic: freeze",
     "panic: flee",
     "panic: berserk",
+    "ran to the fallen",
     "strength revealed",
+    "revealed: BRAVE",
+    "revealed: COLD",
+    "revealed: EMPATH",
+    "revealed: PROTECTIVE",
+    "revealed: RECKLESS",
+    "revealed: STEADY",
+    "revealed: SUPERSTITIOUS",
+    "revealed: LONER",
     "fear revealed",
     // Reach
     "Reach read",
@@ -708,7 +721,14 @@ impl RoundEventCounter {
                     }
                 }
                 TurnEvent::Panicked { kind, .. } => self.observe_panic(kind),
-                TurnEvent::StrengthRevealed { .. } => self.coverage.hit("strength revealed"),
+                TurnEvent::RanToFallen { ref moves, .. } => {
+                    self.coverage.hit("ran to the fallen");
+                    self.observe_moves(moves);
+                }
+                TurnEvent::StrengthRevealed { strength, .. } => {
+                    self.coverage.hit("strength revealed");
+                    self.coverage.hit(&format!("revealed: {}", strength.name()));
+                }
                 TurnEvent::FearRevealed { .. } => self.coverage.hit("fear revealed"),
             }
         }
@@ -2120,7 +2140,7 @@ pub fn run_single_battle_headless(
     fx_seed: u64,
 ) -> (SingleBattleSummary, Vec<Roll>) {
     let skill = BenchSkill::Legacy;
-    run_single_battle_as(data, campaign_seed, battle_number, soldiers, spec, max_turns, fx_seed, skill)
+    run_single_battle_as(data, campaign_seed, battle_number, soldiers, spec, max_turns, fx_seed, skill, false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2133,11 +2153,18 @@ fn run_single_battle_as(
     max_turns: u32,
     fx_seed: u64,
     skill: BenchSkill,
+    plain_soldiers: bool,
 ) -> (SingleBattleSummary, Vec<Roll>) {
     let tier = spec.tier;
     let underwater = spec.underwater;
     let mut b = Battle::new_headless(data, campaign_seed, battle_number, &soldiers, spec, fx_seed);
     debug_assert_eq!(b.tiles.len(), (TW * TH) as usize);
+    if plain_soldiers {
+        for u in &mut b.units {
+            (u.strength, u.fear) = (None, None);
+            u.earned.clear();
+        }
+    }
 
     let hearth_deployed = b.units.iter().filter(|u| u.is_hearth_soldier()).count() as u32;
     let aliens_deployed = b.units.iter().filter(|u| u.is_alien_species()).count() as u32;
@@ -2151,13 +2178,14 @@ fn run_single_battle_as(
             None => step_hearth_turn_headless(&mut b, data, &mut counter),
             Some(k) => step_skill_turn(&mut b, data, k, &mut memory, &mut counter),
         }
+        counter.observe_turn_events(&b.take_notices());
         b.check_end();
         if matches!(b.phase, Phase::Victory | Phase::Defeat) {
             break;
         }
 
         // Alien turn start (bleed, fire burn, choke stun, morale recovery, fear/bond hooks, panic)
-        let aev = b.resolve_turn_start(Side::Alien);
+        let aev = b.resolve_turn_start(data, Side::Alien);
         counter.observe_turn_events(&aev);
         b.check_end();
         if matches!(b.phase, Phase::Victory | Phase::Defeat) {
@@ -2185,7 +2213,7 @@ fn run_single_battle_as(
         }
 
         // Advance to next Player turn
-        let pev = b.resolve_turn_start(Side::Player);
+        let pev = b.resolve_turn_start(data, Side::Player);
         counter.observe_turn_events(&pev);
         b.check_end();
     }
@@ -2394,6 +2422,7 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
             cfg.max_turns,
             fx_seed,
             cfg.skill,
+            cfg.plain_soldiers,
         );
 
         match summary.outcome {
@@ -2858,6 +2887,7 @@ mod tests {
             max_turns: 30,
             out_path: None,
             skill: BenchSkill::Legacy,
+            plain_soldiers: false,
         };
         let rep_a1 = run_bench_with_data(&data, &cfg_a);
         let rep_a2 = run_bench_with_data(&data, &cfg_a);
@@ -2907,6 +2937,7 @@ mod tests {
                 max_turns: 35,
                 out_path: None,
                 skill: BenchSkill::Legacy,
+            plain_soldiers: false,
             };
             let rep = run_bench_with_data(&data, &cfg);
 
@@ -2970,6 +3001,7 @@ mod tests {
             max_turns: 1,
             out_path: None,
             skill: BenchSkill::Legacy,
+            plain_soldiers: false,
         };
         let rep = run_bench_with_data(&data, &cfg);
         assert_eq!(rep.battles_run, 3);
@@ -3171,9 +3203,9 @@ mod tests {
             for _ in 0..3 {
                 step_skill_turn(&mut b, &data, &CARELESS, &mut memory, &mut counter);
                 assert!(b.units.iter().all(|u| u.side != Side::Player || !u.overwatch));
-                b.resolve_turn_start(Side::Alien);
+                b.resolve_turn_start(&data, Side::Alien);
                 while b.resolve_alien_side_step(&data).is_some() {}
-                b.resolve_turn_start(Side::Player);
+                b.resolve_turn_start(&data, Side::Player);
             }
         }
     }

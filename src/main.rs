@@ -3184,6 +3184,15 @@ pub(crate) fn apply_post_battle_outcome_to_roster(
         outcome.lost,
         false,
     );
+    for &idx in &outcome.deployed_survivors {
+        let Some(s) = soldiers.get_mut(idx) else { continue };
+        if s.history.weapon_carried == s.weapon {
+            s.history.missions_with_weapon = s.history.missions_with_weapon.saturating_add(1);
+        } else {
+            s.history.weapon_carried = s.weapon;
+            s.history.missions_with_weapon = 1;
+        }
+    }
     let mut logged = Vec::new();
     let mut to_remove = Vec::new();
     for &(idx, kind) in &outcome.lost_alive {

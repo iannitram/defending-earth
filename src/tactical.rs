@@ -56,6 +56,58 @@ pub const CINDER_GROWTH_MELEE: i32 = 6;
 /// Minimum Tile.fire level left behind as a Cinder rolls or fights (to settle).
 pub const CINDER_TRAIL_FIRE: u8 = 3;
 
+// ---- Strengths and earned traits (owner's tables, `LORE.md`, eleventh session) ----
+/// STEADY has no number: wounds and lost health never lower aim (`hit_chance`).
+/// RECKLESS: aim while under fire (`Unit::under_fire`).
+pub const RECKLESS_UNDER_FIRE_AIM: i32 = -15; // to settle (bench)
+/// SUPERSTITIOUS: aim for each mission with the same weapon, and the most it can reach.
+pub const SUPERSTITIOUS_AIM_PER_MISSION: i32 = 1; // to settle (bench)
+pub const SUPERSTITIOUS_AIM_MAX: i32 = 10; // to settle (bench)
+/// LONER: aim with no squadmate within `LONER_ALONE_RADIUS` squares.
+pub const LONER_ALONE_AIM: i32 = 10; // to settle (bench)
+pub const LONER_ALONE_RADIUS: f32 = 4.0; // to settle (bench)
+/// LONER: aim with `LONER_CROWD_SIZE` or more squadmates within `LONER_CROWD_RADIUS` squares.
+pub const LONER_CROWD_AIM: i32 = -5; // to settle (bench)
+pub const LONER_CROWD_RADIUS: f32 = 2.0; // to settle (bench)
+pub const LONER_CROWD_SIZE: usize = 2; // to settle (bench)
+/// LONE SURVIVOR: aim, always.
+pub const LONE_SURVIVOR_AIM: i32 = 5; // to settle (bench)
+/// DEADEYE: aim on aimed shots.
+pub const DEADEYE_AIM: i32 = 5; // to settle (bench)
+/// BREACH VETERAN: aim at targets within `BREACH_VETERAN_RADIUS` squares.
+pub const BREACH_VETERAN_AIM: i32 = 10; // to settle (bench)
+pub const BREACH_VETERAN_RADIUS: f32 = 3.0; // to settle (bench)
+/// Panic is tested below this morale: everyone, BRAVE, and SHELL-SHOCKED (`Unit::panic_below`).
+pub const PANIC_BELOW: i32 = 50; // to settle (bench)
+pub const BRAVE_PANIC_BELOW: i32 = 35; // to settle (bench)
+pub const SHELL_SHOCKED_PANIC_BELOW: i32 = 65; // to settle (bench)
+/// SHELL-SHOCKED wears off after this many missions in a row without a panic.
+pub const SHELL_SHOCKED_CALM_MISSIONS: u32 = 5; // to settle (bench)
+/// IRON NERVE: added to the odds to hold when panic is tested.
+pub const IRON_NERVE_HOLD: i32 = 15; // to settle (bench)
+/// Morale everyone gets back at the start of their turn, and what is left of it with a COLD
+/// squadmate within `COLD_RADIUS` squares.
+pub const MORALE_RECOVERY: i32 = 15; // to settle (bench)
+pub const COLD_SQUAD_RECOVERY: i32 = 10; // to settle (bench)
+pub const COLD_RADIUS: f32 = 3.0; // to settle (bench)
+/// COLD and EMPATH: defence against Reach.
+pub const COLD_REACH_DEFENCE: i32 = 20; // to settle (bench)
+pub const EMPATH_REACH_DEFENCE: i32 = -20; // to settle (bench)
+/// EMPATH: morale lost for each civilian death in sight.
+pub const EMPATH_CIVILIAN_LOSS: i32 = 15; // to settle (bench)
+/// SUPERSTITIOUS: the morale loss is multiplied when a squadmate dies within this many squares.
+pub const SUPERSTITIOUS_DEATH_FACTOR: i32 = 2; // to settle (bench)
+pub const SUPERSTITIOUS_DEATH_RADIUS: f32 = 4.0; // to settle (bench)
+/// RECKLESS: extra time units, in percent of the full amount, with an enemy in sight at turn start.
+pub const RECKLESS_TU_PERCENT: f32 = 15.0; // to settle (bench)
+/// PROTECTIVE: aim of the return snap shot.
+pub const PROTECTIVE_RETURN_AIM: i32 = 15; // to settle (bench)
+/// FIELD SURGEON: hit points a trauma kit gives back in these hands (others: `KIT_HEAL`).
+pub const FIELD_SURGEON_HEAL: i32 = 18; // to settle (bench)
+/// APEX HUNTER: damage in percent against these land creature kinds (Maul, taker, builder, Gorger).
+pub const APEX_HUNTER_DAMAGE_PERCENT: i32 = 115; // to settle (bench)
+pub const APEX_HUNTER_KINDS: [usize; 4] = [3, 5, 6, 7];
+
 /// Per-unit status block for species abilities and field conditions (Packages 1c & 4).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CreatureStatus {
@@ -296,6 +348,19 @@ pub struct Unit {
     pub earned: Vec<EarnedTrait>,
     /// Unit index of the last other soldier who treated this one with a trauma kit, this battle.
     pub healed_by: Option<usize>,
+    /// An enemy shot was aimed at this unit since its own latest turn began, hit or miss.
+    pub shot_at: bool,
+    /// The same, for the time between its turn before that and its latest one. See `under_fire`.
+    pub shot_at_before: bool,
+    /// The soldier's weapon on their last mission, and how many missions in a row they carried it.
+    pub trusted_weapon: usize,
+    pub trusted_missions: u32,
+    /// PROTECTIVE: the return snap shot of this half of the turn is used up.
+    pub returned_fire: bool,
+    /// PROTECTIVE: true only while that shot is being resolved (`PROTECTIVE_RETURN_AIM`).
+    pub returning_fire: bool,
+    /// PROTECTIVE: squadmates who went down in sight since this unit's last turn began.
+    pub fallen_in_sight: Vec<usize>,
     /// Drawing only: interpolated position while playing back a resolved move.
     pub(super) vis_pos: Option<(f32, f32)>,
     /// Drawing only: interpolated facing while playing back a resolved move.
@@ -313,6 +378,26 @@ impl Unit {
     }
     pub(super) fn draw_alive(&self) -> bool {
         self.alive || !self.path.is_empty()
+    }
+    /// True when an enemy shot was aimed at this unit since its own last turn began, hit or miss.
+    /// During its own turn that reaches back to the start of its turn before.
+    pub fn under_fire(&self) -> bool {
+        self.shot_at || self.shot_at_before
+    }
+    pub fn has_strength(&self, s: Strength) -> bool {
+        self.strength == Some(s)
+    }
+    pub fn has_earned(&self, t: EarnedTrait) -> bool {
+        self.earned.contains(&t)
+    }
+    /// Panic is tested while morale is below this. A BRAVE soldier who is also SHELL-SHOCKED is tested
+    /// like anyone else: which of the two rules wins is to settle with the owner.
+    pub fn panic_below(&self) -> i32 {
+        match (self.has_strength(Strength::Brave), self.has_earned(EarnedTrait::ShellShocked)) {
+            (true, false) => BRAVE_PANIC_BELOW,
+            (false, true) => SHELL_SHOCKED_PANIC_BELOW,
+            _ => PANIC_BELOW,
+        }
     }
     /// True when non-lethal stun damage has knocked this unit unconscious (`hp > 0 && stun >= max_hp`).
     pub fn is_stun_knockout(&self) -> bool {
@@ -410,6 +495,10 @@ pub struct Battle {
     pub shots_fired: u32,
     pub hits: u32,
     pub reaction_shots: u32,
+    /// Traits revealed by the rules and not yet reported (`note_strength` adds, `take_notices` empties).
+    /// Turn starts and enemy steps hand theirs over with their own events; the rest wait here until no
+    /// one is shown walking (`play_notices`).
+    pub notices: Vec<TurnEvent>,
     /// The resolved enemy turn still being shown, or `None`. While it is `Some`, `units` and `tiles`
     /// hold what the player has seen so far, not the final result (see `AiPlayback`).
     pub pending_ai: Option<Box<actions::AiPlayback>>,
@@ -1146,6 +1235,8 @@ pub enum TurnEvent {
     Choked { unit: usize, at: (i32, i32), stun_added: i32, stun_total: i32, knocked_out: bool },
     /// A unit with `morale < 50` failed its `"panic hold"` roll (`hold_odds = morale * 2`).
     Panicked { unit: usize, kind: PanicKind },
+    /// A PROTECTIVE soldier failed their `"protective hold"` roll and ran to a fallen squadmate.
+    RanToFallen { unit: usize, fallen: usize, start_xy: (f32, f32), moves: Vec<MoveEvent> },
     /// A soldier's hidden strength showed itself for the first time (`Battle::reveal_strength`).
     StrengthRevealed { unit: usize, strength: Strength },
     /// A soldier's hidden fear showed itself for the first time (`Battle::reveal_fear`).
@@ -1499,7 +1590,7 @@ impl Battle {
             turn: 1, hover: (0, 0), cam_yaw: 0.72, cam_zoom: 0.80, cam_pan: Vec2::ZERO,
             effects: Vec::new(), log: Vec::new(), mission: spec.clone(), goal: spec.goal, underwater: spec.underwater,
             biome: spec.biome, weather, weather_desc, sun_dir, sun_col, ambient, fog_col, time: 0.0, alien_timer: 0.0, alien_step: 0, end_timer: 0.0,
-            shots_fired: 0, hits: 0, reaction_shots: 0, pending_ai: None, lmb_press: -10.0, rmb_press: -10.0, input_armed: false, hud_health: false, hud_ammo: false, hud_objective: false,
+            shots_fired: 0, hits: 0, reaction_shots: 0, notices: Vec::new(), pending_ai: None, lmb_press: -10.0, rmb_press: -10.0, input_armed: false, hud_health: false, hud_ammo: false, hud_objective: false,
             selftest: false, target_alien: None, show_help: false, last_click: 0.0,
             move_tiles: Vec::new(), screen_flash: 0.0, victory_applied: false,
             end_turn_clicked: false, fire_clicked: false, reload_clicked: false,
@@ -1554,7 +1645,8 @@ impl Battle {
                 mind_controlled: false, overwatch: false, status: CreatureStatus::default(),
                 strength: Some(s.history.strength), fear: Some(s.history.fear),
                 strength_seen: s.history.strength_seen, fear_seen: s.history.fear_seen, earned: s.history.earned_traits.clone(),
-                healed_by: None,
+                healed_by: None, shot_at: false, shot_at_before: false, returned_fire: false, returning_fire: false, fallen_in_sight: Vec::new(),
+                trusted_weapon: s.history.weapon_carried, trusted_missions: s.history.missions_with_weapon,
                 vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
             };
             u.facing = facing_angle(1.0, 0.0);
@@ -1584,7 +1676,7 @@ impl Battle {
                 grenades: 0, smoke_grenades: 0, medkits: 0, has_knife: false, has_scanner: false, wounds: 0, soldier_idx: None, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false,
                 mind_controlled: false, overwatch: false, status: initial_creature_status(b.underwater, *kind as usize),
                 strength: None, fear: None, strength_seen: false, fear_seen: false, earned: Vec::new(),
-                healed_by: None,
+                healed_by: None, shot_at: false, shot_at_before: false, returned_fire: false, returning_fire: false, fallen_in_sight: Vec::new(), trusted_weapon: 0, trusted_missions: 0,
                 vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
             };
             u.armor = ak.armor.min(255) as u8;
@@ -1796,10 +1888,13 @@ impl Battle {
             && squares <= LASH_SPOTTED_MAX_RANGE
             && self.is_spotted_by_kite(target);
         let blocked = line.blocked && !lash_spotted;
-        let base = self.aim_odds(data, shooter, mode);
+        let mut base = self.aim_odds(data, shooter, mode);
         if self.mode_accuracy(data, shooter, mode) <= 0 {
             // No such mode on this weapon. A weak shooter (base 0) still gets the other parts.
             return (ShotOdds { percent: 0, blocked, base: 0, height: 0, range: 0, cover: 0 }, Vec::new());
+        }
+        if s.has_earned(EarnedTrait::BreachVeteran) && self.within(shooter, target, BREACH_VETERAN_RADIUS) {
+            base += BREACH_VETERAN_AIM;
         }
         let (sh, th) = (tile_at(self, sx, sy).h, tile_at(self, tx, ty).h);
         let height = if sh > th { 10 } else if sh < th { -10 } else { 0 };
@@ -1823,7 +1918,72 @@ impl Battle {
         let u = &self.units[shooter];
         let wa = self.mode_accuracy(data, shooter, mode);
         if wa <= 0 { return 0; }
-        hit_chance(u.acc, wa, u.kneeling, u.hp, u.max_hp, u.wounds, false)
+        hit_chance(u.acc, wa, u.kneeling, u.hp, u.max_hp, u.wounds, false, u.has_strength(Strength::Steady))
+            + self.trait_aim(shooter, mode)
+    }
+
+    /// Aim points a unit's strength and earned traits add or take away, whoever the target is.
+    fn trait_aim(&self, shooter: usize, mode: ShotMode) -> i32 {
+        let u = &self.units[shooter];
+        let mut aim = match u.strength {
+            Some(Strength::Reckless) if u.under_fire() => RECKLESS_UNDER_FIRE_AIM,
+            Some(Strength::Protective) if u.returning_fire => PROTECTIVE_RETURN_AIM,
+            Some(Strength::Superstitious) if u.weapon == u.trusted_weapon => {
+                (u.trusted_missions.min(100) as i32 * SUPERSTITIOUS_AIM_PER_MISSION).min(SUPERSTITIOUS_AIM_MAX)
+            }
+            Some(Strength::Loner) => {
+                if self.squadmates_within(shooter, LONER_ALONE_RADIUS).next().is_none() {
+                    LONER_ALONE_AIM
+                } else if self.squadmates_within(shooter, LONER_CROWD_RADIUS).count() >= LONER_CROWD_SIZE {
+                    LONER_CROWD_AIM
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        };
+        if u.has_earned(EarnedTrait::LoneSurvivor) { aim += LONE_SURVIVOR_AIM; }
+        if mode == ShotMode::Aimed && u.has_earned(EarnedTrait::Deadeye) { aim += DEADEYE_AIM; }
+        aim
+    }
+
+    /// Straight-line distance test between two units, in squares.
+    pub(super) fn within(&self, a: usize, b: usize, squares: f32) -> bool {
+        let (a, b) = (&self.units[a], &self.units[b]);
+        (a.x - b.x).powi(2) + (a.y - b.y).powi(2) <= squares * squares
+    }
+
+    /// The living soldiers of our squad, other than `idx`, on the side `idx` is on now, within `squares`.
+    pub(super) fn squadmates_within(&self, idx: usize, squares: f32) -> impl Iterator<Item = usize> + '_ {
+        (0..self.units.len()).filter(move |&j| {
+            let u = &self.units[j];
+            j != idx && u.alive && u.is_hearth_soldier() && u.side == self.units[idx].side && self.within(idx, j, squares)
+        })
+    }
+
+    /// Reveals a strength the rules have just seen change a result, and keeps the event to be reported.
+    pub(super) fn note_strength(&mut self, unit_idx: usize) {
+        if let Some(e) = self.reveal_strength(unit_idx) { self.notices.push(e); }
+    }
+
+    /// Reveals the shooter's strength if it moves the final odds that `odds` works out.
+    pub(super) fn note_aim_strength(&mut self, shooter: usize, odds: impl Fn(&Battle) -> i32) {
+        if self.units[shooter].strength.is_none() || self.units[shooter].strength_seen { return; }
+        let with = odds(self);
+        let strength = self.units[shooter].strength.take();
+        let without = odds(self);
+        self.units[shooter].strength = strength;
+        if with != without { self.note_strength(shooter); }
+    }
+
+    /// Hands over the reveals not yet reported.
+    pub(crate) fn take_notices(&mut self) -> Vec<TurnEvent> { std::mem::take(&mut self.notices) }
+
+    /// Logs waiting reveals, once nobody is shown walking, so a line never comes before its picture.
+    pub(super) fn play_notices(&mut self, g: &mut Game) {
+        if self.notices.is_empty() || self.units.iter().any(|u| !u.path.is_empty()) { return; }
+        let events = self.take_notices();
+        self.play_turn_events(g, &events);
     }
 
     pub(super) fn unit_at(&self, x: i32, y: i32) -> Option<usize> {
@@ -2072,8 +2232,8 @@ impl Battle {
         best
     }
 
-    /// Pure window-free panic check (`MECHANICS.md` threshold `morale < 50`).
-    /// Hold probability is `hold_odds = (morale * 2).clamp(0, 100)` (`100 - morale * 2` panic chance),
+    /// Pure window-free panic check, made while `morale < Unit::panic_below()` (`PANIC_BELOW` for most).
+    /// Hold probability is `hold_odds = (morale * 2).clamp(0, 100)`, `IRON_NERVE_HOLD` higher with IRON NERVE,
     /// logged via `self.dice.check(&name, "panic hold", hold_odds)`. On failure, rolls `"panic kind"`
     /// in `0..=3`: `0 => Freeze`, `1 | 2 => Flee`, `3 => Berserk (+20 morale, capped at 100)`,
     /// setting `tu = 0` and clearing `overwatch`.
@@ -2082,10 +2242,13 @@ impl Battle {
             return None;
         }
         let morale = self.units[idx].morale;
-        if morale >= 50 {
+        let below = self.units[idx].panic_below();
+        if morale >= below {
+            if below == BRAVE_PANIC_BELOW && morale < PANIC_BELOW { self.note_strength(idx); }
             return None;
         }
-        let hold_odds = (morale * 2).clamp(0, 100);
+        let nerve = if self.units[idx].has_earned(EarnedTrait::IronNerve) { IRON_NERVE_HOLD } else { 0 };
+        let hold_odds = (morale * 2 + nerve).clamp(0, 100);
         let name = self.units[idx].name.clone();
         if self.dice.check(&name, "panic hold", hold_odds) {
             return None;
@@ -2133,12 +2296,78 @@ impl Battle {
     }
 
     /// Takes `loss` (at least 1) off every other living unit of `side`. The set a death's loss reaches.
-    pub(super) fn side_morale_loss(&mut self, side: Side, except: usize, loss: i32) {
+    /// `fallen` is the square of the unit that died, or `None` when `except` was only hit by its own
+    /// side: COLD and SUPERSTITIOUS answer to deaths alone.
+    pub(super) fn side_morale_loss(&mut self, side: Side, except: usize, loss: i32, fallen: Option<(f32, f32)>) {
         for i in 0..self.units.len() {
-            if i == except || !self.units[i].alive { continue; }
-            if self.units[i].side == side {
-                self.units[i].morale = (self.units[i].morale - loss.max(1)).clamp(0, 100);
-            }
+            let u = &self.units[i];
+            if i == except || !u.alive || u.side != side { continue; }
+            let plain = (u.morale - loss.max(1)).clamp(0, 100);
+            let after = match (fallen, u.strength) {
+                (Some(_), Some(Strength::Cold)) => u.morale,
+                (Some((x, y)), Some(Strength::Superstitious))
+                    if (u.x - x).powi(2) + (u.y - y).powi(2) <= SUPERSTITIOUS_DEATH_RADIUS.powi(2) =>
+                {
+                    (u.morale - loss.max(1) * SUPERSTITIOUS_DEATH_FACTOR).clamp(0, 100)
+                }
+                _ => plain,
+            };
+            self.units[i].morale = after;
+            if after != plain { self.note_strength(i); }
+        }
+    }
+
+    /// PROTECTIVE: every such soldier who sees this squadmate go down remembers it for their next turn.
+    fn remember_fallen(&mut self, victim: usize) {
+        let (vx, vy) = self.square_of(victim);
+        for i in 0..self.units.len() {
+            let u = &self.units[i];
+            if !u.alive || u.side != self.units[victim].side || !u.has_strength(Strength::Protective) { continue; }
+            let (x, y) = self.square_of(i);
+            if self.los(x, y, vx, vy) { self.units[i].fallen_in_sight.push(victim); }
+        }
+    }
+
+    /// PROTECTIVE, before the player gets control: a soldier who saw a squadmate go down since their last
+    /// turn rolls their own morale to hold. On a fail they run to the free square beside the fallen that
+    /// is the shortest walk away, as far as their time units take them.
+    fn resolve_protective_run(&mut self, data: &GameData, idx: usize) -> Option<TurnEvent> {
+        let seen = std::mem::take(&mut self.units[idx].fallen_in_sight);
+        let d2 = |j: usize| (self.units[j].x - self.units[idx].x).powi(2) + (self.units[j].y - self.units[idx].y).powi(2);
+        let fallen = seen.into_iter().min_by(|&a, &b| d2(a).total_cmp(&d2(b)))?;
+        let name = self.units[idx].name.clone();
+        let odds = self.units[idx].morale.clamp(0, 100);
+        if self.dice.check(&name, "protective hold", odds) { return None; }
+        let from = self.square_of(idx);
+        let (fx, fy) = self.square_of(fallen);
+        if (fx - from.0).abs().max((fy - from.1).abs()) <= 1 { return None; }
+        let mut best: Option<(f32, (i32, i32))> = None;
+        for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+            let goal = (fx + dx, fy + dy);
+            let whole = self.path_to(from, goal, f32::MAX);
+            if whole.is_empty() { continue; }
+            let mut prev = from;
+            let cost: f32 = whole.iter().map(|&s| { let c = self.walk_cost(s.0, s.1, prev); prev = s; c }).sum();
+            if best.is_none_or(|(b, _)| cost < b) { best = Some((cost, goal)); }
+        }
+        let path = self.path_toward(from, best?.1, self.units[idx].tu);
+        let start_xy = (self.units[idx].x, self.units[idx].y);
+        let moves = self.resolve_move(data, idx, &path);
+        if !moves.iter().any(|m| matches!(m, MoveEvent::Step { .. })) { return None; }
+        self.note_strength(idx);
+        Some(TurnEvent::RanToFallen { unit: idx, fallen, start_xy, moves })
+    }
+
+    /// EMPATH: every such soldier who sees this civilian die loses morale.
+    fn empath_civilian_loss(&mut self, victim: usize) {
+        let (vx, vy) = self.square_of(victim);
+        for i in 0..self.units.len() {
+            if !self.units[i].alive || !self.units[i].has_strength(Strength::Empath) { continue; }
+            let (x, y) = self.square_of(i);
+            if !self.los(x, y, vx, vy) { continue; }
+            let before = self.units[i].morale;
+            self.units[i].morale = (before - EMPATH_CIVILIAN_LOSS).max(0);
+            if self.units[i].morale != before { self.note_strength(i); }
         }
     }
 
@@ -2272,6 +2501,13 @@ impl Battle {
                 fear_seen: false,
                 earned: Vec::new(),
                 healed_by: None,
+                shot_at: false,
+                shot_at_before: false,
+                returned_fire: false,
+                returning_fire: false,
+                fallen_in_sight: Vec::new(),
+                trusted_weapon: 0,
+                trusted_missions: 0,
                 vis_pos: None,
                 vis_facing: None,
                 vis_reactions: Vec::new(),
@@ -2298,7 +2534,10 @@ impl Battle {
         self.units[victim_idx].vis_facing = None;
         self.units[victim_idx].vis_reactions.clear();
         // morale: the victim's team loses, the killer's team gains
-        self.side_morale_loss(victim_side, victim_idx, loss);
+        let fallen = (self.units[victim_idx].x, self.units[victim_idx].y);
+        self.side_morale_loss(victim_side, victim_idx, loss, Some(fallen));
+        if self.units[victim_idx].is_hearth_soldier() { self.remember_fallen(victim_idx); }
+        if !stunned && self.units[victim_idx].is_civilian() { self.empath_civilian_loss(victim_idx); }
         let mut credited = false;
         if let Some(k) = killer_idx {
             if k < self.units.len() && self.units[k].alive && self.units[k].side != victim_side {
@@ -2531,8 +2770,9 @@ impl Battle {
     /// 3. Deduplicated fire tile burn (skipping molten Maul/Cinder species) and Bloat choking stun.
     /// 4. `+15` morale recovery (clamped to `100`).
     /// 5. Package 1c/4 creature/status hook, Package 3b fear hook, & Package 3f bond hook.
-    /// 6. Panic check (`morale < 50`, `"panic hold"` odds `morale * 2`).
-    pub fn resolve_turn_start(&mut self, side: Side) -> Vec<TurnEvent> {
+    /// 6. Panic check (`morale < Unit::panic_below()`, `"panic hold"` odds `morale * 2`).
+    /// 7. PROTECTIVE soldiers may run to the fallen (`"protective hold"`, player's side only).
+    pub fn resolve_turn_start(&mut self, data: &GameData, side: Side) -> Vec<TurnEvent> {
         let mut events = Vec::new();
         self.disarm();
         match side {
@@ -2568,14 +2808,27 @@ impl Battle {
             }
         }
 
+        // One PROTECTIVE return shot in each half of the turn (the wild turn is part of the enemy's half).
+        if matches!(side, Side::Player | Side::Alien) {
+            for u in &mut self.units { u.returned_fire = false; }
+        }
+
         // Refill TU and clear own-side overwatch for living units of `side` (opposing side keeps
         // its overwatch state and remaining TU for reaction fire).
         for i in 0..initial_len {
             if self.units[i].alive && self.units[i].side == side {
                 self.units[i].tu = self.units[i].max_tu;
+                if self.units[i].has_strength(Strength::Reckless) && self.sees_a_foe(i) {
+                    self.units[i].tu += (self.units[i].max_tu * RECKLESS_TU_PERCENT / 100.0).floor();
+                    self.note_strength(i);
+                }
                 self.units[i].moved_this_turn = 0.0;
                 self.units[i].overwatch = false;
                 self.units[i].reaction_used = false;
+                self.units[i].shot_at_before = std::mem::take(&mut self.units[i].shot_at);
+            } else if self.units[i].side != side {
+                // Its own turn is over: "since its last turn began" now means that turn.
+                self.units[i].shot_at_before = false;
             }
         }
 
@@ -2660,14 +2913,21 @@ impl Battle {
             self.tick_fire_and_smoke_tiles();
         }
 
-        // 3. +15 morale recovery (clamped to 100).
+        // 3. +15 morale recovery (+10 near a COLD squadmate; clamped to 100).
         for i in 0..initial_len {
             if !self.units[i].alive || self.units[i].side != side {
                 continue;
             }
             let before = self.units[i].morale;
-            let after = (before + 15).min(100);
+            let plain = (before + MORALE_RECOVERY).min(100);
+            // A COLD squadmate close by unsettles this unit. A COLD unit does not unsettle itself.
+            let cold: Vec<usize> = self.squadmates_within(i, COLD_RADIUS).filter(|&j| self.units[j].has_strength(Strength::Cold)).collect();
+            let unsettled = self.units[i].is_hearth_soldier() && !cold.is_empty();
+            let after = if unsettled { (before + COLD_SQUAD_RECOVERY).min(100) } else { plain };
             self.units[i].morale = after;
+            if after != plain {
+                for j in cold { self.note_strength(j); }
+            }
             events.push(TurnEvent::MoraleRecovered { unit: i, before, after });
         }
 
@@ -2692,7 +2952,20 @@ impl Battle {
             }
         }
 
+        // 6. PROTECTIVE soldiers may run to a squadmate who fell in sight.
+        for i in 0..initial_len {
+            if !self.units[i].alive || self.units[i].side != side {
+                continue;
+            }
+            if side != Side::Player {
+                self.units[i].fallen_in_sight.clear();
+            } else if let Some(run) = self.resolve_protective_run(data, i) {
+                events.push(run);
+            }
+        }
+
         self.compute_visibility();
+        events.extend(self.take_notices());
         events
     }
 
@@ -2776,6 +3049,7 @@ impl Battle {
                         PanicKind::Berserk => self.log(format!("{} GOES BERSERK!", name), ui::RED),
                     }
                 }
+                TurnEvent::RanToFallen { unit, start_xy, ref moves, .. } => self.queue_move_visuals(unit, start_xy, moves),
                 TurnEvent::StrengthRevealed { .. } | TurnEvent::FearRevealed { .. } => {
                     if let Some(line) = self.reveal_line(e) { self.log(line, AMBER); }
                 }
@@ -2788,7 +3062,7 @@ impl Battle {
 
     pub(super) fn start_player_turn(&mut self, g: &mut Game) {
         self.flush_move_visuals(g);
-        let events = self.resolve_turn_start(Side::Player);
+        let events = self.resolve_turn_start(&g.data, Side::Player);
         self.log(format!("TURN {} // HEARTH MOVES.", self.turn), CYAN);
         self.play_turn_events(g, &events);
         self.refresh_move_tiles();
@@ -2796,7 +3070,7 @@ impl Battle {
 
     pub(super) fn start_alien_turn(&mut self, g: &mut Game) {
         self.flush_move_visuals(g);
-        let events = self.resolve_turn_start(Side::Alien);
+        let events = self.resolve_turn_start(&g.data, Side::Alien);
         self.play_turn_events(g, &events);
         self.log("ALIEN TURN. HOLD THE LINE.", ui::RED);
     }
@@ -2828,6 +3102,8 @@ use actions::*;
 use scene::*;
 use lighting::*;
 
+#[cfg(test)]
+mod trait_tests;
 #[cfg(test)]
 mod odds_tests {
     use super::*;
@@ -3020,7 +3296,7 @@ mod odds_tests {
             has_knife: false, has_scanner: false, wounds: 0, soldier_idx: None, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false, mind_controlled: false,
             overwatch: false, status: CreatureStatus::default(),
             strength: None, fear: None, strength_seen: false, fear_seen: false, earned: Vec::new(),
-            healed_by: None,
+            healed_by: None, shot_at: false, shot_at_before: false, returned_fire: false, returning_fire: false, fallen_in_sight: Vec::new(), trusted_weapon: 0, trusted_missions: 0,
             vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
         }
     }
@@ -3074,7 +3350,7 @@ mod odds_tests {
             turn: 1, hover: (0, 0), cam_yaw: 0.0, cam_zoom: 1.0, cam_pan: Vec2::ZERO, effects: Vec::new(), log: Vec::new(),
             goal: mission.goal, mission, underwater: false, biome: 0, weather: 0, weather_desc: String::new(), sun_dir: Vec3::Y, sun_col: Color::new(1.0, 1.0, 1.0, 1.0),
             ambient: 0.3, fog_col: Color::new(1.0, 1.0, 1.0, 1.0), time: 0.0, alien_timer: 0.0, alien_step: 0, end_timer: 0.0, shots_fired: 0, hits: 0,
-            reaction_shots: 0, pending_ai: None, lmb_press: 0.0, rmb_press: 0.0, input_armed: false, hud_health: false,
+            reaction_shots: 0, notices: Vec::new(), pending_ai: None, lmb_press: 0.0, rmb_press: 0.0, input_armed: false, hud_health: false,
             hud_ammo: false, hud_objective: false, selftest: false, target_alien: None, show_help: false, last_click: 0.0,
             move_tiles: Vec::new(), screen_flash: 0.0, victory_applied: false, end_turn_clicked: false, fire_clicked: false,
             reload_clicked: false, kneel_clicked: false, grenade_clicked: false, smoke_clicked: false, medkit_clicked: false, melee_clicked: false,
@@ -3492,7 +3768,7 @@ mod odds_tests {
         let mut b = open_battle(51, vec![u0, u1, u2, alien]);
         b.tiles[tile_idx(5, 5)].fire = 6;
         let rolls_before = b.dice.log().len();
-        let ev = b.resolve_turn_start(Side::Player);
+        let ev = b.resolve_turn_start(&data, Side::Player);
 
         // Turn advanced, own-side overwatch cleared, opposing alien overwatch & reserved TU untouched.
         assert_eq!(b.turn, 2);
@@ -3530,7 +3806,7 @@ mod odds_tests {
             shaken.morale = 0; // after +15 recovery -> 15 (< 50, hold_odds = 30)
             let foe = unit(Side::Alien, 20, 20, w);
             let mut bp = open_battle(seed, vec![shaken, foe]);
-            let tev = bp.resolve_turn_start(Side::Player);
+            let tev = bp.resolve_turn_start(&data, Side::Player);
             assert_eq!(bp.dice.log()[0].what, "panic hold");
             assert_eq!(bp.dice.log()[0].odds, Some(30));
             if let Some(TurnEvent::Panicked { unit: 0, kind }) = tev.iter().find(|e| matches!(e, TurnEvent::Panicked { .. })) {
@@ -3742,7 +4018,7 @@ mod odds_tests {
         assert!(bt.units[1].mind_controlled);
         assert!(!bt.units[1].overwatch);
 
-        let turn_ev = bt.resolve_turn_start(Side::Alien);
+        let turn_ev = bt.resolve_turn_start(&data, Side::Alien);
         assert_eq!(bt.units[1].side, Side::Alien);
         assert!(!bt.units[1].mind_controlled);
         assert!(turn_ev.iter().any(|e| matches!(e, TurnEvent::MindControlEnded { unit: 1, morale_left: 70 })));
@@ -4098,7 +4374,7 @@ mod odds_tests {
         assert!(b.units[0].mind_controlled);
         assert!(!b.units[0].is_alien_roster());
 
-        let turn_ev = b.resolve_turn_start(Side::Player);
+        let turn_ev = b.resolve_turn_start(&data, Side::Player);
         assert_eq!(b.units[0].side, Side::Player);
         assert!(!b.units[0].mind_controlled);
         assert!(turn_ev.iter().any(|e| matches!(e, TurnEvent::MindControlEnded { unit: 0, morale_left: 70 })));
@@ -4493,7 +4769,7 @@ mod odds_tests {
         // - `melt = 2` wears 2 points off `armor_cur[0..4]` -> `[8, 6, 0, 3, 12]` (under-armour `12` untouched) and decays to `1`.
         // - `dazed = 2` halves refilled `60.0` TU -> `30.0` and decays to `1`.
         // - `marked_by_kite` remains `true` until the next Alien turn start.
-        b.resolve_turn_start(Side::Player);
+        b.resolve_turn_start(&data, Side::Player);
         assert_eq!(b.units[0].armor_cur, [8, 6, 0, 3, 12]);
         assert_eq!(b.units[0].status.melt, 1);
         assert!((b.units[0].tu - 30.0).abs() < 1e-5);
@@ -4503,7 +4779,7 @@ mod odds_tests {
 
         // Alien turn start: clears `marked_by_kite = false` on player units and runs all species turn hooks with ZERO dice draws!
         let dice_before = b.dice.log().len();
-        b.resolve_turn_start(Side::Alien);
+        b.resolve_turn_start(&data, Side::Alien);
         assert!(!b.units[0].status.marked_by_kite, "Side::Alien turn start must clear marked_by_kite");
         assert_eq!(b.dice.log().len(), dice_before, "Package 1c creature turn hooks must draw zero dice");
         // Tender (`alien_kind == 0`) AI hook stays a zero-dice fall-through, and Kite (`1`) marks visible soldier with zero dice.
@@ -4518,7 +4794,7 @@ mod odds_tests {
         // - `melt = 1` wears 1 point off `armor_cur[0..4]` -> `[7, 5, 0, 2, 12]` and decays to `0`.
         // - `dazed = 1` halves refilled `60.0` TU -> `30.0`, decays to `0`, and keeps `dazed_turn = true`
         //   so overwatch remains blocked across the second dazed turn.
-        b.resolve_turn_start(Side::Player);
+        b.resolve_turn_start(&data, Side::Player);
         assert_eq!(b.units[0].armor_cur, [7, 5, 0, 2, 12]);
         assert_eq!(b.units[0].status.melt, 0);
         assert!((b.units[0].tu - 30.0).abs() < 1e-5);
@@ -4528,7 +4804,7 @@ mod odds_tests {
 
         // Player turn 3 start: `melt == 0` and `dazed == 0` clear `dazed_turn`, leave armour at `[7, 5, 0, 2, 12]`,
         // restore full `60.0` TU, and re-enable overwatch.
-        b.resolve_turn_start(Side::Player);
+        b.resolve_turn_start(&data, Side::Player);
         assert_eq!(b.units[0].armor_cur, [7, 5, 0, 2, 12]);
         assert!(!b.units[0].status.dazed_turn);
         assert!((b.units[0].tu - 60.0).abs() < 1e-5);
@@ -4559,7 +4835,7 @@ mod odds_tests {
 
         // Dazed turn start: odd 55.0 TU halves and floors to 27.0, dazed decrements 1 -> 0,
         // and dazed_turn stays true so OVERWATCH and reaction fire remain suppressed through the ensuing alien turn.
-        b.resolve_turn_start(Side::Player);
+        b.resolve_turn_start(&data, Side::Player);
         assert!((b.units[0].tu - 27.0).abs() < 1e-6);
         assert_eq!(b.units[0].status.dazed, 0);
         assert!(b.units[0].status.dazed_turn);
@@ -4571,7 +4847,7 @@ mod odds_tests {
 
         // Even if overwatch flag were set, blocks_overwatch() gives 0 reaction_score during the ensuing Alien turn.
         b.units[0].overwatch = true;
-        b.resolve_turn_start(Side::Alien);
+        b.resolve_turn_start(&data, Side::Alien);
         let ev_dazed = b.resolve_move(&data, 1, &[(8, 12), (7, 12)]);
         assert!(
             !ev_dazed.iter().any(|e| matches!(e, MoveEvent::ReactionShot { .. })),
@@ -4579,7 +4855,7 @@ mod odds_tests {
         );
 
         // Next Player turn start with dazed == 0 clears dazed_turn, restores 55.0 TU, and re-enables overwatch + reaction fire.
-        b.resolve_turn_start(Side::Player);
+        b.resolve_turn_start(&data, Side::Player);
         assert!(!b.units[0].status.dazed_turn);
         assert!((b.units[0].tu - 55.0).abs() < 1e-6);
         assert!(b.can_overwatch(&data, 0));
@@ -4587,7 +4863,7 @@ mod odds_tests {
         assert!(b.units[0].overwatch);
         assert!(actions::reaction_score(&b.units[0]) > 0);
 
-        b.resolve_turn_start(Side::Alien);
+        b.resolve_turn_start(&data, Side::Alien);
         let ev_clean = b.resolve_move(&data, 1, &[(6, 12)]);
         assert!(
             ev_clean.iter().any(|e| matches!(e, MoveEvent::ReactionShot { reactor: 0, mover: 1, .. })),
@@ -4941,6 +5217,8 @@ mod odds_tests {
             max_turns: 40,
             out_path: None,
             skill: crate::bench::BenchSkill::Legacy,
+            // These numbers are the plain rules; traits move them (see `trait_tests`).
+            plain_soldiers: true,
         };
         let rep = crate::bench::run_bench(&cfg);
         assert_eq!(rep.hearth_wins, 6);
@@ -5031,7 +5309,7 @@ mod odds_tests {
         assert!(matches!(civ_reach.as_slice(), [ReachEvent::Refused { reason: ReachRefusal::InvalidTarget, .. }]));
 
         // Reach mind_controlled expiry in `resolve_turn_start(Side::Wild)` restores `Wild -> Wild`.
-        let wev = b.resolve_turn_start(Side::Wild);
+        let wev = b.resolve_turn_start(&data, Side::Wild);
         assert!(wev.iter().any(|e| matches!(e, TurnEvent::MindControlEnded { unit: 4, .. })));
         assert_eq!(b.units[4].side, Side::Wild);
         assert!(!b.units[4].mind_controlled);
@@ -5143,10 +5421,10 @@ mod odds_tests {
         assert!(ai_out.shots.iter().any(|e| matches!(e, ShotEvent::BloatBurst { .. })));
 
         // 4. Turn-start choking stun (`TurnEvent::Choked`) accumulates non-lethally and knocks out at `stun >= max_hp`.
-        let tev1 = b.resolve_turn_start(Side::Player);
+        let tev1 = b.resolve_turn_start(&data, Side::Player);
         assert!(tev1.iter().any(|e| matches!(e, TurnEvent::Choked { unit: 3, knocked_out: false, .. })));
         assert!(b.units[3].alive && b.units[3].stun >= CHOKE_STUN_PER_TURN);
-        let tev2 = b.resolve_turn_start(Side::Player);
+        let tev2 = b.resolve_turn_start(&data, Side::Player);
         assert!(tev2.iter().any(|e| matches!(e, TurnEvent::Choked { unit: 3, knocked_out: true, .. })));
         assert!(!b.units[3].alive && b.units[3].is_stun_knockout(), "choked soldier must be knocked unconscious, not killed");
         assert_eq!(b.units[3].hp, 14);
@@ -5478,7 +5756,7 @@ mod odds_tests {
         assert_eq!(b.units[c_idx].max_hp, hp_before + CINDER_GROWTH_HP);
         assert_eq!(b.units[c_idx].alien_kind, 10, "grown Cinder stays a Cinder and never becomes a Maul");
 
-        let wild_tev = b.resolve_turn_start(Side::Wild);
+        let wild_tev = b.resolve_turn_start(&data, Side::Wild);
         assert!(!wild_tev.iter().any(|e| matches!(e, TurnEvent::FireBurned { unit, .. } if *unit == c_idx)), "molten Cinder must not burn in its own fire trail");
     }
 
@@ -5537,7 +5815,7 @@ mod odds_tests {
         wild_maul.status.fullness = 1;
         let mut b_wild = open_battle(7703, vec![unit(Side::Player, 3, 12, w), wild_maul]);
         b_wild.tiles[tile_idx(12, 12)].set_choke(12);
-        let tev = b_wild.resolve_turn_start(Side::Wild);
+        let tev = b_wild.resolve_turn_start(&data, Side::Wild);
         assert!(tev.contains(&TurnEvent::Died { unit: 1 }));
         assert_eq!(b_wild.units.len(), 3, "bleeding full Maul must calve 1 wild Cinder");
         assert_eq!(b_wild.units[2].alien_kind, 10);
@@ -5592,7 +5870,7 @@ mod odds_tests {
         let data = GameData::load();
         let mut b = alien_side_battle(&data, 17);
         b.units[3].alive = false; // a dead alien is passed over
-        let _ = b.resolve_turn_start(Side::Alien);
+        let _ = b.resolve_turn_start(&data, Side::Alien);
         let mut acted = Vec::new();
         let mut wild_starts = 0;
         while let Some(step) = b.resolve_alien_side_step(&data) {
@@ -5621,7 +5899,7 @@ mod odds_tests {
     pub(super) fn alien_side_step_draws_the_same_rolls_as_before() {
         let data = GameData::load();
         let mut b = alien_side_battle(&data, 17);
-        let _ = b.resolve_turn_start(Side::Alien);
+        let _ = b.resolve_turn_start(&data, Side::Alien);
         let _ = b.dice.take_log();
         while b.resolve_alien_side_step(&data).is_some() {}
         // Written from a run of the bench's old copy, made before the two copies became one (W11).
@@ -5645,7 +5923,7 @@ mod odds_tests {
         let data = GameData::load();
         let mut b = alien_side_battle(&data, 17);
         let mut plain = alien_side_battle(&data, 17);
-        for x in [&mut b, &mut plain] { let _ = x.resolve_turn_start(Side::Alien); }
+        for x in [&mut b, &mut plain] { let _ = x.resolve_turn_start(&data, Side::Alien); }
         let turn = b.turn;
         let mut steps = 0;
         while plain.resolve_alien_side_step(&data).is_some() { steps += 1; }
@@ -5660,7 +5938,7 @@ mod odds_tests {
         assert_eq!(b.dice.log().len(), rolls, "showing the turn rolls nothing");
         assert_eq!(state_of(&b), state_of(&plain), "the last frame is the true result");
         assert_eq!(b.reaction_shots, plain.reaction_shots);
-        let _ = b.resolve_turn_start(Side::Player);
+        let _ = b.resolve_turn_start(&data, Side::Player);
         assert_eq!((b.phase, b.turn), (Phase::Player, turn + 1));
     }
 
@@ -5672,7 +5950,7 @@ mod odds_tests {
         let cinder = 7;
         b.units[cinder].hp = 1;
         b.units[cinder].armor_cur = [0; 5];
-        let _ = b.resolve_turn_start(Side::Alien);
+        let _ = b.resolve_turn_start(&data, Side::Alien);
         let before = state_of(&b);
         b.resolve_alien_side(&data);
         assert_eq!(state_of(&b), before, "nothing has been shown yet");
@@ -5706,7 +5984,7 @@ mod odds_tests {
         // Only the Brooder's victim is left, on their last legs, so the squad falls in its step.
         for i in [0, 1] { b.units[i].hp = 1; b.units[i].armor_cur = [0; 5]; }
         b.units[1].alive = false;
-        let _ = b.resolve_turn_start(Side::Alien);
+        let _ = b.resolve_turn_start(&data, Side::Alien);
         let lines = b.log.len();
         b.resolve_alien_side(&data);
         assert_eq!(b.phase, Phase::Alien);

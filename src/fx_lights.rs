@@ -1898,7 +1898,7 @@ mod tests {
             end_timer: 0.0,
             shots_fired: 0,
             hits: 0,
-            reaction_shots: 0,
+            reaction_shots: 0, notices: Vec::new(),
             pending_ai: None,
             lmb_press: 0.0,
             rmb_press: 0.0,

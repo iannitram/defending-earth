@@ -4,16 +4,16 @@ Theatre:                  Surface (Landfall)
 Tier schedule:            Cycling tiers 1 to 6 (turn cap 40)
 Battles run:              6
 Hearth outcomes:          6 wins, 0 losses, 0 timeouts
-Mean turns per battle:    5.50 (33 total turns)
-Shots fired:              347
-Aimed hits:               89 (25.6% hit rate)
-Cover hits:               23 (0 friendly unit, 23 scenery)
-Stray rounds:             221 (21 stray unit hits, 2 stray kills)
-Friendly-fire incidents:  22
-Overwatch reaction shots: 33
-Hearth casualties:        15 KIA, 0 lost alive, 0 unconscious, 11 wounded survivors
-Enemy casualties:         34 killed, 0 stunned or captured (+2 Cinders calved, 1 wild left)
-Creature activity:        5 wild turns, 0 Bloat bursts (0 choke stuns), 6 spikes broken, 6 corpses eaten, 2 radar reveals
-Panics:                   4
-Salvage recovered:        56 structure, 17 power, 9 Slag, 16 Gorger meat (0 Glow pools)
-Total logged dice rolls:  1121
+Mean turns per battle:    5.17 (31 total turns)
+Shots fired:              346
+Aimed hits:               90 (26.0% hit rate)
+Cover hits:               20 (2 friendly unit, 18 scenery)
+Stray rounds:             221 (26 stray unit hits, 1 stray kills)
+Friendly-fire incidents:  28
+Overwatch reaction shots: 39
+Hearth casualties:        17 KIA, 0 lost alive, 0 unconscious, 8 wounded survivors
+Enemy casualties:         36 killed, 0 stunned or captured (+3 Cinders calved, 0 wild left)
+Creature activity:        3 wild turns, 0 Bloat bursts (0 choke stuns), 5 spikes broken, 5 corpses eaten, 2 radar reveals
+Panics:                   5
+Salvage recovered:        59 structure, 17 power, 12 Slag, 16 Gorger meat (0 Glow pools)
+Total logged dice rolls:  1144

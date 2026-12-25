@@ -582,15 +582,16 @@ pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
     if button(&g.ui, Rect::new(right_x, med_y + 20.0, med_btn_w, 36.0), "TREAT WOUND\n-10 TU", Btn::Primary, heal_ok) {
         b.units[b.selected].tu -= 10.0;
         if b.units[b.selected].wounds > 0 { b.units[b.selected].wounds -= 1; }
-        b.units[b.selected].hp = (b.units[b.selected].hp + 12).min(b.units[b.selected].max_hp);
+        let heal = b.kit_heal(b.selected);
+        b.units[b.selected].hp = (b.units[b.selected].hp + heal).min(b.units[b.selected].max_hp);
         g.audio.play_equip();
-        b.log("WOUND TREATED (+12 HP).", ui::GREEN);
+        b.log(format!("WOUND TREATED (+{} HP).", heal), ui::GREEN);
     }
 
     // Adrenaline
     let stim_ok = can_act && has_med && u.tu >= 10.0;
     if button(&g.ui, Rect::new(right_x + med_btn_w + 8.0, med_y + 20.0, med_btn_w, 36.0), "ADRENALINE\n-10 TU", Btn::Normal, stim_ok) {
-        b.units[b.selected].tu = (b.units[b.selected].tu + 15.0).min(b.units[b.selected].max_tu);
+        b.units[b.selected].tu = (b.units[b.selected].tu + 15.0).min(b.units[b.selected].max_tu.max(b.units[b.selected].tu));
         b.units[b.selected].stun = (b.units[b.selected].stun - 20).max(0);
         g.audio.play_equip();
         b.log("ADRENALINE GIVEN. STUN CLEARED.", CYAN);

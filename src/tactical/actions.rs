@@ -26,6 +26,7 @@ pub struct AiStep {
     pub creature: bool,
     /// This step started the wild creatures' turn; `turns` holds what that did.
     pub wild_turn_started: bool,
+    /// Turn-start events of the wild turn, or the traits revealed during any other step.
     pub turns: Vec<TurnEvent>,
     pub reaches: Vec<ReachEvent>,
     pub throws: Vec<ThrowEvent>,
@@ -111,7 +112,7 @@ impl Battle {
         self.refresh_move_tiles();
         self.compute_visibility();
         self.check_end();
-        events.iter().any(|e| matches!(e, ShotEvent::Round { outcome: RoundOutcome::Hit, .. }))
+        events.iter().any(|e| matches!(e, ShotEvent::Round { shooter, outcome: RoundOutcome::Hit, .. } if *shooter == shooter_idx))
     }
 
     /// All the rules of one trigger pull, as events. Changes rule state (time units, ammo, health,
@@ -138,6 +139,8 @@ impl Battle {
         if at != from {
             self.units[shooter].facing = facing_angle((at.0 - from.0) as f32, (at.1 - from.1) as f32);
         }
+        if self.units[shooter].side != self.units[target].side { self.units[target].shot_at = true; }
+        self.note_aim_strength(shooter, |b| b.shot_odds(data, shooter, target, mode).percent);
         if is_shotgun(&wd) {
             let rounds = SHOTGUN_PELLETS;
             if !wd.infinite {
@@ -191,7 +194,8 @@ impl Battle {
             ev.push(ShotEvent::Fired { shooter, target, mode, weapon, from, at, tu_spent: cost, rounds });
             let name = self.units[shooter].name.clone();
             for n in 0..rounds {
-                if !self.units[target].alive { break; }
+                // The shooter can fall mid-burst to a PROTECTIVE soldier's return shot.
+                if !self.units[target].alive || !self.units[shooter].alive { break; }
                 if !wd.infinite && self.units[shooter].ammo <= 0 { break; }
                 let (odds, cover) = self.shot_detail(data, shooter, target, mode);
                 let percent = odds.percent;
@@ -433,11 +437,15 @@ impl Battle {
             tu_spent: cost,
             rounds: 1,
         }];
-        let u = &self.units[attacker];
-        let base = hit_chance(u.acc, wa, u.kneeling, u.hp, u.max_hp, u.wounds, false);
-        let (ah, th) = (tile_at(self, from.0, from.1).h, tile_at(self, at.0, at.1).h);
-        let height = if ah > th { 10 } else if ah < th { -10 } else { 0 };
-        let percent = combine_odds(base, height, 0, 0);
+        let odds = |b: &Battle| {
+            let u = &b.units[attacker];
+            let base = hit_chance(u.acc, wa, u.kneeling, u.hp, u.max_hp, u.wounds, false, u.has_strength(Strength::Steady));
+            let (ah, th) = (tile_at(b, from.0, from.1).h, tile_at(b, at.0, at.1).h);
+            let height = if ah > th { 10 } else if ah < th { -10 } else { 0 };
+            combine_odds(base, height, 0, 0)
+        };
+        let percent = odds(self);
+        self.note_aim_strength(attacker, odds);
         let name = self.units[attacker].name.clone();
         self.shots_fired += 1;
         let (hit, roll) = self.dice.check_roll(&name, "melee", percent);
@@ -520,7 +528,6 @@ impl Battle {
         via: HitVia,
         ev: &mut Vec<ShotEvent>,
     ) {
-        let _ = data;
         if !self.units[target_idx].alive { return; }
         let shooter_name = self.units[shooter_idx].name.clone();
         let kite_daze_hit = !self.underwater
@@ -544,7 +551,14 @@ impl Battle {
             let class = self.units[target_idx].armor_class;
             let modified = (roll * damage_modifier(game, dtype, class)) / 100;
             let armour = self.units[target_idx].armor_cur[loc];
-            let dmg = (modified - armour).max(0);
+            let mut dmg = (modified - armour).max(0);
+            if !self.underwater
+                && self.units[shooter_idx].has_earned(EarnedTrait::ApexHunter)
+                && self.units[target_idx].is_alien_species()
+                && APEX_HUNTER_KINDS.contains(&self.units[target_idx].alien_kind)
+            {
+                dmg = dmg * APEX_HUNTER_DAMAGE_PERCENT / 100;
+            }
             self.units[target_idx].armor_cur[loc] = (self.units[target_idx].armor_cur[loc] - (modified / 10 + 1)).max(0);
             if dtype == 5 {
                 self.units[target_idx].stun += dmg;
@@ -571,7 +585,7 @@ impl Battle {
             // R10 at 25 or 50 percent; a friendly kill takes the full death loss in `kill_unit`.
             // T4 (confirmed 2026-11-13): the same units a death's loss reaches, no sight test.
             let loss = friendly_fire_loss(self.unit_death_loss(target_idx), harm);
-            self.side_morale_loss(victim_side, target_idx, loss);
+            self.side_morale_loss(victim_side, target_idx, loss, None);
             ev.push(ShotEvent::FriendlyMorale { victim: target_idx, harm, loss: loss.max(1) });
         }
         if dies {
@@ -592,12 +606,40 @@ impl Battle {
                 shooter_soldier: soldier(s), victim_soldier: soldier(v), harm,
             });
         }
+        if !friendly { self.return_fire_for(data, target_idx, victim_side, shooter_idx, ev); }
+    }
+
+    /// PROTECTIVE: when a squadmate in sight is hit, each such soldier takes one snap shot at the attacker
+    /// at once, from their own time units, OVERWATCH or not; once in each half of the turn. The shot's
+    /// events follow the hit that caused it.
+    fn return_fire_for(&mut self, data: &GameData, victim: usize, side: Side, attacker: usize, ev: &mut Vec<ShotEvent>) {
+        for i in 0..self.units.len() {
+            if !self.units[attacker].alive || self.units[attacker].side == side { return; }
+            let u = &self.units[i];
+            if i == victim || !u.alive || u.side != side || u.returned_fire || !u.has_strength(Strength::Protective) {
+                continue;
+            }
+            let ((x, y), v, a) = (self.square_of(i), self.square_of(victim), self.square_of(attacker));
+            if self.snap_shot_cost(data, i).is_none() || !self.los(x, y, v.0, v.1) || !self.los(x, y, a.0, a.1) {
+                continue;
+            }
+            // Marked before the shot, so an answer to the answer cannot call on the same soldier again.
+            self.units[i].returned_fire = true;
+            self.units[i].returning_fire = true;
+            let shot = self.resolve_shot(data, i, attacker, ShotMode::Snap);
+            self.units[i].returning_fire = false;
+            if shot.iter().any(|e| matches!(e, ShotEvent::Fired { .. })) {
+                self.note_strength(i);
+                ev.extend(shot);
+            } else {
+                self.units[i].returned_fire = false;
+            }
+        }
     }
 
     /// The picture and sound of a shot (or of any rule events). Reads events only: never draws from
     /// `self.dice` and never changes rule state. `self.fx` is used only for debris.
     pub(super) fn play_shot(&mut self, g: &mut Game, events: &[ShotEvent]) {
-        let mut shooter_fired = None;
         for e in events {
             match *e {
                 ShotEvent::Refused { reason, .. } => match reason {
@@ -608,7 +650,7 @@ impl Battle {
                     // Trauma kit only; a shot is never refused this way.
                     Refusal::NoPatient | Refusal::NotYourTurn => {}
                 },
-                ShotEvent::Fired { shooter, .. } => shooter_fired = Some(shooter),
+                ShotEvent::Fired { shooter, .. } => self.units[shooter].shot_flash = 0.10,
                 ShotEvent::Round { shooter, target, weapon, outcome, end, struck, .. } => {
                     let wd = &g.data.weapons[weapon];
                     let dtype = g.data.weapon_damage_type(wd);
@@ -707,7 +749,6 @@ impl Battle {
                 ShotEvent::PassRoll { .. } | ShotEvent::FriendlyMorale { .. } => {}
             }
         }
-        if let Some(s) = shooter_fired { self.units[s].shot_flash = 0.10; }
     }
 
     /// Adds an effect that stands on a unit, unless the player cannot see that unit.
@@ -867,7 +908,7 @@ impl Battle {
         self.refresh_move_tiles();
         self.compute_visibility();
         self.check_end();
-        events.iter().any(|e| matches!(e, ShotEvent::Round { outcome: RoundOutcome::Hit, .. }))
+        events.iter().any(|e| matches!(e, ShotEvent::Round { shooter, outcome: RoundOutcome::Hit, .. } if *shooter == attacker_idx))
     }
 
     pub fn snap_shot_cost(&self, data: &GameData, unit_idx: usize) -> Option<i32> {
@@ -989,8 +1030,15 @@ impl Battle {
                 };
                 let skill_bonus = if t.psi_skill > 4 { t.psi_skill / 5 } else { 0 };
                 let margin = if action == ReachAction::Take { 25 } else { 10 };
-                let defence = t.psi_strength + margin + lead_bonus + skill_bonus;
+                let trait_defence = match t.strength {
+                    Some(Strength::Cold) => COLD_REACH_DEFENCE,
+                    Some(Strength::Empath) => EMPATH_REACH_DEFENCE,
+                    _ => 0,
+                };
+                let plain_defence = t.psi_strength + margin + lead_bonus + skill_bonus;
+                let defence = plain_defence + trait_defence;
                 let succeeded = attack > defence;
+                if succeeded != (attack > plain_defence) { self.note_strength(target); }
                 if action == ReachAction::Rout {
                     let mut morale_drain = 0;
                     let mut panic = None;
@@ -1405,7 +1453,7 @@ impl Battle {
                 let harm = if dies { Harm::Killed } else if dmg > 0 { Harm::Hurt } else { Harm::Unhurt };
                 if friendly && !dies {
                     let loss = friendly_fire_loss(self.unit_death_loss(i), harm);
-                    self.side_morale_loss(victim_side, i, loss);
+                    self.side_morale_loss(victim_side, i, loss, None);
                     ev.push(ExplosionEvent::FriendlyMorale { victim: i, harm, loss: loss.max(1) });
                 }
                 if dies {
@@ -1778,6 +1826,7 @@ impl Battle {
             self.units[shooter].ammo -= 1;
         }
         self.shots_fired += 1;
+        self.note_aim_strength(shooter, |b| b.ground_shot_odds(data, shooter, tx, ty, mode).percent);
 
         let percent = odds.percent;
         let p0 = combine_odds(odds.base, odds.height, odds.range, 0);
@@ -1887,15 +1936,21 @@ impl Battle {
         if self.units[medic].tu < KIT_TU { return Err(Refusal::NotEnoughTime); }
         self.units[medic].medkits -= 1;
         self.units[medic].tu -= KIT_TU;
+        let heal = self.kit_heal(medic);
         let u = &mut self.units[patient];
         let (hp, wounds) = (u.hp, u.wounds);
-        u.hp = (u.hp + KIT_HEAL).min(u.max_hp);
+        u.hp = (u.hp + heal).min(u.max_hp);
         u.wounds = (u.wounds - KIT_WOUNDS).max(0);
         let ev = HealEvent { medic, patient, hp_gained: u.hp - hp, wound_closed: u.wounds < wounds };
         if patient != medic { u.healed_by = Some(medic); }
         if !self.can_overwatch(data, medic) { self.units[medic].overwatch = false; }
         self.refresh_move_tiles();
         Ok(ev)
+    }
+
+    /// Hit points a trauma kit gives back in this soldier's hands.
+    pub(super) fn kit_heal(&self, medic: usize) -> i32 {
+        if self.units[medic].has_earned(EarnedTrait::FieldSurgeon) { FIELD_SURGEON_HEAL } else { KIT_HEAL }
     }
 
     /// True when `patient` is someone `medic` can reach with a trauma kit (kits and time aside).
@@ -2062,6 +2117,9 @@ impl Battle {
         self.shots_fired += 1;
         self.resolve_explosion(data, tx, ty, MAUL_MAGMA_POWER, 1, Some(maul_idx))
     }
+
+    /// True when a living, unburied enemy is in this unit's line of sight.
+    pub(super) fn sees_a_foe(&self, idx: usize) -> bool { self.nearest_ai_foe(idx, true).is_some() }
 
     fn is_ai_foe_of(&self, my_side: Side, other: &Unit) -> bool {
         if !other.alive || other.status.buried {
@@ -2465,6 +2523,7 @@ impl Battle {
         if self.units[unit_idx].alive && self.units[unit_idx].side == Side::Alien && self.can_overwatch(data, unit_idx) {
             self.units[unit_idx].overwatch = true;
         }
+        step.turns = self.take_notices();
         step
     }
 
@@ -2555,7 +2614,7 @@ impl Battle {
             }
             if !self.has_wild_turn_units() { return None; }
             self.alien_step = WILD_AI_STEP_BIT;
-            let turns = self.resolve_turn_start(Side::Wild);
+            let turns = self.resolve_turn_start(data, Side::Wild);
             return Some(AiStep { wild_turn_started: true, turns, ..Default::default() });
         }
         while self.alien_step - WILD_AI_STEP_BIT < self.units.len() {
@@ -2565,6 +2624,7 @@ impl Battle {
                 let mut step = AiStep { unit: Some(i), done: true, start_xy: (self.units[i].x, self.units[i].y), ..Default::default() };
                 let out = self.resolve_wild_unit_step(data, i);
                 step.take_creature_outcome(out);
+                step.turns = self.take_notices();
                 self.compute_visibility();
                 return Some(step);
             }
@@ -2590,6 +2650,7 @@ impl Battle {
                 self.queue_move_visuals(i, step.start_xy, &step.moves);
             }
         }
+        if !step.wild_turn_started { self.notices.extend(step.turns.iter().cloned()); }
         // A walk in progress ends the battle itself when it arrives (`update_units`), not before.
         if step.creature || step.moves.is_empty() {
             self.check_end();
@@ -2819,7 +2880,7 @@ impl Battle {
     }
 
     /// Queues the walking picture and reaction shots of an already resolved move that began at `start_xy`.
-    fn queue_move_visuals(&mut self, idx: usize, start_xy: (f32, f32), events: &[MoveEvent]) {
+    pub(super) fn queue_move_visuals(&mut self, idx: usize, start_xy: (f32, f32), events: &[MoveEvent]) {
         let mut steps = Vec::new();
         let mut reactions = Vec::new();
         let mut last_sq = (start_xy.0.round() as i32, start_xy.1.round() as i32);
@@ -3380,6 +3441,7 @@ pub fn update(g: &mut Game, dt: f32) {
     b.screen_flash = (b.screen_flash - dt * 1.8).max(0.0);
     b.update_effects(dt);
     b.update_units(g, dt);
+    b.play_notices(g);
     if b.selftest {
         let st = g.self_test.take();
         if let Some(mut s) = st {
@@ -3539,6 +3601,8 @@ impl Battle {
                 s.history.missions = s.missions;
                 s.kills = s.kills.saturating_add(u.kills);
                 s.history.times_panicked = s.history.times_panicked.saturating_add(u.times_panicked);
+                s.history.missions_since_panic =
+                    if u.times_panicked > 0 { 0 } else { s.history.missions_since_panic.saturating_add(1) };
                 // What the battle revealed stays known. A mark is only ever turned on.
                 s.history.strength_seen |= u.strength_seen;
                 s.history.fear_seen |= u.fear_seen;

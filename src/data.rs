@@ -909,6 +909,8 @@ pub struct SoldierHistory {
     pub missions: u32,
     pub times_wounded: u32,
     pub times_panicked: u32,
+    /// Missions in a row without a panic, counted when a battle ends.
+    pub missions_since_panic: u32,
     pub friends_lost: u32,
     pub kills_by_kind: [u32; 12],
     // Package 10a: pool linkage, deployments & dossier text
@@ -925,6 +927,9 @@ pub struct SoldierHistory {
     pub fear_seen: bool,
     // Package 3d: earned career traits
     pub earned_traits: Vec<EarnedTrait>,
+    /// The weapon carried on the last mission, and how many missions in a row it was the same one.
+    pub weapon_carried: usize,
+    pub missions_with_weapon: u32,
     // Package 3f: 11 ribbons (levels 0..=5), cumulative points, history & citations
     pub ribbons: [u8; 11],
     pub ribbon_points: [u16; 11],
@@ -1116,6 +1121,13 @@ impl Soldier {
 
 /// Evaluates post-battle career trait milestones (`ROADMAP.md` 3d; thresholds to settle, zero `Dice` draws).
 pub fn evaluate_earned_traits(s: &mut Soldier, alone_survivor: bool) -> Vec<EarnedTrait> {
+    // Shell shock wears off after a calm run. The panic count starts again, or it would come straight back.
+    if s.history.missions_since_panic >= crate::tactical::SHELL_SHOCKED_CALM_MISSIONS
+        && s.history.earned_traits.contains(&EarnedTrait::ShellShocked)
+    {
+        s.history.earned_traits.retain(|t| *t != EarnedTrait::ShellShocked);
+        s.history.times_panicked = 0;
+    }
     let shell_shocked_cond = s.history.times_panicked >= 3;
     let already_shell_shocked = s.history.earned_traits.contains(&EarnedTrait::ShellShocked) || shell_shocked_cond;
     let iron_nerve_cond = s.missions >= 5 && s.history.times_panicked == 0 && !already_shell_shocked;
@@ -1464,12 +1476,13 @@ fn next_month(m: Month) -> Month { match m { Month::Jan=>Month::Feb, Month::Feb=
 
 /// Chance to hit in percent, from the shooter's firing skill, the weapon's accuracy for the fire mode, and stance, wounds and morale.
 pub fn hit_chance(fa: i32, weapon_acc: i32, kneeling: bool, health: i32, max_health: i32,
-                  wounds: i32, two_handed_offhand: bool) -> i32 {
+                  wounds: i32, two_handed_offhand: bool, steady: bool) -> i32 {
     let max_hp = max_health.max(1);
     let mut acc = fa;
     if kneeling { acc = (acc * 115) / 100; }
     if two_handed_offhand { acc = (acc * 80) / 100; }
-    let health_mod = (75 + (25 * health.max(0)) / max_hp - wounds.max(0) * 10).max(10);
+    // STEADY: wounds and lost health never lower aim.
+    let health_mod = if steady { 100 } else { (75 + (25 * health.max(0)) / max_hp - wounds.max(0) * 10).max(10) };
     let unit_acc = (health_mod * acc) / 100;
     (unit_acc * weapon_acc) / 100
 }
