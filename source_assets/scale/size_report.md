@@ -29,4 +29,4 @@ Result: **PASS** (square size `2.0 m`, triangle limit `40,000`, height allowance
 | regent  | source_assets/blender/creatures/regent/size.json          | 1x1 (2.0x2.0 m)  | 1.801 x 1.801 m | 3.600 / 3.60 m | 30,330    | PASS                    |
 | taker   | source_assets/blender/creatures/taker/size.json           | 1x1 (2.0x2.0 m)  | 1.030 x 1.183 m | 0.880 m (n/a)  | 4,500     | PASS                    |
 | tender  | source_assets/blender/creatures/tender/size.json          | 1x1 (2.0x2.0 m)  | 0.414 x 0.543 m | 1.100 / 1.10 m | 36,172    | PASS                    |
-| soldier | -                                                         | 1x1 (2.0x2.0 m)  | -               | - / 1.80 m     | -         | not modelled yet        |
+| soldier | source_assets/blender/soldier/body_kit/size.json          | 1x1 (2.0x2.0 m)  | 0.520 x 0.629 m | 1.817 / 1.80 m | 22,864    | PASS                    |

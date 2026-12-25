@@ -273,7 +273,7 @@ they touch different files; the card's "Files you may write" says which.
 | W12 | The alien turn resolves at once; the picture paces it | code | medium | DONE 2026-12-25 |
 | W13 | Unseen enemies are not drawn and cannot be targeted | code | small | DONE 2026-12-25 |
 | W14 | Bench reports: shown against rolled, and event coverage | code | medium | DONE 2026-12-25 |
-| W15 | Automatic build and test on every push | code | small | READY |
+| W15 | Automatic build and test on every push | code | small | DONE 2026-12-25 |
 | W16 | Three scripted skill levels in the bench | code | medium | DONE 2026-12-25 |
 
 ### Stage B. Finish package 0: campaign state, saves, campaign bench
@@ -363,9 +363,10 @@ answered. Their design is in Part 4.
 | W64 | The map is built once, not every frame | eye | medium | READY |
 | W65 | Low-detail game models and baked surfaces | eye | large | AFTER W63, ASK Q65 Q66 |
 | W66 | Bending models: the animation system | eye | large | AFTER W65 |
-| P1 | Fetch the CC0 human base mesh | code | small | READY (needs network) |
-| C09, C10 | Taker and builder models | eye | medium each | READY |
-| H1, H2 | Soldier kit; the head from sliders | eye | medium each | AFTER P1 |
+| P1 | Fetch the CC0 human base mesh | code | small | DONE 2026-12-25 (not committed: question 105) |
+| C09, C10 | Taker and builder models | eye | medium each | DONE 2026-12-25 (first pass; owner to judge) |
+| H1 | Soldier kit, with a skeleton and a first walk cycle | eye | medium | DONE 2026-12-25 (first pass) |
+| H2 | The head from sliders | eye | medium | READY |
 | H3, R2 | Portrait stages; dress uniform | eye | medium each | AFTER H2 |
 | S1 | Size checks for the soldier, taker and builder | code | small | AFTER C09 C10 H1 |
 
@@ -4240,6 +4241,43 @@ named:*
 
 *Questions 87 to 89, left over from the rule-sheet rounds, were settled on
 2026-12-25: the approved lists are in `LORE.md`, "Eleventh session".*
+
+*Raised by waves W11 to W31 and the model jobs (2026-12-25). None is decided:*
+90. Whether the HOSTILES count on the battle screen counts every living
+    alien, or only the ones the squad can see (after wave W13).
+91. Whether the message log names enemies nobody can see ("X IS DOWN",
+    "X REACTION FIRE!").
+92. A soldier ordered onto a square that holds an unseen enemy walks up,
+    stops short and loses the time units. Is that right?
+93. Whether an unseen alien's walk is skipped or sped up on screen. Today
+    the game waits it out with nothing to watch.
+94. Whether aliens carry grenades. None does, so that part of the alien AI
+    can never run.
+95. Whether a readied trauma kit shows a hint line. Proposed: "PRESS H AGAIN
+    TO TREAT YOURSELF, OR CLICK A SOLDIER BESIDE YOU (ESC TO CANCEL)".
+96. Whether the inventory's three trauma kit actions use up a kit. Today
+    they do not, while the H key does.
+97. SHELL-SHOCKED has no effect as approved: panic is tested below 65, but
+    the odds to hold are twice the morale, so from 50 to 64 they are already
+    100. It needs a different rule.
+98. A soldier who is both BRAVE (panic tested below 35) and SHELL-SHOCKED
+    (below 65): which wins? Today neither applies and they are tested at 50.
+99. When shell shock wears off the panic count returns to 0, so a soldier
+    with five missions earns IRON NERVE in the same check. Is that wanted?
+100. Whether PROTECTIVE answers grenades and magma blasts, whether APEX
+     HUNTER counts for explosions, and whether STEADY also protects throwing.
+101. A careful player can spot a hidden strength early, because the odds on
+     screen already include it. Is that acceptable?
+102. The bench's careful player withdraws when half the squad is down, and
+     every withdrawal counts as a loss. Is that the careful player wanted
+     for tuning?
+103. The builder's travel form cannot close: six blades 0.35 m wide leave the
+     core showing on a ball 1.8 m across. Wider blades, more blades, or
+     accept a cage?
+104. The soldier is 0.63 m deep with the pack, against a target of about
+     0.45 m.
+105. Whether the CC0 base mesh data (41 MB) goes into the public repository,
+     and whether the two personal names in its file header are kept.
 
 ## Ideas (unsorted; we sort these into versions together)
 
