@@ -274,7 +274,7 @@ they touch different files; the card's "Files you may write" says which.
 | W13 | Unseen enemies are not drawn and cannot be targeted | code | small | DONE 2026-12-25 |
 | W14 | Bench reports: shown against rolled, and event coverage | code | medium | DONE 2026-12-25 |
 | W15 | Automatic build and test on every push | code | small | READY |
-| W16 | Three scripted skill levels in the bench | code | medium | AFTER W11 |
+| W16 | Three scripted skill levels in the bench | code | medium | DONE 2026-12-25 |
 
 ### Stage B. Finish package 0: campaign state, saves, campaign bench
 

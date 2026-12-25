@@ -4813,6 +4813,7 @@ mod odds_tests {
             underwater: false,
             max_turns: 40,
             out_path: None,
+            skill: crate::bench::BenchSkill::Legacy,
         };
         let rep = crate::bench::run_bench(&cfg);
         assert_eq!(rep.hearth_wins, 6);

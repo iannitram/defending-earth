@@ -47,6 +47,7 @@ DISPLAY=:0 ./target/release/defending_earth --self-test out.json # scripted batt
 DISPLAY=:0 ./target/release/defending_earth --demo tactical --screenshot shots/x.png
 DISPLAY=:0 ./target/release/defending_earth --ai-test            # headless-ish AI run, prints counters
 ./target/release/defending_earth --bench 200 --seed 2027 --bench-report all # no window
+./target/release/defending_earth --bench 200 --seed 2027 --bench-skill careful # no window
 cargo build --release --example lightlab
 DISPLAY=:0 ./target/release/examples/lightlab --view tele --clock "2026-06-21 8am" --frames 40 --screenshot out.png
 ```
@@ -55,6 +56,11 @@ DISPLAY=:0 ./target/release/examples/lightlab --view tele --clock "2026-06-21 8a
 odds against rolled results, `Calibration`), `coverage` (a count of every name
 in `COVERAGE_EVENTS`, zeroes marked `NEVER FIRED`) or `all`, comma separated.
 With `--bench-out`, the last two add the `calibration` and `coverage` JSON keys.
+
+`--bench-skill careless|average|careful` picks who plays the squad (`SkillKnobs`
+in `bench.rs`). Without it the bench plays its old policy, the one
+`checks/bench_6_seed2027.txt` was made with. The three skills also give the
+second soldier a SHOTGUN (on land) and the third soldier two smoke grenades.
 
 `--demo <name>`: title, map (situation map), campaign, base (also `equip`),
 facilities, research, workshop, market, fleet, finances, launch, assembly,

@@ -3,7 +3,7 @@
 //! Runs full tactical battles using the exact same `GameData`, `Dice`, and
 //! Slice 1–5 `Battle` rule methods as the windowed game, without opening an
 //! X11/OpenGL window or loading fonts, textures, or audio.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -30,6 +30,38 @@ pub struct BenchConfig {
     pub underwater: bool,
     pub max_turns: u32,
     pub out_path: Option<String>,
+    pub skill: BenchSkill,
+}
+
+/// Who plays the squad. `Legacy` is the policy the baseline was made with and the default;
+/// the other three follow `SkillKnobs`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BenchSkill {
+    #[default]
+    Legacy,
+    Careless,
+    Average,
+    Careful,
+}
+
+impl BenchSkill {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            BenchSkill::Legacy => "legacy",
+            BenchSkill::Careless => "careless",
+            BenchSkill::Average => "average",
+            BenchSkill::Careful => "careful",
+        }
+    }
+
+    fn knobs(self) -> Option<&'static SkillKnobs> {
+        match self {
+            BenchSkill::Legacy => None,
+            BenchSkill::Careless => Some(&CARELESS),
+            BenchSkill::Average => Some(&AVERAGE),
+            BenchSkill::Careful => Some(&CAREFUL),
+        }
+    }
 }
 
 /// Which reports `--bench-report` asked for. They change only what is printed and written.
@@ -74,6 +106,7 @@ impl Default for BenchConfig {
             underwater: false,
             max_turns: DEFAULT_BENCH_MAX_TURNS,
             out_path: None,
+            skill: BenchSkill::Legacy,
         }
     }
 }
@@ -318,6 +351,7 @@ pub struct BenchReport {
     pub underwater: bool,
     pub tier: Option<u32>,
     pub max_turns: u32,
+    pub skill: BenchSkill,
     pub battles_run: usize,
     pub hearth_wins: u32,
     pub hearth_losses: u32,
@@ -444,6 +478,20 @@ pub fn parse_bench_args(args: &[String]) -> Result<Option<BenchConfig>, String> 
                     return Err("--bench-out requires an output JSON file path".to_string());
                 }
                 cfg.out_path = Some(val.clone());
+                i += 2;
+            }
+            "--bench-skill" => {
+                cfg.skill = match args.get(i + 1).map(String::as_str) {
+                    Some("careless") => BenchSkill::Careless,
+                    Some("average") => BenchSkill::Average,
+                    Some("careful") => BenchSkill::Careful,
+                    other => {
+                        return Err(format!(
+                            "--bench-skill expects careless, average or careful, got '{}'",
+                            other.unwrap_or("nothing")
+                        ));
+                    }
+                };
                 i += 2;
             }
             "--bench-report" => {
@@ -1436,8 +1484,623 @@ fn step_hearth_turn_headless(b: &mut Battle, data: &GameData, counter: &mut Roun
     }
 }
 
+/// How a scripted player picks between a snap and an aimed shot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AimRule {
+    AlwaysSnap,
+    /// Snap under this many squares, aimed from there on.
+    ByRange(f32),
+    /// Aimed only when its shown odds beat the snap shot's by this many points.
+    ByGain(i32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum KneelRule {
+    Never,
+    /// Kneels if the chosen shot is still affordable afterwards.
+    WhenAffordable,
+    /// Kneels first, then picks the shot, if a snap shot is still affordable afterwards.
+    First,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OverwatchRule {
+    Never,
+    IfAffordable,
+    /// Never spends the time units of one snap shot on anything else.
+    Reserve,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum GrenadeRule {
+    Never,
+    Cluster,
+    ClusterClearOfFriends,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HealRule {
+    Never,
+    BelowHalf,
+    AnyHurt,
+}
+
+/// The habits of one scripted player (W16 card).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SkillKnobs {
+    aim: AimRule,
+    /// Lowest shown odds it will fire at.
+    min_odds: i32,
+    fires_past_friend: bool,
+    kneel: KneelRule,
+    overwatch: OverwatchRule,
+    grenade: GrenadeRule,
+    heal: HealRule,
+    stops_in_cover: bool,
+    /// Throws smoke on itself when shot at with no shot worth taking.
+    smokes_when_pinned: bool,
+    withdraws: bool,
+}
+
+const AVERAGE_SNAP_RANGE: f32 = 6.0; // to settle (bench)
+const CAREFUL_AIM_GAIN: i32 = 15; // to settle (bench)
+const AVERAGE_MIN_ODDS: i32 = 20; // to settle (bench)
+const CAREFUL_MIN_ODDS: i32 = 35; // to settle (bench)
+/// Turns the careful player spends walking to the craft before it leaves anyway.
+const WITHDRAW_MAX_TURNS: u32 = 6; // to settle (bench)
+/// Smoke canisters the third soldier carries under the three skills.
+const SKILL_SMOKE_CANISTERS: u8 = 2; // to settle (bench)
+/// Reach of a frag grenade's blast as the player judges it. `resolve_explosion` gives power 64
+/// a radius of 3.2; keep the two in step.
+const FRAG_BLAST_SQUARES: f32 = 3.2; // to settle (bench)
+
+const CARELESS: SkillKnobs = SkillKnobs {
+    aim: AimRule::AlwaysSnap,
+    min_odds: 0,
+    fires_past_friend: true,
+    kneel: KneelRule::Never,
+    overwatch: OverwatchRule::Never,
+    grenade: GrenadeRule::Never,
+    heal: HealRule::Never,
+    stops_in_cover: false,
+    smokes_when_pinned: false,
+    withdraws: false,
+};
+
+const AVERAGE: SkillKnobs = SkillKnobs {
+    aim: AimRule::ByRange(AVERAGE_SNAP_RANGE),
+    min_odds: AVERAGE_MIN_ODDS,
+    fires_past_friend: true,
+    kneel: KneelRule::WhenAffordable,
+    overwatch: OverwatchRule::IfAffordable,
+    grenade: GrenadeRule::Cluster,
+    heal: HealRule::BelowHalf,
+    stops_in_cover: false,
+    smokes_when_pinned: false,
+    withdraws: false,
+};
+
+const CAREFUL: SkillKnobs = SkillKnobs {
+    aim: AimRule::ByGain(CAREFUL_AIM_GAIN),
+    min_odds: CAREFUL_MIN_ODDS,
+    fires_past_friend: false,
+    kneel: KneelRule::First,
+    overwatch: OverwatchRule::Reserve,
+    grenade: GrenadeRule::ClusterClearOfFriends,
+    heal: HealRule::AnyHurt,
+    stops_in_cover: true,
+    smokes_when_pinned: true,
+    withdraws: true,
+};
+
+/// What a scripted player remembers from one turn to the next.
+#[derive(Default)]
+struct SkillMemory {
+    /// Squad units an enemy has fired at since their last turn.
+    shot_at: BTreeSet<usize>,
+    /// Turns spent walking to the craft; 0 while still fighting.
+    withdraw_turns: u32,
+}
+
+impl SkillMemory {
+    fn note_shots(&mut self, b: &Battle, events: &[ShotEvent]) {
+        for e in events {
+            if let ShotEvent::Fired { shooter, target, .. } = *e {
+                if b.units[shooter].side != Side::Player {
+                    self.shot_at.insert(target);
+                }
+            }
+        }
+    }
+
+    fn note_moves(&mut self, b: &Battle, events: &[MoveEvent]) {
+        for e in events {
+            if let MoveEvent::ReactionShot { events: shots, .. } = e {
+                self.note_shots(b, shots);
+            }
+        }
+    }
+}
+
+/// The squad's shotgun and extra smoke for the three skills, so the coverage report can tell
+/// what the game cannot do from what the squad never tries. The shotgun stays ashore.
+fn issue_skill_loadout(data: &GameData, soldiers: &mut [Soldier], underwater: bool) {
+    if !underwater {
+        if let Some(s) = soldiers.get_mut(1) {
+            s.weapon = weapon_index_by_name(data, "SHOTGUN");
+            s.ammo = data.clip_size(&data.weapons[s.weapon]).max(1);
+        }
+    }
+    if let Some(s) = soldiers.get_mut(2) {
+        s.smoke_grenades = SKILL_SMOKE_CANISTERS;
+    }
+}
+
+/// A living squad friend the shot rules count on the line from `shooter` to `target`.
+fn friend_in_line(b: &Battle, data: &GameData, shooter: usize, target: usize) -> bool {
+    [ShotMode::Snap, ShotMode::Aimed, ShotMode::Auto].iter().any(|&mode| {
+        b.shot_detail(data, shooter, target, mode).1.iter().any(|c| matches!(c.kind, CoverKind::Friend(_)))
+    })
+}
+
+/// The better of the snap and aimed odds the player would be shown.
+fn best_shown_odds(b: &Battle, data: &GameData, shooter: usize, target: usize) -> i32 {
+    let snap = b.shot_odds(data, shooter, target, ShotMode::Snap);
+    if snap.blocked {
+        return 0;
+    }
+    snap.percent.max(b.shot_odds(data, shooter, target, ShotMode::Aimed).percent)
+}
+
+/// Whom this player would shoot at: the best shown odds among the enemies it is willing to fire on.
+fn skill_target(
+    b: &Battle,
+    data: &GameData,
+    shooter: usize,
+    k: &SkillKnobs,
+    visible: &[(usize, f32)],
+) -> Option<(usize, f32)> {
+    let mut best: Option<(usize, f32, i32)> = None;
+    for &(t, dist) in visible {
+        if b.shot_odds(data, shooter, t, ShotMode::Snap).blocked {
+            continue;
+        }
+        if !k.fires_past_friend && friend_in_line(b, data, shooter, t) {
+            continue;
+        }
+        let odds = best_shown_odds(b, data, shooter, t);
+        if best.is_none_or(|x| odds > x.2) {
+            best = Some((t, dist, odds));
+        }
+    }
+    best.map(|(t, dist, _)| (t, dist))
+}
+
+/// The shot this player takes now, or `None` if it cannot pay for one or the odds are too low.
+/// `reserve` is time units it will not spend.
+fn skill_mode(
+    b: &Battle,
+    data: &GameData,
+    shooter: usize,
+    target: usize,
+    dist: f32,
+    k: &SkillKnobs,
+    reserve: f32,
+) -> Option<ShotMode> {
+    let tu = b.units[shooter].tu;
+    let affordable =
+        |m| mode_tu_cost(data, b, shooter, m).is_some_and(|c| tu >= c as f32 + reserve);
+    let odds = |m| b.shot_odds(data, shooter, target, m).percent;
+    let mut mode = match k.aim {
+        AimRule::AlwaysSnap => ShotMode::Snap,
+        AimRule::ByRange(near) => {
+            if dist >= near && affordable(ShotMode::Aimed) { ShotMode::Aimed } else { ShotMode::Snap }
+        }
+        AimRule::ByGain(gain) => {
+            if affordable(ShotMode::Aimed) && odds(ShotMode::Aimed) - odds(ShotMode::Snap) >= gain {
+                ShotMode::Aimed
+            } else {
+                ShotMode::Snap
+            }
+        }
+    };
+    if mode_tu_cost(data, b, shooter, mode).is_none() {
+        mode = ShotMode::Aimed;
+    }
+    (affordable(mode) && odds(mode) >= k.min_odds).then_some(mode)
+}
+
+fn wants_trauma_kit(b: &Battle, i: usize, rule: HealRule) -> bool {
+    let u = &b.units[i];
+    u.medkits > 0
+        && u.tu >= 10.0
+        && match rule {
+            HealRule::Never => false,
+            HealRule::BelowHalf => u.hp * 2 < u.max_hp,
+            HealRule::AnyHurt => u.hp < u.max_hp || u.wounds > 0,
+        }
+}
+
+/// True when the game's shot rules put cover between `enemy` and unit `i` standing on `square`.
+fn covered_at(b: &mut Battle, data: &GameData, i: usize, enemy: usize, square: (i32, i32)) -> bool {
+    let was = (b.units[i].x, b.units[i].y);
+    (b.units[i].x, b.units[i].y) = (square.0 as f32, square.1 as f32);
+    let odds = b.shot_odds(data, enemy, i, ShotMode::Snap);
+    (b.units[i].x, b.units[i].y) = was;
+    !odds.blocked && odds.cover != 0
+}
+
+/// The unburied enemy nearest to unit `i`, seen or not (as the legacy policy advances).
+fn nearest_enemy(b: &Battle, i: usize) -> Option<usize> {
+    let (x, y) = (b.units[i].x, b.units[i].y);
+    let d2 = |j: &usize| (b.units[*j].x - x).powi(2) + (b.units[*j].y - y).powi(2);
+    let pick = |want: &dyn Fn(usize) -> bool| {
+        (0..b.units.len())
+            .filter(|&j| b.units[j].alive && want(j))
+            .min_by(|a, c| d2(a).partial_cmp(&d2(c)).unwrap_or(std::cmp::Ordering::Equal))
+    };
+    pick(&|j| b.units[j].side == Side::Alien && !b.units[j].status.buried)
+        .or_else(|| pick(&|j| b.units[j].is_player_hostile()))
+}
+
+fn is_squad_up(b: &Battle, i: usize) -> bool {
+    let u = &b.units[i];
+    u.alive && u.side == Side::Player
+}
+
+/// One soldier's turn for a scripted skill. Every action goes through the game's rule methods.
+fn step_skill_soldier(
+    b: &mut Battle,
+    data: &GameData,
+    i: usize,
+    k: &SkillKnobs,
+    mem: &mut SkillMemory,
+    counter: &mut RoundEventCounter,
+) {
+    let mut tried_reach = false;
+    let mut tried_throw = false;
+    let mut tried_smoke = false;
+    let mut tried_scan = false;
+    let mut in_cover = false;
+
+    for _action_step in 0..8 {
+        if b.phase != Phase::Player || !is_squad_up(b, i) || b.units[i].tu < 4.0 {
+            break;
+        }
+        if wants_trauma_kit(b, i, k.heal) {
+            let before = b.units[i].medkits;
+            b.use_trauma_kit(data, i);
+            if b.units[i].medkits < before {
+                continue;
+            }
+        }
+
+        let wd = data.weapons[b.units[i].weapon].clone();
+        if !wd.infinite && b.units[i].ammo <= 0 && b.resolve_reload(data, i) {
+            continue;
+        }
+
+        if !tried_scan && b.units[i].has_scanner && b.units[i].tu >= (RADAR_SCAN_TU + 16) as f32 {
+            let (ux, uy) = (b.units[i].x.round() as i32, b.units[i].y.round() as i32);
+            let r2 = RADAR_SCAN_RADIUS * RADAR_SCAN_RADIUS;
+            let buried_nearby = b.units.iter().any(|u| {
+                u.alive
+                    && u.status.buried
+                    && u.is_player_hostile()
+                    && ((u.x.round() as i32 - ux).pow(2) + (u.y.round() as i32 - uy).pow(2) <= r2)
+            });
+            if buried_nearby {
+                tried_scan = true;
+                if let Ok(revealed) = b.resolve_radar_scan(i) {
+                    if !b.can_overwatch(data, i) {
+                        b.units[i].overwatch = false;
+                    }
+                    counter.radar_reveals += revealed.len() as u32;
+                }
+            }
+        }
+
+        let reserve = if k.overwatch == OverwatchRule::Reserve {
+            b.snap_shot_cost(data, i).unwrap_or(0) as f32
+        } else {
+            0.0
+        };
+        let visible = visible_enemies_for(b, i);
+        let throw_cost = (b.units[i].max_tu / 4.0).max(1.0);
+
+        // Smoke on its own square when pinned down.
+        if k.smokes_when_pinned
+            && !tried_smoke
+            && mem.shot_at.contains(&i)
+            && b.units[i].smoke_grenades > 0
+            && b.units[i].tu >= throw_cost + reserve
+            && !visible.iter().any(|&(t, _)| {
+                !friend_in_line(b, data, i, t) && best_shown_odds(b, data, i, t) >= k.min_odds
+            })
+        {
+            tried_smoke = true;
+            let (x, y) = (b.units[i].x.round() as i32, b.units[i].y.round() as i32);
+            let tev = b.resolve_throw(data, i, x, y, true);
+            counter.observe_throws(&tev);
+            if tev.iter().any(|e| matches!(e, ThrowEvent::Thrown { .. })) {
+                b.compute_visibility();
+                b.check_end();
+                continue;
+            }
+        }
+
+        if let Some(&(first, first_dist)) = visible.first() {
+            if !tried_reach && b.units[i].psi_skill > 0 && b.units[i].tu >= 25.0 + reserve {
+                tried_reach = true;
+                let act = if b.units[first].morale < 55 { ReachAction::Take } else { ReachAction::Rout };
+                let rev = b.resolve_reach(data, i, first, act);
+                counter.observe_reaches(&rev);
+                if rev.iter().any(|e| !matches!(e, ReachEvent::Refused { .. })) {
+                    b.check_end();
+                    continue;
+                }
+            }
+
+            if wd.cat == Cat::Melee && first_dist <= 1.7 {
+                let mev = b.resolve_melee(data, i, first);
+                counter.observe_shots(&mev);
+                if mev.iter().any(|e| matches!(e, ShotEvent::Fired { .. })) {
+                    b.compute_visibility();
+                    b.check_end();
+                    continue;
+                }
+            }
+
+            // Frag grenade at two or more enemies in one blast.
+            if k.grenade != GrenadeRule::Never
+                && !tried_throw
+                && b.units[i].grenades > 0
+                && b.units[i].tu >= throw_cost + reserve
+            {
+                let aim = visible.iter().find_map(|&(t, dist)| {
+                    let (tx, ty) = (b.units[t].x.round() as i32, b.units[t].y.round() as i32);
+                    let caught = visible
+                        .iter()
+                        .filter(|&&(o, _)| {
+                            (b.units[o].x - tx as f32).powi(2) + (b.units[o].y - ty as f32).powi(2)
+                                <= FRAG_BLAST_SQUARES * FRAG_BLAST_SQUARES
+                        })
+                        .count();
+                    let safe = k.grenade != GrenadeRule::ClusterClearOfFriends
+                        || !friendly_near_tile(b, Side::Player, tx, ty, FRAG_BLAST_SQUARES);
+                    (caught >= 2 && safe && dist <= b.max_throw_range()).then_some((tx, ty))
+                });
+                if let Some((tx, ty)) = aim {
+                    tried_throw = true;
+                    let tev = b.resolve_throw(data, i, tx, ty, false);
+                    counter.observe_throws(&tev);
+                    if tev.iter().any(|e| matches!(e, ThrowEvent::Thrown { .. })) {
+                        b.check_end();
+                        continue;
+                    }
+                }
+            }
+
+            if wd.cat == Cat::Launcher {
+                // Launchers fire at the ground, never close enough to catch the squad.
+                let (tx, ty) = (b.units[first].x.round() as i32, b.units[first].y.round() as i32);
+                if (wd.infinite || b.units[i].ammo > 0)
+                    && !friendly_near_tile(b, Side::Player, tx, ty, 4.5)
+                    && (k.fires_past_friend || !friend_on_ray(b, i, tx, ty))
+                {
+                    let tu = b.units[i].tu;
+                    let aimed = k.aim != AimRule::AlwaysSnap
+                        && mode_tu_cost(data, b, i, ShotMode::Aimed).is_some_and(|c| tu >= c as f32);
+                    let mode = if aimed { ShotMode::Aimed } else { ShotMode::Snap };
+                    if b.ground_shot_odds(data, i, tx, ty, mode).percent >= k.min_odds {
+                        let gev = b.resolve_ground_shot(data, i, tx, ty, mode);
+                        counter.observe_ground_shots(&gev);
+                        if gev.iter().any(|e| matches!(e, GroundShotEvent::Fired { .. })) {
+                            b.check_end();
+                            continue;
+                        }
+                    }
+                }
+            } else if let Some((t, dist)) = skill_target(b, data, i, k, &visible) {
+                if wd.infinite || b.units[i].ammo > 0 {
+                    if k.kneel == KneelRule::First
+                        && !b.units[i].kneeling
+                        && best_shown_odds(b, data, i, t) >= k.min_odds
+                        && mode_tu_cost(data, b, i, ShotMode::Snap)
+                            .is_some_and(|c| b.units[i].tu >= (c + 4) as f32 + reserve)
+                    {
+                        b.kneel(data, i);
+                    }
+                    if let Some(mode) = skill_mode(b, data, i, t, dist, k, reserve) {
+                        if k.kneel == KneelRule::WhenAffordable
+                            && !b.units[i].kneeling
+                            && mode_tu_cost(data, b, i, mode)
+                                .is_some_and(|c| b.units[i].tu >= (c + 4) as f32)
+                        {
+                            b.kneel(data, i);
+                        }
+                        let sev = b.resolve_shot(data, i, t, mode);
+                        counter.observe_shots(&sev);
+                        if sev.iter().any(|e| matches!(e, ShotEvent::Fired { .. })) {
+                            b.compute_visibility();
+                            b.check_end();
+                            continue;
+                        }
+                    }
+                }
+            }
+            if first_dist <= 2.5 {
+                break;
+            }
+        }
+
+        // No shot taken: go straight at the nearest enemy.
+        if in_cover {
+            break;
+        }
+        let Some(enemy) = nearest_enemy(b, i) else { break };
+        if b.units[i].kneeling && b.units[i].tu >= 16.0 + reserve {
+            b.kneel(data, i);
+        }
+        let from = (b.units[i].x.round() as i32, b.units[i].y.round() as i32);
+        let goal = (b.units[enemy].x.round() as i32, b.units[enemy].y.round() as i32);
+        let mut steps = b.path_toward(from, goal, b.units[i].tu - reserve);
+        steps.truncate(6);
+        if k.stops_in_cover {
+            if let Some(n) = steps.iter().position(|&sq| covered_at(b, data, i, enemy, sq)) {
+                steps.truncate(n + 1);
+                in_cover = true;
+            }
+        }
+        if steps.is_empty() {
+            break;
+        }
+        let mev = b.resolve_move(data, i, &steps);
+        counter.observe_moves(&mev);
+        mem.note_moves(b, &mev);
+        b.check_end();
+        if mev.is_empty() {
+            break;
+        }
+    }
+
+    if k.overwatch != OverwatchRule::Never
+        && b.phase == Phase::Player
+        && is_squad_up(b, i)
+        && b.can_overwatch(data, i)
+    {
+        b.units[i].overwatch = true;
+    }
+}
+
+/// The shortest way from unit `i` to a free square of the evacuation zone, any number of turns long.
+fn path_to_craft(b: &Battle, i: usize) -> Option<Vec<(i32, i32)>> {
+    let from = (b.units[i].x.round() as i32, b.units[i].y.round() as i32);
+    let mut best: Option<(f32, Vec<(i32, i32)>)> = None;
+    for x in 0..TW {
+        for y in 0..TH {
+            if !b.is_in_evac_zone(x, y) {
+                continue;
+            }
+            let path = b.path_to(from, (x, y), f32::MAX);
+            if path.is_empty() {
+                continue;
+            }
+            let mut prev = from;
+            let cost: f32 = path
+                .iter()
+                .map(|&(px, py)| {
+                    let c = b.walk_cost(px, py, prev);
+                    prev = (px, py);
+                    c
+                })
+                .sum();
+            if best.as_ref().is_none_or(|(c, _)| cost < *c) {
+                best = Some((cost, path));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// One turn of walking the squad to the craft, then WITHDRAW once all who can get there are aboard
+/// or after `WITHDRAW_MAX_TURNS`.
+fn step_withdraw(
+    b: &mut Battle,
+    data: &GameData,
+    k: &SkillKnobs,
+    mem: &mut SkillMemory,
+    counter: &mut RoundEventCounter,
+) {
+    mem.withdraw_turns += 1;
+    for i in 0..b.units.len() {
+        if b.phase != Phase::Player || !is_squad_up(b, i) {
+            continue;
+        }
+        if wants_trauma_kit(b, i, k.heal) {
+            b.use_trauma_kit(data, i);
+        }
+        let here = (b.units[i].x.round() as i32, b.units[i].y.round() as i32);
+        if !b.is_in_evac_zone(here.0, here.1) {
+            if let Some(path) = path_to_craft(b, i) {
+                if b.units[i].kneeling && b.units[i].tu >= 16.0 {
+                    b.kneel(data, i);
+                }
+                let (mut prev, mut spent, mut n) = (here, 0.0, 0);
+                for &(x, y) in &path {
+                    spent += b.walk_cost(x, y, prev);
+                    if spent > b.units[i].tu {
+                        break;
+                    }
+                    prev = (x, y);
+                    n += 1;
+                }
+                if n > 0 {
+                    let mev = b.resolve_move(data, i, &path[..n]);
+                    counter.observe_moves(&mev);
+                    mem.note_moves(b, &mev);
+                    b.check_end();
+                }
+            }
+        }
+        if b.phase == Phase::Player && is_squad_up(b, i) && b.can_overwatch(data, i) {
+            b.units[i].overwatch = true;
+        }
+    }
+    if b.phase != Phase::Player {
+        return;
+    }
+    let waiting = (0..b.units.len()).any(|i| {
+        is_squad_up(b, i)
+            && !b.is_in_evac_zone(b.units[i].x.round() as i32, b.units[i].y.round() as i32)
+            && path_to_craft(b, i).is_some()
+    });
+    if !waiting || mem.withdraw_turns >= WITHDRAW_MAX_TURNS {
+        b.resolve_withdraw();
+    }
+}
+
+/// The squad's half of a turn for one of the three scripted skills.
+fn step_skill_turn(
+    b: &mut Battle,
+    data: &GameData,
+    k: &SkillKnobs,
+    mem: &mut SkillMemory,
+    counter: &mut RoundEventCounter,
+) {
+    let deployed = b.units.iter().filter(|u| u.is_hearth_soldier()).count();
+    let up = (0..b.units.len()).filter(|&i| is_squad_up(b, i)).count();
+    if k.withdraws && (mem.withdraw_turns > 0 || up * 2 <= deployed) {
+        step_withdraw(b, data, k, mem, counter);
+    } else {
+        for i in 0..b.units.len() {
+            if b.phase != Phase::Player {
+                break;
+            }
+            if is_squad_up(b, i) {
+                step_skill_soldier(b, data, i, k, mem, counter);
+                mem.shot_at.remove(&i);
+            }
+        }
+    }
+}
+
 /// Runs one self-contained headless battle and returns both its summary metrics and logged `Roll`s.
 pub fn run_single_battle_headless(
+    data: &GameData,
+    campaign_seed: u64,
+    battle_number: u32,
+    soldiers: Vec<Soldier>,
+    spec: MissionSpec,
+    max_turns: u32,
+    fx_seed: u64,
+) -> (SingleBattleSummary, Vec<Roll>) {
+    let skill = BenchSkill::Legacy;
+    run_single_battle_as(data, campaign_seed, battle_number, soldiers, spec, max_turns, fx_seed, skill)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_single_battle_as(
     data: &GameData,
     campaign_seed: u64,
     battle_number: u32,
@@ -1445,6 +2108,7 @@ pub fn run_single_battle_headless(
     spec: MissionSpec,
     max_turns: u32,
     fx_seed: u64,
+    skill: BenchSkill,
 ) -> (SingleBattleSummary, Vec<Roll>) {
     let tier = spec.tier;
     let underwater = spec.underwater;
@@ -1454,11 +2118,15 @@ pub fn run_single_battle_headless(
     let hearth_deployed = b.units.iter().filter(|u| u.is_hearth_soldier()).count() as u32;
     let aliens_deployed = b.units.iter().filter(|u| u.is_alien_species()).count() as u32;
     let mut counter = RoundEventCounter::default();
+    let mut memory = SkillMemory::default();
 
     b.check_end();
     while !matches!(b.phase, Phase::Victory | Phase::Defeat) {
         // Player half of the turn
-        step_hearth_turn_headless(&mut b, data, &mut counter);
+        match skill.knobs() {
+            None => step_hearth_turn_headless(&mut b, data, &mut counter),
+            Some(k) => step_skill_turn(&mut b, data, k, &mut memory, &mut counter),
+        }
         b.check_end();
         if matches!(b.phase, Phase::Victory | Phase::Defeat) {
             break;
@@ -1477,6 +2145,7 @@ pub fn run_single_battle_headless(
             let before = snapshot_units(&b);
             let Some(step) = b.resolve_alien_side_step(data) else { break };
             counter.observe_ai_step(&step);
+            memory.note_shots(&b, &step.shots);
             counter.observe_creatures(&b, &before, &step, underwater);
             b.check_end();
             if step.wild_turn_started && b.phase == Phase::Alien && b.alive_wild() > 0 {
@@ -1680,7 +2349,7 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
     for idx in 0..cfg.battles {
         let battle_number = (idx + 1) as u32;
         let tier = cfg.tier.unwrap_or((idx as u32 % 6) + 1);
-        let (soldiers, spec) = build_bench_setup(
+        let (mut soldiers, spec) = build_bench_setup(
             data,
             &mut setup_dice,
             &mut next_id,
@@ -1689,7 +2358,10 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
             cfg.underwater,
         );
         let fx_seed = BENCH_FX_SEED ^ (battle_number as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let (summary, rolls) = run_single_battle_headless(
+        if cfg.skill != BenchSkill::Legacy {
+            issue_skill_loadout(data, &mut soldiers, cfg.underwater);
+        }
+        let (summary, rolls) = run_single_battle_as(
             data,
             cfg.seed,
             battle_number,
@@ -1697,6 +2369,7 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
             spec,
             cfg.max_turns,
             fx_seed,
+            cfg.skill,
         );
 
         match summary.outcome {
@@ -1756,6 +2429,7 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
         underwater: cfg.underwater,
         tier: cfg.tier,
         max_turns: cfg.max_turns,
+        skill: cfg.skill,
         battles_run: cfg.battles,
         hearth_wins,
         hearth_losses,
@@ -1811,12 +2485,16 @@ pub fn format_bench_report(r: &BenchReport) -> String {
         None => "Cycling tiers 1 to 6".to_string(),
     };
     let cover_total = r.cover_hits_friend + r.cover_hits_scenery;
+    let skill_line = match r.skill {
+        BenchSkill::Legacy => String::new(),
+        s => format!("Squad skill:              {}\n", s.as_str()),
+    };
     format!(
         "\
 DEFENDING EARTH — HEADLESS TACTICAL TEST BENCH
 Seed:                     {} (0x{:X})
 Theatre:                  {}
-Tier schedule:            {} (turn cap {})
+{}Tier schedule:            {} (turn cap {})
 Battles run:              {}
 Hearth outcomes:          {} wins, {} losses, {} timeouts
 Mean turns per battle:    {:.2} ({} total turns)
@@ -1836,6 +2514,7 @@ Total logged dice rolls:  {}
         r.seed,
         r.seed,
         theatre,
+        skill_line,
         tier_desc,
         r.max_turns,
         r.battles_run,
@@ -2037,6 +2716,9 @@ pub fn bench_report_to_json(r: &BenchReport) -> String {
         None => serde_json::Value::Null,
     });
     doc.insert("max_turns".into(), r.max_turns.into());
+    if r.skill != BenchSkill::Legacy {
+        doc.insert("skill".into(), r.skill.as_str().into());
+    }
     doc.insert("battles_run".into(), r.battles_run.into());
     doc.insert("hearth_wins".into(), r.hearth_wins.into());
     doc.insert("hearth_losses".into(), r.hearth_losses.into());
@@ -2151,6 +2833,7 @@ mod tests {
             underwater: false,
             max_turns: 30,
             out_path: None,
+            skill: BenchSkill::Legacy,
         };
         let rep_a1 = run_bench_with_data(&data, &cfg_a);
         let rep_a2 = run_bench_with_data(&data, &cfg_a);
@@ -2199,6 +2882,7 @@ mod tests {
                 underwater,
                 max_turns: 35,
                 out_path: None,
+                skill: BenchSkill::Legacy,
             };
             let rep = run_bench_with_data(&data, &cfg);
 
@@ -2261,6 +2945,7 @@ mod tests {
             underwater: true,
             max_turns: 1,
             out_path: None,
+            skill: BenchSkill::Legacy,
         };
         let rep = run_bench_with_data(&data, &cfg);
         assert_eq!(rep.battles_run, 3);
@@ -2413,5 +3098,79 @@ mod tests {
         assert!(format_bench_output(&rep, all).starts_with(&format_bench_report(&rep)));
         let json: serde_json::Value = serde_json::from_str(&bench_report_to_json_with(&rep, all)).expect("json");
         assert!(json["calibration"]["buckets"].is_array() && json["coverage"].is_array());
+    }
+
+    fn open_field(data: &GameData) -> Battle {
+        let mut setup = Dice::from_seed(31);
+        let mut next_id = 1usize;
+        let (soldiers, spec) = build_bench_setup(data, &mut setup, &mut next_id, 1, 1, false);
+        let mut b = Battle::new_headless(data, 31, 1, &soldiers, spec, 1);
+        for t in b.tiles.iter_mut() {
+            t.obstacle = 0;
+            t.h = 0;
+        }
+        b
+    }
+
+    #[test]
+    fn careful_never_fires_through_a_friend() {
+        let data = GameData::load();
+        let mut b = open_field(&data);
+        let enemy = b.units.iter().position(|u| u.side == Side::Alien).expect("an alien");
+        for (j, u) in b.units.iter_mut().enumerate() {
+            u.alive = j <= 1 || j == enemy;
+        }
+        for (j, x) in [(0, 5), (1, 8), (enemy, 11)] {
+            (b.units[j].x, b.units[j].y) = (x as f32, 10.0);
+        }
+        let visible = [(enemy, 6.0)];
+        assert!(friend_in_line(&b, &data, 0, enemy));
+        assert_eq!(skill_target(&b, &data, 0, &CAREFUL, &visible), None);
+        assert_eq!(skill_target(&b, &data, 0, &AVERAGE, &visible), Some((enemy, 6.0)));
+        assert_eq!(skill_target(&b, &data, 0, &CARELESS, &visible), Some((enemy, 6.0)));
+
+        // With the friend out of the way the careful player takes the target.
+        b.units[1].y = 16.0;
+        assert_eq!(skill_target(&b, &data, 0, &CAREFUL, &visible), Some((enemy, 6.0)));
+    }
+
+    #[test]
+    fn careless_never_goes_on_overwatch() {
+        let data = GameData::load();
+        for seed in 0..3u64 {
+            let mut setup = Dice::from_seed(seed);
+            let mut next_id = 1usize;
+            let (soldiers, spec) = build_bench_setup(&data, &mut setup, &mut next_id, 1, 1, false);
+            let mut b = Battle::new_headless(&data, seed, 1, &soldiers, spec, 1);
+            let mut memory = SkillMemory::default();
+            let mut counter = RoundEventCounter::default();
+            for _ in 0..3 {
+                step_skill_turn(&mut b, &data, &CARELESS, &mut memory, &mut counter);
+                assert!(b.units.iter().all(|u| u.side != Side::Player || !u.overwatch));
+                b.resolve_turn_start(Side::Alien);
+                while b.resolve_alien_side_step(&data).is_some() {}
+                b.resolve_turn_start(Side::Player);
+            }
+        }
+    }
+
+    #[test]
+    fn each_skill_is_deterministic_for_a_seed() {
+        let data = GameData::load();
+        for (name, skill) in [
+            ("careless", BenchSkill::Careless),
+            ("average", BenchSkill::Average),
+            ("careful", BenchSkill::Careful),
+        ] {
+            let cfg = parse_bench_args(&svec(&["x", "--bench", "4", "--seed", "4242", "--bench-skill", name]))
+                .expect("valid")
+                .expect("bench");
+            assert_eq!(cfg.skill, skill);
+            let a = run_bench_with_data(&data, &cfg);
+            assert_eq!(a, run_bench_with_data(&data, &cfg), "{}", name);
+            assert!(format_bench_report(&a).contains(&format!("Squad skill:              {}\n", name)));
+        }
+        assert!(parse_bench_args(&svec(&["x", "--bench", "--bench-skill", "legacy"])).is_err());
+        assert!(parse_bench_args(&svec(&["x", "--bench", "--bench-skill"])).is_err());
     }
 }
