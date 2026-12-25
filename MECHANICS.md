@@ -59,7 +59,7 @@ up to 8 hostiles. **All TU costs are under review for 2.0.**
 | Fire | weapon's TU% for the mode × the unit's maximum TU ÷ 100 |
 | Sidearm knife (`F` / `KNIFE [F]`) | 14% of maximum TU (adjacent hostile `≤ 1.7` squares with clear line of fire; `24` `CUT` power; spends `0` firearm ammo) |
 | Throw a grenade | 25% of maximum TU; range 12 tiles on Earth/sea (`gravity = 1.0`), scaling up to 22 tiles in lunar low gravity (`MissionKind::Moon`, `gravity = 0.166`) |
-| Trauma kit action | 10 TU |
+| Trauma kit (`H`): on yourself or the soldier beside you | 10 TU |
 | Reach action | 25 TU |
 | Handheld Radar / Sonar scan (`C` / `SCAN [C]`) | 15 TU (unburies buried creatures within `9` squares and reveals their squares; draws zero dice) |
 | Withdraw (`X` / `WITHDRAW [X]`) | 0 TU (two-press confirmation during HEARTH's turn; evacuates living, non-taken soldiers inside the Heron/Gannet bay and ramp `x: 2..=8, y: 11..=14`) |
@@ -89,6 +89,14 @@ Inventory (`I`):
 | Stow the weapon to the backpack | 12 TU |
 | Set a grenade fuse | 14 TU |
 | Trauma kit: treat wound, adrenaline, analgesic | 10 TU each |
+
+Trauma kit in the field (`H`). The first press readies the kit. A second press,
+or a click on the soldier's own square, treats that soldier. A click on a
+living, conscious friend on one of the 8 squares beside them treats the friend.
+`Esc` or any other order puts the kit back. A treatment gives back 12 HP,
+closes one wound, costs the user 10 TU and uses up one of their kits. A
+knocked-out soldier cannot be treated. The three inventory buttons treat only
+the soldier opening the inventory, and do not use up a kit.
 
 A soldier carrying more weight than their Strength is shown as overburdened.
 

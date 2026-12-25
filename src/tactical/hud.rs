@@ -241,7 +241,7 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
             draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, if b.mode == m { CYAN } else { Color { a: 0.35, ..CYAN_DIM } });
             g.ui.center(r.x + r.w * 0.5, r.y + 12.0, 8.5, if enabled { if b.mode == m { CYAN } else { TEXT } } else { DIM }, m.label());
             g.ui.center(r.x + r.w * 0.5, r.y + 23.0, 7.5, if enabled { AMBER } else { DIM }, &if chance.is_empty() { format!("{}TU", cost) } else { format!("{} {}TU", chance, cost) });
-            if hover && is_mouse_button_released(MouseButton::Left) && wa > 0 { b.withdraw_armed = false; b.mode = m; }
+            if hover && is_mouse_button_released(MouseButton::Left) && wa > 0 { b.disarm(); b.mode = m; }
             bx += 75.0;
         }
         let can_blade = b.can_melee_sidearm(&g.data, b.selected)
@@ -255,7 +255,7 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
         if button(&g.ui, Rect::new(bx + 194.0, y0 + 60.0, 50.0, 26.0), "GRENADE", Btn::Normal, b.units[b.selected].grenades > 0) { b.grenade_clicked = true; }
         if button(&g.ui, Rect::new(bx + 246.0, y0 + 60.0, 42.0, 26.0), "SMOKE", Btn::Normal, b.units[b.selected].smoke_grenades > 0) { b.smoke_clicked = true; }
         if button(&g.ui, Rect::new(bx + 290.0, y0 + 60.0, 48.0, 26.0), "SCAN [C]", Btn::Normal, can_scan) {
-            b.withdraw_armed = false;
+            b.disarm();
             g.audio.play_click();
             let sel = b.selected;
             b.radar_scan(g, sel);
@@ -291,7 +291,7 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
                 bar(Rect::new(r.x + 5.0, r.y + 20.0, r.w - 10.0, 4.0), u.hp as f32, u.max_hp as f32, hp_col, Color { a: 0.3, ..BLACK });
                 bar(Rect::new(r.x + 5.0, r.y + 28.0, r.w - 10.0, 4.0), u.tu, u.max_tu, CYAN, Color { a: 0.3, ..BLACK });
                 g.ui.text(r.x + 5.0, r.y + 40.0, 6.5, DIM, &format!("{}/{}", u.hp.max(0), u.max_hp));
-                if hover && is_mouse_button_released(MouseButton::Left) { b.withdraw_armed = false; b.selected = *pi; b.refresh_move_tiles(); }
+                if hover && is_mouse_button_released(MouseButton::Left) { b.disarm(); b.selected = *pi; b.refresh_move_tiles(); }
             }
             // equipment + OVERWATCH state under the strip
             let can_ow = b.can_overwatch(&g.data, b.selected);
@@ -333,7 +333,7 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
         let ow_active = b.units.get(b.selected).map(|su| su.alive && su.overwatch).unwrap_or(false);
         let ow_label = if ow_active { "OVERWATCH ON" } else { "OVERWATCH [O]" };
         if button(&g.ui, Rect::new(rx, y0 + 63.0, 96.0, 24.0), ow_label, if ow_active { Btn::Amber } else { Btn::Normal }, can_ow_btn) {
-            b.withdraw_armed = false;
+            b.disarm();
             g.audio.play_click();
             b.toggle_overwatch(&g.data, b.selected);
         }

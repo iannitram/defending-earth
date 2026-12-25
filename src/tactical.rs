@@ -294,6 +294,8 @@ pub struct Unit {
     pub fear_seen: bool,
     /// Earned career traits. Never hidden; empty for every unit that is not a Hearth soldier.
     pub earned: Vec<EarnedTrait>,
+    /// Unit index of the last other soldier who treated this one with a trauma kit, this battle.
+    pub healed_by: Option<usize>,
     /// Drawing only: interpolated position while playing back a resolved move.
     pub(super) vis_pos: Option<(f32, f32)>,
     /// Drawing only: interpolated facing while playing back a resolved move.
@@ -461,6 +463,8 @@ pub struct Battle {
     pub withdrawn: bool,
     /// Two-press confirmation guard for HUD `WITHDRAW` / key `X` during `Phase::Player`.
     pub withdraw_armed: bool,
+    /// Two-press guard for the trauma kit (`H`): armed, a click on a soldier beside the selected one treats them.
+    pub kit_armed: bool,
 }
 
 pub(super) fn tile_idx(x: i32, y: i32) -> usize { (y * TW + x) as usize }
@@ -985,7 +989,25 @@ pub enum Refusal {
     NoLineOfFire,
     NotEnoughTime,
     Empty,
+    /// Trauma kit: the patient is not a living, conscious friend on or beside the medic's square.
+    NoPatient,
+    /// Ordered outside the player's turn.
+    NotYourTurn,
 }
+
+/// What one trauma kit did (`Battle::resolve_heal`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HealEvent {
+    pub medic: usize,
+    pub patient: usize,
+    pub hp_gained: i32,
+    pub wound_closed: bool,
+}
+
+/// Trauma kit: time units to use it, hit points it gives back, wounds it closes.
+pub const KIT_TU: f32 = 10.0;
+pub const KIT_HEAL: i32 = 12;
+pub const KIT_WOUNDS: i32 = 1;
 
 /// How one round ended.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1489,6 +1511,7 @@ impl Battle {
             incidents: Vec::new(),
             withdrawn: false,
             withdraw_armed: false,
+            kit_armed: false,
         };
         // soldiers
         let mut k = 0;
@@ -1531,6 +1554,7 @@ impl Battle {
                 mind_controlled: false, overwatch: false, status: CreatureStatus::default(),
                 strength: Some(s.history.strength), fear: Some(s.history.fear),
                 strength_seen: s.history.strength_seen, fear_seen: s.history.fear_seen, earned: s.history.earned_traits.clone(),
+                healed_by: None,
                 vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
             };
             u.facing = facing_angle(1.0, 0.0);
@@ -1560,6 +1584,7 @@ impl Battle {
                 grenades: 0, smoke_grenades: 0, medkits: 0, has_knife: false, has_scanner: false, wounds: 0, soldier_idx: None, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false,
                 mind_controlled: false, overwatch: false, status: initial_creature_status(b.underwater, *kind as usize),
                 strength: None, fear: None, strength_seen: false, fear_seen: false, earned: Vec::new(),
+                healed_by: None,
                 vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
             };
             u.armor = ak.armor.min(255) as u8;
@@ -2246,6 +2271,7 @@ impl Battle {
                 strength_seen: false,
                 fear_seen: false,
                 earned: Vec::new(),
+                healed_by: None,
                 vis_pos: None,
                 vis_facing: None,
                 vis_reactions: Vec::new(),
@@ -2508,7 +2534,7 @@ impl Battle {
     /// 6. Panic check (`morale < 50`, `"panic hold"` odds `morale * 2`).
     pub fn resolve_turn_start(&mut self, side: Side) -> Vec<TurnEvent> {
         let mut events = Vec::new();
-        self.withdraw_armed = false;
+        self.disarm();
         match side {
             Side::Player => {
                 self.turn += 1;
@@ -2994,6 +3020,7 @@ mod odds_tests {
             has_knife: false, has_scanner: false, wounds: 0, soldier_idx: None, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false, mind_controlled: false,
             overwatch: false, status: CreatureStatus::default(),
             strength: None, fear: None, strength_seen: false, fear_seen: false, earned: Vec::new(),
+            healed_by: None,
             vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
         }
     }
@@ -3054,7 +3081,7 @@ mod odds_tests {
             inventory_open: false, inventory_selected_slot: 0, inventory_clicked: false, view_level: 2, psi_open: false,
             psi_target: None, probed_alien: None, lvl_up_clicked: false, lvl_down_clicked: false, psi_clicked: false,
             uw_audio_timer: 0.0, gfx_ready: false, dbg_view: 0, lamp_dark: 0, lamp_bright: 0, active_flash_mask: 0, incidents: Vec::new(),
-            withdrawn: false, withdraw_armed: false,
+            withdrawn: false, withdraw_armed: false, kit_armed: false,
         }
     }
 

@@ -1719,11 +1719,26 @@ fn wants_trauma_kit(b: &Battle, i: usize, rule: HealRule) -> bool {
     let u = &b.units[i];
     u.medkits > 0
         && u.tu >= 10.0
-        && match rule {
-            HealRule::Never => false,
-            HealRule::BelowHalf => u.hp * 2 < u.max_hp,
-            HealRule::AnyHurt => u.hp < u.max_hp || u.wounds > 0,
-        }
+        && hurt_enough(b, i, rule)
+}
+
+/// True when unit `i` is hurt enough for a player with `rule` to spend a trauma kit on them.
+fn hurt_enough(b: &Battle, i: usize, rule: HealRule) -> bool {
+    let u = &b.units[i];
+    match rule {
+        HealRule::Never => false,
+        HealRule::BelowHalf => u.hp * 2 < u.max_hp,
+        HealRule::AnyHurt => u.hp < u.max_hp || u.wounds > 0,
+    }
+}
+
+/// Treats the first hurt friend beside unit `i`, unless `i` is hurt enough to need the kit. True when done.
+fn heal_a_neighbour(b: &mut Battle, data: &GameData, i: usize, rule: HealRule) -> bool {
+    if hurt_enough(b, i, rule) {
+        return false;
+    }
+    let patient = (0..b.units.len()).find(|&j| j != i && b.can_treat(i, j) && hurt_enough(b, j, rule));
+    patient.is_some_and(|j| b.resolve_heal(data, i, j).is_ok())
 }
 
 /// True when the game's shot rules put cover between `enemy` and unit `i` standing on `square`.
@@ -1778,6 +1793,9 @@ fn step_skill_soldier(
             if b.units[i].medkits < before {
                 continue;
             }
+        }
+        if heal_a_neighbour(b, data, i, k.heal) {
+            continue;
         }
 
         let wd = data.weapons[b.units[i].weapon].clone();
@@ -2025,6 +2043,7 @@ fn step_withdraw(
         if wants_trauma_kit(b, i, k.heal) {
             b.use_trauma_kit(data, i);
         }
+        heal_a_neighbour(b, data, i, k.heal);
         let here = (b.units[i].x.round() as i32, b.units[i].y.round() as i32);
         if !b.is_in_evac_zone(here.0, here.1) {
             if let Some(path) = path_to_craft(b, i) {

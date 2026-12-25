@@ -605,6 +605,8 @@ impl Battle {
                     Refusal::NoLineOfFire => self.log("NO LINE OF FIRE.", DIM),
                     Refusal::NotEnoughTime => self.log("NOT ENOUGH TIME UNITS.", DIM),
                     Refusal::Empty => self.log("WEAPON IS EMPTY.", ui::RED),
+                    // Trauma kit only; a shot is never refused this way.
+                    Refusal::NoPatient | Refusal::NotYourTurn => {}
                 },
                 ShotEvent::Fired { shooter, .. } => shooter_fired = Some(shooter),
                 ShotEvent::Round { shooter, target, weapon, outcome, end, struck, .. } => {
@@ -1876,16 +1878,68 @@ impl Battle {
         }
     }
 
-    pub(crate) fn use_trauma_kit(&mut self, data: &GameData, idx: usize) {
-        if self.phase == Phase::Alien || idx >= self.units.len() { return; }
-        let u = &mut self.units[idx];
-        if u.medkits == 0 || u.tu < 10.0 { return; }
-        u.medkits -= 1;
-        u.tu -= 10.0;
-        u.hp = (u.hp + 12).min(u.max_hp);
-        u.wounds = (u.wounds - 1).max(0);
-        if !self.can_overwatch(data, idx) { self.units[idx].overwatch = false; }
+    /// Pure window-free trauma kit: `medic` treats `patient`, who is the medic or a living, conscious
+    /// friend on one of the 8 squares beside them. Spends the medic's kit and time, or nothing at all.
+    pub fn resolve_heal(&mut self, data: &GameData, medic: usize, patient: usize) -> Result<HealEvent, Refusal> {
+        if self.phase != Phase::Player { return Err(Refusal::NotYourTurn); }
+        if !self.can_treat(medic, patient) { return Err(Refusal::NoPatient); }
+        if self.units[medic].medkits == 0 { return Err(Refusal::Empty); }
+        if self.units[medic].tu < KIT_TU { return Err(Refusal::NotEnoughTime); }
+        self.units[medic].medkits -= 1;
+        self.units[medic].tu -= KIT_TU;
+        let u = &mut self.units[patient];
+        let (hp, wounds) = (u.hp, u.wounds);
+        u.hp = (u.hp + KIT_HEAL).min(u.max_hp);
+        u.wounds = (u.wounds - KIT_WOUNDS).max(0);
+        let ev = HealEvent { medic, patient, hp_gained: u.hp - hp, wound_closed: u.wounds < wounds };
+        if patient != medic { u.healed_by = Some(medic); }
+        if !self.can_overwatch(data, medic) { self.units[medic].overwatch = false; }
         self.refresh_move_tiles();
+        Ok(ev)
+    }
+
+    /// True when `patient` is someone `medic` can reach with a trauma kit (kits and time aside).
+    pub(crate) fn can_treat(&self, medic: usize, patient: usize) -> bool {
+        let (Some(m), Some(p)) = (self.units.get(medic), self.units.get(patient)) else { return false };
+        let up = |u: &Unit| u.alive && !u.is_stun_knockout();
+        let (mx, my) = self.square_of(medic);
+        let (px, py) = self.square_of(patient);
+        up(m) && up(p) && p.side == m.side && (mx - px).abs().max((my - py).abs()) <= 1
+    }
+
+    pub(crate) fn use_trauma_kit(&mut self, data: &GameData, idx: usize) {
+        // A refused order changes nothing and says nothing, as before.
+        let _ = self.resolve_heal(data, idx, idx);
+    }
+
+    /// Cancels both two-press orders (WITHDRAW and the trauma kit).
+    pub(crate) fn disarm(&mut self) {
+        self.withdraw_armed = false;
+        self.kit_armed = false;
+    }
+
+    /// Key `H`: the first press arms the trauma kit, the second treats the selected soldier.
+    pub(super) fn press_kit(&mut self, data: &GameData) {
+        if self.phase != Phase::Player || self.inventory_open || self.psi_open {
+            return;
+        }
+        let armed = self.kit_armed;
+        self.disarm();
+        if armed {
+            self.use_trauma_kit(data, self.selected);
+        } else {
+            self.kit_armed = self.units.get(self.selected).is_some_and(|u| u.medkits > 0 && u.tu >= KIT_TU);
+        }
+    }
+
+    /// A click on unit `patient` while the kit is armed. False when there was no armed kit or no one
+    /// there to treat, so the click does what it normally does.
+    pub(super) fn click_kit(&mut self, data: &GameData, patient: usize) -> bool {
+        if !self.kit_armed || !self.can_treat(self.selected, patient) {
+            return false;
+        }
+        self.disarm();
+        self.resolve_heal(data, self.selected, patient).is_ok()
     }
 
     /// Zero-dice Kite target paint: marks the closest visible unclouded `Side::Player` unit (`marked_by_kite = true`).
@@ -2930,7 +2984,7 @@ impl Battle {
             return;
         }
         if is_key_pressed(KeyCode::I) {
-            self.withdraw_armed = false;
+            self.disarm();
             g.audio.play_click();
             self.inventory_open = !self.inventory_open;
         }
@@ -2947,7 +3001,7 @@ impl Battle {
             return;
         }
         if self.inventory_clicked {
-            self.withdraw_armed = false;
+            self.disarm();
             self.inventory_clicked = false;
             g.audio.play_click();
             self.inventory_open = true;
@@ -2967,12 +3021,12 @@ impl Battle {
             self.view_level = (self.view_level - 1).max(0);
         }
         if is_key_pressed(KeyCode::P) {
-            self.withdraw_armed = false;
+            self.disarm();
             g.audio.play_click();
             self.psi_open = !self.psi_open;
         }
         if self.psi_clicked {
-            self.withdraw_armed = false;
+            self.disarm();
             self.psi_clicked = false;
             g.audio.play_click();
             self.psi_open = !self.psi_open;
@@ -2989,29 +3043,34 @@ impl Battle {
             self.press_withdraw(g);
             return;
         }
+        if self.kit_armed && is_key_pressed(KeyCode::Escape) {
+            self.kit_armed = false;
+            g.audio.play_click();
+            return;
+        }
         if self.withdraw_armed && is_key_pressed(KeyCode::Escape) {
-            self.withdraw_armed = false;
+            self.disarm();
             g.audio.play_click();
             self.log("WITHDRAW CANCELLED.", DIM);
             return;
         }
-        if is_key_pressed(KeyCode::Tab) { self.withdraw_armed = false; self.cycle_soldier(); self.refresh_move_tiles(); }
-        if is_key_pressed(KeyCode::Key1) { self.withdraw_armed = false; self.mode = ShotMode::Auto; }
-        if is_key_pressed(KeyCode::Key2) { self.withdraw_armed = false; self.mode = ShotMode::Snap; }
-        if is_key_pressed(KeyCode::Key3) { self.withdraw_armed = false; self.mode = ShotMode::Aimed; }
-        if is_key_pressed(KeyCode::K) { self.withdraw_armed = false; self.kneel(&g.data, self.selected); }
-        if is_key_pressed(KeyCode::O) { self.withdraw_armed = false; g.audio.play_click(); self.toggle_overwatch(&g.data, self.selected); }
-        if is_key_pressed(KeyCode::Space) { self.withdraw_armed = false; self.end_player_turn(g); }
-        if is_key_pressed(KeyCode::R) { self.withdraw_armed = false; self.reload_selected(g); }
-        if is_key_pressed(KeyCode::H) { self.withdraw_armed = false; self.use_trauma_kit(&g.data, self.selected); }
+        if is_key_pressed(KeyCode::Tab) { self.disarm(); self.cycle_soldier(); self.refresh_move_tiles(); }
+        if is_key_pressed(KeyCode::Key1) { self.disarm(); self.mode = ShotMode::Auto; }
+        if is_key_pressed(KeyCode::Key2) { self.disarm(); self.mode = ShotMode::Snap; }
+        if is_key_pressed(KeyCode::Key3) { self.disarm(); self.mode = ShotMode::Aimed; }
+        if is_key_pressed(KeyCode::K) { self.disarm(); self.kneel(&g.data, self.selected); }
+        if is_key_pressed(KeyCode::O) { self.disarm(); g.audio.play_click(); self.toggle_overwatch(&g.data, self.selected); }
+        if is_key_pressed(KeyCode::Space) { self.disarm(); self.end_player_turn(g); }
+        if is_key_pressed(KeyCode::R) { self.disarm(); self.reload_selected(g); }
+        if is_key_pressed(KeyCode::H) { self.press_kit(&g.data); }
         if self.phase == Phase::Player && is_key_pressed(KeyCode::C) {
-            self.withdraw_armed = false;
+            self.disarm();
             g.audio.play_click();
             let sel = self.selected;
             self.radar_scan(g, sel);
         }
         if self.phase == Phase::Player && is_key_pressed(KeyCode::F) {
-            self.withdraw_armed = false;
+            self.disarm();
             if let Some(ti) = self.seen_unit_at(self.hover.0, self.hover.1) {
                 if self.units[ti].is_player_hostile() && !self.units[ti].status.buried {
                     let sel = self.selected;
@@ -3019,8 +3078,8 @@ impl Battle {
                 }
             }
         }
-        if is_key_pressed(KeyCode::G) { self.withdraw_armed = false; let h = self.hover; self.throw_grenade(g, self.selected, h.0, h.1); }
-        if is_key_pressed(KeyCode::V) || (is_key_down(KeyCode::LeftShift) && is_key_pressed(KeyCode::G)) { self.withdraw_armed = false; let h = self.hover; self.throw_smoke(g, self.selected, h.0, h.1); }
+        if is_key_pressed(KeyCode::G) { self.disarm(); let h = self.hover; self.throw_grenade(g, self.selected, h.0, h.1); }
+        if is_key_pressed(KeyCode::V) || (is_key_down(KeyCode::LeftShift) && is_key_pressed(KeyCode::G)) { self.disarm(); let h = self.hover; self.throw_smoke(g, self.selected, h.0, h.1); }
         if is_key_pressed(KeyCode::Q) { self.cam_yaw -= 0.22; }
         if is_key_pressed(KeyCode::E) { self.cam_yaw += 0.22; }
         if is_key_down(KeyCode::A) || is_key_down(KeyCode::Left) { self.cam_pan.x -= 7.0 * dt; }
@@ -3032,9 +3091,12 @@ impl Battle {
         if is_mouse_button_pressed(MouseButton::Left) { self.lmb_press = self.time; }
         if is_mouse_button_released(MouseButton::Left) {
             if self.time - self.lmb_press < 0.4 {
-                self.withdraw_armed = false;
                 let hit = self.seen_unit_at(self.hover.0, self.hover.1);
-                if let Some(i) = hit {
+                let treated = hit.is_some_and(|i| self.click_kit(&g.data, i));
+                if treated { g.audio.play_equip(); }
+                self.disarm();
+                if treated {
+                } else if let Some(i) = hit {
                     if self.units[i].side == Side::Player { self.selected = i; self.refresh_move_tiles(); }
                 } else if self.phase == Phase::Player {
                     let sel = self.selected;
@@ -3045,7 +3107,7 @@ impl Battle {
         if is_mouse_button_pressed(MouseButton::Right) { self.rmb_press = self.time; }
         if is_mouse_button_released(MouseButton::Right) {
             if self.time - self.rmb_press < 0.4 {
-                self.withdraw_armed = false;
+                self.disarm();
                 if let Some(ti) = self.seen_unit_at(self.hover.0, self.hover.1) {
                     if self.units[ti].is_player_hostile() && !self.units[ti].status.buried && self.phase == Phase::Player {
                         let sel = self.selected;
@@ -3075,7 +3137,7 @@ impl Battle {
             }
         }
         if self.fire_clicked {
-            self.withdraw_armed = false;
+            self.disarm();
             self.fire_clicked = false;
             g.audio.play_click();
             if let Some(ti) = self.seen_unit_at(self.hover.0, self.hover.1) {
@@ -3091,7 +3153,7 @@ impl Battle {
             }
         }
         if self.melee_clicked {
-            self.withdraw_armed = false;
+            self.disarm();
             self.melee_clicked = false;
             g.audio.play_click();
             if self.phase == Phase::Player {
@@ -3103,12 +3165,12 @@ impl Battle {
                 }
             }
         }
-        if self.end_turn_clicked { self.withdraw_armed = false; self.end_turn_clicked = false; g.audio.play_click(); self.end_player_turn(g); }
-        if self.reload_clicked { self.withdraw_armed = false; self.reload_clicked = false; g.audio.play_click(); self.reload_selected(g); }
-        if self.kneel_clicked { self.withdraw_armed = false; self.kneel_clicked = false; g.audio.play_click(); self.kneel(&g.data, self.selected); }
-        if self.grenade_clicked { self.withdraw_armed = false; self.grenade_clicked = false; g.audio.play_click(); let h = self.hover; self.throw_grenade(g, self.selected, h.0, h.1); }
-        if self.smoke_clicked { self.withdraw_armed = false; self.smoke_clicked = false; g.audio.play_click(); let h = self.hover; self.throw_smoke(g, self.selected, h.0, h.1); }
-        if self.medkit_clicked { self.withdraw_armed = false; self.medkit_clicked = false; g.audio.play_click(); self.use_trauma_kit(&g.data, self.selected); }
+        if self.end_turn_clicked { self.disarm(); self.end_turn_clicked = false; g.audio.play_click(); self.end_player_turn(g); }
+        if self.reload_clicked { self.disarm(); self.reload_clicked = false; g.audio.play_click(); self.reload_selected(g); }
+        if self.kneel_clicked { self.disarm(); self.kneel_clicked = false; g.audio.play_click(); self.kneel(&g.data, self.selected); }
+        if self.grenade_clicked { self.disarm(); self.grenade_clicked = false; g.audio.play_click(); let h = self.hover; self.throw_grenade(g, self.selected, h.0, h.1); }
+        if self.smoke_clicked { self.disarm(); self.smoke_clicked = false; g.audio.play_click(); let h = self.hover; self.throw_smoke(g, self.selected, h.0, h.1); }
+        if self.medkit_clicked { self.medkit_clicked = false; g.audio.play_click(); self.press_kit(&g.data); }
     }
 
     /// Pure window-free reload rule (15 TU, 1 spare clip) shared by HUD and `src/bench.rs`.
@@ -3341,7 +3403,7 @@ impl Battle {
     /// non-KIA Hearth soldiers into `boarded` (living, non-taken, inside `is_in_evac_zone`),
     /// `taken` (under enemy Reach `mind_controlled`), and `left_behind` (outside evac zone or stun-unconscious).
     pub fn resolve_withdraw(&mut self) -> WithdrawSummary {
-        self.withdraw_armed = false;
+        self.disarm();
         self.withdrawn = true;
         self.phase = Phase::Defeat;
         self.end_timer = 0.0;
@@ -3374,7 +3436,7 @@ impl Battle {
     pub(super) fn withdraw(&mut self, g: &mut Game) {
         self.flush_move_visuals(g);
         if self.phase != Phase::Player {
-            self.withdraw_armed = false;
+            self.disarm();
             return;
         }
         let summary = self.resolve_withdraw();
@@ -3391,6 +3453,7 @@ impl Battle {
         if self.phase != Phase::Player || self.inventory_open || self.psi_open {
             return;
         }
+        self.kit_armed = false;
         if !self.withdraw_armed {
             self.withdraw_armed = true;
             self.log("PRESS WITHDRAW [X] AGAIN TO EVACUATE CRAFT.", AMBER);
@@ -3619,5 +3682,89 @@ mod playback_tests {
         assert!(b.show_next_ai_frame().is_none());
         assert!(b.units[0].strength_seen && !b.units[0].fear_seen);
         assert_eq!(b.reveal_strength(0), None);
+    }
+}
+
+#[cfg(test)]
+mod heal_tests {
+    use super::*;
+
+    /// A hurt soldier at (3, 3), and a medic with one kit at `(mx, my)`.
+    fn pair(data: &GameData, mx: i32, my: i32) -> Battle {
+        let mut b = odds_tests::alien_side_battle(data, 17);
+        b.phase = Phase::Player;
+        let mut medic = b.units[0].clone();
+        (medic.side, medic.alive, medic.medkits, medic.tu) = (Side::Player, true, 1, 50.0);
+        (medic.x, medic.y, medic.stun) = (mx as f32, my as f32, 0);
+        (medic.hp, medic.max_hp, medic.wounds, medic.healed_by) = (40, 40, 0, None);
+        let mut hurt = medic.clone();
+        (hurt.x, hurt.y, hurt.hp, hurt.wounds, hurt.medkits) = (3.0, 3.0, 10, 2, 0);
+        b.units = vec![medic, hurt];
+        b.selected = 0;
+        b
+    }
+
+    #[test]
+    fn heal_adjacent_friend_spends_the_medics_kit_and_time() {
+        let data = GameData::load();
+        let mut b = pair(&data, 4, 4);
+        let ev = b.resolve_heal(&data, 0, 1).expect("diagonal neighbour");
+        assert_eq!(ev, HealEvent { medic: 0, patient: 1, hp_gained: 12, wound_closed: true });
+        assert_eq!((b.units[0].medkits, b.units[0].tu), (0, 40.0));
+        assert_eq!((b.units[1].hp, b.units[1].wounds), (22, 1));
+        assert_eq!(b.resolve_heal(&data, 0, 1), Err(Refusal::Empty));
+    }
+
+    #[test]
+    fn heal_refused_when_not_adjacent_spends_nothing() {
+        let data = GameData::load();
+        let mut b = pair(&data, 5, 3);
+        assert_eq!(b.resolve_heal(&data, 0, 1), Err(Refusal::NoPatient));
+        b.units[0].x = 4.0;
+        b.units[1].alive = false;
+        assert_eq!(b.resolve_heal(&data, 0, 1), Err(Refusal::NoPatient));
+        b.units[1].alive = true;
+        b.units[0].tu = 9.0;
+        assert_eq!(b.resolve_heal(&data, 0, 1), Err(Refusal::NotEnoughTime));
+        b.units[0].tu = 50.0;
+        b.phase = Phase::Alien;
+        assert_eq!(b.resolve_heal(&data, 0, 1), Err(Refusal::NotYourTurn));
+        assert_eq!((b.units[0].medkits, b.units[0].tu, b.units[1].hp, b.units[1].wounds), (1, 50.0, 10, 2));
+    }
+
+    #[test]
+    fn healed_unit_remembers_its_medic() {
+        let data = GameData::load();
+        let mut b = pair(&data, 4, 3);
+        b.units[0].medkits = 2;
+        assert_eq!(b.units[1].healed_by, None);
+        b.resolve_heal(&data, 0, 1).expect("neighbour");
+        assert_eq!(b.units[1].healed_by, Some(0));
+        // Treating yourself does not rewrite who treated you.
+        b.units[1].medkits = 1;
+        b.resolve_heal(&data, 1, 1).expect("self");
+        assert_eq!(b.units[1].healed_by, Some(0));
+    }
+
+    #[test]
+    fn kit_two_presses_treat_self_and_a_click_treats_a_neighbour() {
+        let data = GameData::load();
+        let mut b = pair(&data, 4, 3);
+        b.units[0].medkits = 3;
+        b.units[0].hp = 20;
+        b.press_kit(&data);
+        assert!(b.kit_armed);
+        assert_eq!((b.units[0].medkits, b.units[0].tu), (3, 50.0));
+        b.press_kit(&data);
+        assert!(!b.kit_armed);
+        assert_eq!((b.units[0].medkits, b.units[0].hp), (2, 32));
+        assert!(!b.click_kit(&data, 1), "not armed");
+        b.press_kit(&data);
+        assert!(b.click_kit(&data, 1));
+        assert!(!b.kit_armed);
+        assert_eq!((b.units[0].medkits, b.units[1].hp), (1, 22));
+        b.press_kit(&data);
+        assert!(b.click_kit(&data, 0), "own square");
+        assert_eq!((b.units[0].medkits, b.units[0].hp), (0, 40));
     }
 }

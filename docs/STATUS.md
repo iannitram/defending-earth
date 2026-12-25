@@ -71,6 +71,7 @@ See `ROADMAP.md`.
 **2026-12-25 (W16, three scripted skill levels):** `--bench-skill careless|average|careful` sets how the bench squad plays; without the flag nothing changed. Over 200 land battles (seed 2027) careless won 116, average 174, careful 106 (it withdrew 92 times). 135 unit tests pass, 0 warnings, no bench drift.
 **2026-12-25 (W17 and W18, plumbing):** missions now have a goal field (`MissionGoal`, only `EliminateAll`), and `Unit.soldier_idx` is now an Option: enemies, Cinders and test units carry `None` instead of pointing at soldier 0. No change in play. 137 unit tests pass, 0 warnings, no bench drift.
 **2026-12-25 (W27, traits travel into the battle):** a soldier's strength, fear, their two "seen" marks and earned traits are now copied onto their battle unit; `reveal_strength` and `reveal_fear` make one known, with one log line, and the soldier's file keeps it after the battle. Nothing calls them yet, so nothing changes in play. 142 unit tests pass, 0 warnings, no bench drift.
+**2026-12-25 (W31, heal another soldier):** `H` now readies the trauma kit: press `H` again (or click your own square) to treat yourself, or click a hurt friend on one of the 8 squares beside you. The average and careful bench squads now treat hurt neighbours too. The inventory buttons are unchanged. There is no on-screen sign that the kit is ready. 146 unit tests pass, 0 warnings, no bench drift. Not yet watched on screen.
 
 ## Third lore session (2026-11-13)
 

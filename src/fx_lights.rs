@@ -1940,6 +1940,7 @@ mod tests {
             incidents: Vec::new(),
             withdrawn: false,
             withdraw_armed: false,
+            kit_armed: false,
         }
     }
 

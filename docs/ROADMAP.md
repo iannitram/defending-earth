@@ -299,7 +299,7 @@ they touch different files; the card's "Files you may write" says which.
 | W28 | The four land fears bite | code | medium | AFTER W27, ASK Q20 Q70 Q13 |
 | W29 | The eight strengths and the earned traits take effect | code | large | AFTER W27 |
 | W30 | Ribbons count real events; pace set with the bench | code | medium | READY |
-| W31 | Heal another soldier | code | small | READY |
+| W31 | Heal another soldier | code | small | DONE 2026-12-25 |
 | W32 | Wake and carry the unconscious | code | medium | ASK Q80 |
 | W33 | The pool keeps a service record | code | small | READY |
 | W34 | The battle screen shows the worn portrait | code | small | READY |

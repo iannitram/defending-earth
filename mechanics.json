@@ -125,7 +125,7 @@
       "group": "movement",
       "value": 10,
       "unit": "TU",
-      "source": "src/tactical.rs use_trauma_kit"
+      "source": "src/tactical.rs KIT_TU, src/tactical/actions.rs resolve_heal (self or a living, conscious friend on the 8 squares beside; uses up one kit)"
     },
     {
       "name": "psi action",
@@ -174,7 +174,7 @@
       "group": "field",
       "value": 12,
       "unit": "HP",
-      "source": "src/tactical.rs use_trauma_kit"
+      "source": "src/tactical.rs KIT_HEAL (also closes KIT_WOUNDS = 1 wound), src/tactical/actions.rs resolve_heal"
     },
     {
       "name": "auto burst",
