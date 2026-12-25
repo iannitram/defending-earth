@@ -65,6 +65,7 @@ See `ROADMAP.md`.
 **2026-12-25 (W09, the campaign clock):** time on the situation map now keeps the part of a minute left over each frame, so the three slowest speeds move the clock and its pace no longer depends on frame rate. 119 unit tests pass, 0 warnings, no bench drift.
 **2026-12-25 (W10, enemy craft accuracy):** in interception, an enemy craft now hits as often as its own accuracy number (SPORE 50, BURR 60, RHIZOME 62, THORN 68, TAPROOT 76), not a flat rate, and a shot of ours at 100 can no longer miss.
 **2026-12-25 (W11, one alien AI):** the test bench and the windowed game now run the same alien and wild-creature turn (`resolve_alien_side_step`); the bench's private copy is deleted. The rules and dice order did not change. On screen, the enemy turn no longer pauses for soldiers and dead units, so it moves along faster. 122 unit tests pass, 0 warnings, no bench drift.
+**2026-12-25 (W12, the alien turn resolves at once):** every rule of the enemy turn now runs the moment it begins, and the picture then shows the steps one by one at the same pace as before, so frame rate cannot change an outcome. Soldiers, health and tiles change on screen only when their step is shown. Orders by key press (throw, kneel, reload, trauma kit, Reach) are now ignored during the enemy turn. 125 unit tests pass, 0 warnings, no bench drift. Not yet watched on screen.
 
 ## Third lore session (2026-11-13)
 

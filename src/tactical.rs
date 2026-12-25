@@ -388,13 +388,16 @@ pub struct Battle {
     pub ambient: f32,
     pub fog_col: Color,
     pub time: f32,
+    /// Playback only: seconds since the last enemy step was shown. No rule reads it.
     pub alien_timer: f32,
     pub alien_step: usize,
     pub end_timer: f32,
     pub shots_fired: u32,
     pub hits: u32,
     pub reaction_shots: u32,
-    pub pending_reaction: Option<usize>,
+    /// The resolved enemy turn still being shown, or `None`. While it is `Some`, `units` and `tiles`
+    /// hold what the player has seen so far, not the final result (see `AiPlayback`).
+    pub pending_reaction: Option<Box<actions::AiPlayback>>,
     pub lmb_press: f32,
     pub rmb_press: f32,
     pub input_armed: bool,
@@ -2461,12 +2464,10 @@ impl Battle {
             }
             Side::Alien => {
                 self.phase = Phase::Alien;
-                self.alien_timer = 0.0;
                 self.alien_step = 0;
             }
             Side::Wild | Side::Civilian => {
                 self.phase = Phase::Alien;
-                self.alien_timer = 0.0;
             }
         }
         let initial_len = self.units.len();
@@ -5475,5 +5476,87 @@ mod odds_tests {
             "Kite: shot", "Kite: damage", "Tender: shot", "Tender: damage", "Tender: shot", "Tender: stray angle",
             "Cinder: melee",
         ]);
+    }
+
+    fn state_of(b: &Battle) -> Vec<(i32, i32, i32, bool, Side, f32, bool)> {
+        b.units.iter().map(|u| (u.x as i32, u.y as i32, u.hp, u.alive, u.side, u.tu, u.overwatch)).collect()
+    }
+
+    #[test]
+    pub(super) fn alien_turn_resolves_without_any_dt() {
+        let data = GameData::load();
+        let mut b = alien_side_battle(&data, 17);
+        let mut plain = alien_side_battle(&data, 17);
+        for x in [&mut b, &mut plain] { let _ = x.resolve_turn_start(Side::Alien); }
+        let turn = b.turn;
+        let mut steps = 0;
+        while plain.resolve_alien_side_step(&data).is_some() { steps += 1; }
+
+        b.resolve_alien_side(&data);
+        let rolls = b.dice.log().len();
+        assert_eq!(rolls, plain.dice.log().len(), "every roll is made before anything is shown");
+        let mut shown = 0;
+        while b.show_next_ai_frame().is_some() { shown += 1; }
+        assert_eq!(shown, steps);
+        assert!(b.pending_reaction.is_none());
+        assert_eq!(b.dice.log().len(), rolls, "showing the turn rolls nothing");
+        assert_eq!(state_of(&b), state_of(&plain), "the last frame is the true result");
+        assert_eq!(b.reaction_shots, plain.reaction_shots);
+        let _ = b.resolve_turn_start(Side::Player);
+        assert_eq!((b.phase, b.turn), (Phase::Player, turn + 1));
+    }
+
+    #[test]
+    pub(super) fn a_later_death_or_walk_is_not_shown_early() {
+        let data = GameData::load();
+        // The wild Cinder acts last and walks into fire from aliens on overwatch; one hit now kills it.
+        let mut b = alien_side_battle(&data, 17);
+        let cinder = 7;
+        b.units[cinder].hp = 1;
+        b.units[cinder].armor_cur = [0; 5];
+        let _ = b.resolve_turn_start(Side::Alien);
+        let before = state_of(&b);
+        b.resolve_alien_side(&data);
+        assert_eq!(state_of(&b), before, "nothing has been shown yet");
+        // A picture timer that ran during playback is kept when the next step comes in.
+        b.units[cinder].anim_phase = 5.0;
+        // An order that slips in during playback is replaced by the next step.
+        b.units[0].hp = 3;
+        let mut last = before.clone();
+        while let Some(step) = b.show_next_ai_frame() {
+            let now = state_of(&b);
+            if step.unit == Some(cinder) {
+                assert!(last[cinder].3, "alive until its own step");
+                assert!(!b.units[cinder].alive, "dead once its step is shown");
+                assert_ne!((now[cinder].0, now[cinder].1), (last[cinder].0, last[cinder].1));
+            } else {
+                assert!(b.units[cinder].draw_alive());
+                assert_eq!(b.units[cinder].draw_xy(), (before[cinder].0 as f32, before[cinder].1 as f32));
+                assert_eq!(b.units[cinder].hp, 1);
+                assert_ne!(b.units[0].hp, 3);
+            }
+            assert_eq!(b.units[cinder].anim_phase, 5.0);
+            last = now;
+        }
+        assert!(!last[cinder].3);
+    }
+
+    #[test]
+    pub(super) fn a_battle_decided_in_the_alien_turn_ends_only_when_shown() {
+        let data = GameData::load();
+        let mut b = alien_side_battle(&data, 17);
+        // Only the Brooder's victim is left, on their last legs, so the squad falls in its step.
+        for i in [0, 1] { b.units[i].hp = 1; b.units[i].armor_cur = [0; 5]; }
+        b.units[1].alive = false;
+        let _ = b.resolve_turn_start(Side::Alien);
+        let lines = b.log.len();
+        b.resolve_alien_side(&data);
+        assert_eq!(b.phase, Phase::Alien);
+        assert_eq!(b.log.len(), lines, "the result is not told early");
+        assert_eq!(b.alive_players(), 1);
+        while b.show_next_ai_frame().is_some() {}
+        assert_eq!(b.alive_players(), 0);
+        b.check_end();
+        assert_eq!(b.phase, Phase::Defeat);
     }
 }

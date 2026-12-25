@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Update the stable Rust toolchain
+        run: |
+          rustup update stable
+          rustup default stable
+
+      - name: Install the libraries macroquad links against
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev
+
+      - name: Build (warnings are errors)
+        run: cargo build --release --all-targets
+        env:
+          RUSTFLAGS: -D warnings
+
+      - name: Test
+        run: cargo test --release
+        env:
+          # Same flags as the build, so cargo does not rebuild everything.
+          RUSTFLAGS: -D warnings
+
+      - name: Compare the bench with the recorded result
+        run: |
+          ./target/release/defending_earth --bench 6 --seed 2027 > bench_now.txt
+          diff bench_now.txt checks/bench_6_seed2027.txt

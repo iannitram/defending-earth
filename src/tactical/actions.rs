@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::VecDeque;
 
 /// Pure window-free events produced by one creature or wild AI step (`resolve_creature_ai_step` / `resolve_wild_unit_step`).
 #[derive(Clone, Debug, Default)]
@@ -42,6 +43,40 @@ impl AiStep {
         self.explosions = out.explosions;
         self.corpses_eaten = out.corpses_eaten;
     }
+}
+
+/// Seconds the picture waits before it shows the next alien's step.
+const ALIEN_STEP_PAUSE: f32 = 0.40;
+/// The same wait once the wild creatures' turn has started.
+const WILD_STEP_PAUSE: f32 = 0.32;
+
+/// The parts of a battle that the picture and the HUD read and that the alien side can change.
+#[derive(Clone)]
+struct BattleView {
+    units: Vec<Unit>,
+    tiles: Vec<Tile>,
+    reaction_shots: u32,
+}
+
+/// One resolved step waiting to be shown.
+struct AiFrame {
+    /// Seconds to wait before showing it.
+    wait: f32,
+    /// `None` marks the end of the enemy turn.
+    step: Option<AiStep>,
+    /// The battle as the rules left it right after this step.
+    after: BattleView,
+}
+
+/// The enemy turn being played back (`Battle::pending_reaction` holds it).
+///
+/// `resolve_alien_side` runs every rule of the enemy turn at once and keeps a copy of the battle after
+/// each step. It then puts `Battle::units` and `Battle::tiles` back to the start of the turn, and each
+/// step shown puts its own copy in place. So while this exists, `units` and `tiles` are what the player
+/// has SEEN so far, and all drawing and HUD code reads them as usual; the true result is the last frame.
+/// Anything written to them meanwhile is replaced by the next frame, so it cannot change an outcome.
+pub struct AiPlayback {
+    frames: VecDeque<AiFrame>,
 }
 
 /// Percent chance that an alien with a grenade and a foe in throwing range throws it.
@@ -725,7 +760,7 @@ impl Battle {
     }
 
     pub(crate) fn kneel(&mut self, data: &GameData, idx: usize) {
-        if idx >= self.units.len() { return; }
+        if self.phase == Phase::Alien || idx >= self.units.len() { return; }
         let u = &mut self.units[idx];
         let cost = if u.kneeling { 8.0 } else { 4.0 };
         if u.tu < cost { return; }
@@ -1032,6 +1067,8 @@ impl Battle {
     }
 
     pub(super) fn try_psi_attack(&mut self, g: &mut Game, user_idx: usize, target_idx: usize, action: ReachAction) -> bool {
+        // The enemy turn is already resolved while it plays: no orders until it ends.
+        if self.phase == Phase::Alien { return false; }
         self.flush_move_visuals(g);
         let events = self.resolve_reach(&g.data, user_idx, target_idx, action);
         self.play_reach(g, &events);
@@ -1622,12 +1659,14 @@ impl Battle {
     }
 
     pub(super) fn throw_grenade(&mut self, g: &mut Game, idx: usize, tx: i32, ty: i32) {
+        if self.phase == Phase::Alien { return; }
         self.flush_move_visuals(g);
         let events = self.resolve_throw(&g.data, idx, tx, ty, false);
         self.play_throw(g, &events);
     }
 
     pub(super) fn throw_smoke(&mut self, g: &mut Game, idx: usize, tx: i32, ty: i32) {
+        if self.phase == Phase::Alien { return; }
         self.flush_move_visuals(g);
         let events = self.resolve_throw(&g.data, idx, tx, ty, true);
         self.play_throw(g, &events);
@@ -1798,7 +1837,7 @@ impl Battle {
     }
 
     pub(crate) fn use_trauma_kit(&mut self, data: &GameData, idx: usize) {
-        if idx >= self.units.len() { return; }
+        if self.phase == Phase::Alien || idx >= self.units.len() { return; }
         let u = &mut self.units[idx];
         if u.medkits == 0 || u.tu < 10.0 { return; }
         u.medkits -= 1;
@@ -2463,20 +2502,73 @@ impl Battle {
         }
     }
 
-    /// The enemy half of the turn on screen: waits, then resolves the next step and plays it.
+    fn battle_view(&self) -> BattleView {
+        BattleView { units: self.units.clone(), tiles: self.tiles.clone(), reaction_shots: self.reaction_shots }
+    }
+
+    /// Puts `view` on screen. Each unit keeps its own picture timers, which run on frame time.
+    fn show_view(&mut self, mut view: BattleView) {
+        for (new, old) in view.units.iter_mut().zip(&self.units) {
+            new.anim_phase = old.anim_phase;
+            new.muzzle = old.muzzle;
+            new.shot_flash = old.shot_flash;
+            new.hit_flash = old.hit_flash;
+            new.death_t = old.death_t;
+        }
+        self.units = view.units;
+        self.tiles = view.tiles;
+        self.reaction_shots = view.reaction_shots;
+    }
+
+    /// Pure window-free: resolves the whole enemy half of the turn (aliens, then wild creatures) and
+    /// queues it for the picture. Afterwards the battle still LOOKS as it did before (see `AiPlayback`);
+    /// `show_next_ai_frame` brings in one step at a time.
+    pub(super) fn resolve_alien_side(&mut self, data: &GameData) {
+        let before = self.battle_view();
+        let log = self.log.clone();
+        let mut frames = VecDeque::new();
+        loop {
+            let wait = if self.alien_step >= WILD_AI_STEP_BIT { WILD_STEP_PAUSE } else { ALIEN_STEP_PAUSE };
+            let step = self.resolve_alien_side_step(data);
+            let finished = step.is_none();
+            frames.push_back(AiFrame { wait, step, after: self.battle_view() });
+            if finished { break; }
+        }
+        // If a step decided the battle, `check_end` says so again when that step is shown.
+        self.phase = Phase::Alien;
+        self.log = log;
+        self.show_view(before);
+        self.alien_timer = 0.0;
+        self.pending_reaction = Some(Box::new(AiPlayback { frames }));
+    }
+
+    /// Window-free: puts the next resolved step's result on screen and returns the step, so its events
+    /// can be played. `None` when the enemy turn is over; the battle then holds its true final state.
+    pub(super) fn show_next_ai_frame(&mut self) -> Option<AiStep> {
+        let frame = self.pending_reaction.as_mut()?.frames.pop_front()?;
+        self.show_view(frame.after);
+        if frame.step.is_none() { self.pending_reaction = None; }
+        frame.step
+    }
+
+    /// The enemy half of the turn on screen. The first call resolves all of it; after that, frame time
+    /// only decides when the next step is shown.
     pub(super) fn update_ai(&mut self, g: &mut Game, dt: f32) {
         if self.phase != Phase::Alien { return; }
+        if self.pending_reaction.is_none() { self.resolve_alien_side(&g.data); }
         self.alien_timer += dt;
         let any_path = self.units.iter().any(|u| matches!(u.side, Side::Alien | Side::Wild) && !u.path.is_empty());
         if any_path { return; }
-        let wait = if self.alien_step >= WILD_AI_STEP_BIT { 0.32 } else { 0.40 };
+        let wait = self.pending_reaction.as_ref().and_then(|p| p.frames.front()).map_or(0.0, |f| f.wait);
         if self.alien_timer < wait { return; }
         self.alien_timer = 0.0;
         self.flush_move_visuals(g);
-        if let Some(step) = self.resolve_alien_side_step(&g.data) {
+        if self.phase != Phase::Alien { return; }
+        if let Some(step) = self.show_next_ai_frame() {
             self.play_ai_step(g, &step);
-        } else if self.phase == Phase::Alien {
-            self.start_player_turn(g);
+        } else {
+            self.check_end();
+            if self.phase == Phase::Alien { self.start_player_turn(g); }
         }
     }
 
@@ -2993,6 +3085,7 @@ impl Battle {
     }
 
     pub(super) fn reload_selected(&mut self, g: &mut Game) {
+        if self.phase == Phase::Alien { return; }
         let i = self.selected;
         if self.resolve_reload(&g.data, i) {
             g.audio.play_reload();
