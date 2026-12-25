@@ -8,3 +8,6 @@ source_assets/blender/creatures/*/renders/*
 source_assets/polyhaven/skies/*.exr
 source_assets/ribbons/*.png
 source_assets/ribbons/bars/*.png
+source_assets/blender/soldier/*/renders/*
+!source_assets/blender/soldier/*/renders/contact.png
+!source_assets/blender/soldier/*/renders/*_strip.png
