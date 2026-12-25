@@ -284,6 +284,16 @@ pub struct Unit {
     pub overwatch: bool,
     /// Per-creature and status-condition block (Package 1c).
     pub status: CreatureStatus,
+    /// The soldier's hidden strength and fear, copied from their file when the battle is built.
+    /// `None` for every unit that is not a Hearth soldier.
+    pub strength: Option<Strength>,
+    pub fear: Option<Fear>,
+    /// Whether the player knows them yet. Set by `Battle::reveal_strength` / `reveal_fear` and
+    /// written back to the soldier's file by `resolve_post_battle_outcome`.
+    pub strength_seen: bool,
+    pub fear_seen: bool,
+    /// Earned career traits. Never hidden; empty for every unit that is not a Hearth soldier.
+    pub earned: Vec<EarnedTrait>,
     /// Drawing only: interpolated position while playing back a resolved move.
     pub(super) vis_pos: Option<(f32, f32)>,
     /// Drawing only: interpolated facing while playing back a resolved move.
@@ -1114,6 +1124,10 @@ pub enum TurnEvent {
     Choked { unit: usize, at: (i32, i32), stun_added: i32, stun_total: i32, knocked_out: bool },
     /// A unit with `morale < 50` failed its `"panic hold"` roll (`hold_odds = morale * 2`).
     Panicked { unit: usize, kind: PanicKind },
+    /// A soldier's hidden strength showed itself for the first time (`Battle::reveal_strength`).
+    StrengthRevealed { unit: usize, strength: Strength },
+    /// A soldier's hidden fear showed itself for the first time (`Battle::reveal_fear`).
+    FearRevealed { unit: usize, fear: Fear },
 }
 
 /// The three Reach actions (`0 = Read`, `1 = Rout`, `2 = Take`), 25 TU each against a seen foe.
@@ -1515,6 +1529,8 @@ impl Battle {
                 wounds: s.wounds,
                 soldier_idx: Some(ci), kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false,
                 mind_controlled: false, overwatch: false, status: CreatureStatus::default(),
+                strength: Some(s.history.strength), fear: Some(s.history.fear),
+                strength_seen: s.history.strength_seen, fear_seen: s.history.fear_seen, earned: s.history.earned_traits.clone(),
                 vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
             };
             u.facing = facing_angle(1.0, 0.0);
@@ -1543,6 +1559,7 @@ impl Battle {
                 name: ak.name.to_string(), rank: 0, look: Look::random(&mut look_rng), alien_kind: *kind as usize,
                 grenades: 0, smoke_grenades: 0, medkits: 0, has_knife: false, has_scanner: false, wounds: 0, soldier_idx: None, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false,
                 mind_controlled: false, overwatch: false, status: initial_creature_status(b.underwater, *kind as usize),
+                strength: None, fear: None, strength_seen: false, fear_seen: false, earned: Vec::new(),
                 vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
             };
             u.armor = ak.armor.min(255) as u8;
@@ -2224,6 +2241,11 @@ impl Battle {
                 mind_controlled: false,
                 overwatch: false,
                 status: initial_creature_status(false, 10),
+                strength: None,
+                fear: None,
+                strength_seen: false,
+                fear_seen: false,
+                earned: Vec::new(),
                 vis_pos: None,
                 vis_facing: None,
                 vis_reactions: Vec::new(),
@@ -2648,6 +2670,38 @@ impl Battle {
         events
     }
 
+    /// Window-free: marks a unit's strength as seen. Returns the event to report the first time, and
+    /// `None` after that or when the unit has no strength.
+    ///
+    /// Call it from the rules only. During enemy-turn playback (`pending_ai`) `units` is replaced by
+    /// the next frame, so a mark set there would be lost.
+    pub fn reveal_strength(&mut self, unit_idx: usize) -> Option<TurnEvent> {
+        let u = self.units.get_mut(unit_idx)?;
+        let strength = u.strength?;
+        if u.strength_seen { return None; }
+        u.strength_seen = true;
+        Some(TurnEvent::StrengthRevealed { unit: unit_idx, strength })
+    }
+
+    /// The same as `reveal_strength`, for the unit's fear.
+    pub fn reveal_fear(&mut self, unit_idx: usize) -> Option<TurnEvent> {
+        let u = self.units.get_mut(unit_idx)?;
+        let fear = u.fear?;
+        if u.fear_seen { return None; }
+        u.fear_seen = true;
+        Some(TurnEvent::FearRevealed { unit: unit_idx, fear })
+    }
+
+    /// The battle-log line for a revealed trait. `None` for every other event.
+    pub(super) fn reveal_line(&self, event: &TurnEvent) -> Option<String> {
+        let (unit, trait_name) = match *event {
+            TurnEvent::StrengthRevealed { unit, strength } => (unit, strength.name()),
+            TurnEvent::FearRevealed { unit, fear } => (unit, fear.name()),
+            _ => return None,
+        };
+        Some(format!("{}: {}", self.units[unit].name, trait_name))
+    }
+
     /// Plays UI logs, floating damage text, and death audio for `TurnEvent`s.
     pub(super) fn play_turn_events(&mut self, g: &mut Game, events: &[TurnEvent]) {
         let mut any_died = false;
@@ -2695,6 +2749,9 @@ impl Battle {
                         PanicKind::Flee => self.log(format!("{} PANICS AND LOSES THE TURN.", name), ui::RED),
                         PanicKind::Berserk => self.log(format!("{} GOES BERSERK!", name), ui::RED),
                     }
+                }
+                TurnEvent::StrengthRevealed { .. } | TurnEvent::FearRevealed { .. } => {
+                    if let Some(line) = self.reveal_line(e) { self.log(line, AMBER); }
                 }
             }
         }
@@ -2935,7 +2992,9 @@ mod odds_tests {
             path: Vec::new(), anim_phase: 0.0, muzzle: 0.0, hit_flash: 0.0, death_t: 0.0, name: format!("U{}{}", x, y),
             rank: 0, look: Look::random(&mut Rng::new(1)), alien_kind: 0, grenades: 0, smoke_grenades: 0, medkits: 0,
             has_knife: false, has_scanner: false, wounds: 0, soldier_idx: None, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false, mind_controlled: false,
-            overwatch: false, status: CreatureStatus::default(), vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
+            overwatch: false, status: CreatureStatus::default(),
+            strength: None, fear: None, strength_seen: false, fear_seen: false, earned: Vec::new(),
+            vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
         }
     }
 
@@ -5724,5 +5783,98 @@ mod odds_tests {
         b.units[0].vis_pos = None;
         b.compute_visibility();
         assert!(b.unit_seen_by_player(1));
+    }
+
+    // ---- Traits in battle (W27) ----
+
+    /// Two soldiers with traits on file, deployed against the six creatures of `alien_side_battle`.
+    fn trait_battle(data: &GameData) -> (Vec<Soldier>, Battle) {
+        let mut dice = Dice::from_seed(27);
+        let mut next_id = 1;
+        let mut soldiers: Vec<Soldier> = (0..2).map(|_| crate::make_soldier_with_dice(&mut dice, &mut next_id, data)).collect();
+        soldiers[0].history.strength = Strength::Loner;
+        soldiers[0].history.fear = Fear::Glow;
+        soldiers[1].history.strength = Strength::Steady;
+        soldiers[1].history.fear = Fear::Fire;
+        soldiers[1].history.fear_seen = true;
+        soldiers[1].history.earned_traits = vec![EarnedTrait::Deadeye, EarnedTrait::ShellShocked];
+        let spec = alien_side_battle(data, 27).mission;
+        let b = Battle::new_headless(data, 27, 1, &soldiers, spec, 1);
+        (soldiers, b)
+    }
+
+    #[test]
+    pub(super) fn soldier_units_carry_their_dealt_strength_and_fear() {
+        let data = GameData::load();
+        let (_, b) = trait_battle(&data);
+        let (a, c) = (&b.units[0], &b.units[1]);
+        assert_eq!((a.strength, a.fear), (Some(Strength::Loner), Some(Fear::Glow)));
+        assert_eq!((a.strength_seen, a.fear_seen), (false, false));
+        assert!(a.earned.is_empty());
+        assert_eq!((c.strength, c.fear), (Some(Strength::Steady), Some(Fear::Fire)));
+        assert_eq!((c.strength_seen, c.fear_seen), (false, true), "what is known already stays known");
+        assert_eq!(c.earned, vec![EarnedTrait::Deadeye, EarnedTrait::ShellShocked]);
+    }
+
+    #[test]
+    pub(super) fn reveal_returns_an_event_once_and_marks_the_unit() {
+        let data = GameData::load();
+        let (_, mut b) = trait_battle(&data);
+        b.units[0].name = "HARPER".into();
+        let rolls = b.dice.log().len();
+        let ev = b.reveal_strength(0).expect("the first time");
+        assert_eq!(ev, TurnEvent::StrengthRevealed { unit: 0, strength: Strength::Loner });
+        assert_eq!(b.reveal_line(&ev).as_deref(), Some("HARPER: LONER"));
+        assert_eq!((b.units[0].strength_seen, b.units[0].fear_seen), (true, false), "one reveal is not both");
+        assert_eq!(b.reveal_strength(0), None);
+        let ev = b.reveal_fear(0).expect("the first time");
+        assert_eq!(ev, TurnEvent::FearRevealed { unit: 0, fear: Fear::Glow });
+        assert_eq!(b.reveal_line(&ev).as_deref(), Some("HARPER: THE GLOW"));
+        assert!(b.units[0].fear_seen);
+        assert_eq!(b.reveal_fear(0), None);
+        // Seen in an earlier battle: nothing new to report.
+        assert_eq!(b.reveal_fear(1), None);
+        assert_eq!(b.reveal_strength(999), None);
+        assert_eq!(b.dice.log().len(), rolls, "a reveal rolls nothing");
+    }
+
+    #[test]
+    pub(super) fn seen_marks_are_written_back_after_the_battle() {
+        let data = GameData::load();
+        let (mut soldiers, mut b) = trait_battle(&data);
+        assert!(b.reveal_strength(0).is_some());
+        // A soldier who dies still takes what was learned to their file.
+        assert!(b.reveal_strength(1).is_some());
+        b.units[1].hp = 0;
+        b.units[1].alive = false;
+        // A mark on file is never turned off, whatever the unit says.
+        b.units[1].fear_seen = false;
+        let _ = b.resolve_post_battle_outcome(&mut soldiers);
+        assert_eq!((soldiers[0].display_strength(), soldiers[0].display_fear()), ("LONER", "UNKNOWN"));
+        assert!(soldiers[1].dead);
+        assert_eq!((soldiers[1].display_strength(), soldiers[1].display_fear()), ("STEADY", "FIRE"));
+    }
+
+    #[test]
+    pub(super) fn aliens_and_civilians_carry_no_traits() {
+        let data = GameData::load();
+        let (_, mut b) = trait_battle(&data);
+        b.units.push(unit(Side::Civilian, 2, 2, 0));
+        // A Cinder born in battle.
+        let mut maul = unit(Side::Alien, 12, 12, 30);
+        maul.alien_kind = 3;
+        b.units.push(maul);
+        let born_from = b.units.len() - 1;
+        b.units[born_from].alive = false;
+        b.units[born_from].status.fullness = 1;
+        for t in b.tiles.iter_mut() { t.h = 0; t.obstacle = 0; }
+        b.spawn_cinders_from_maul(born_from, &mut Vec::new());
+        assert!(b.units.len() > born_from + 1, "a Cinder was born");
+        for i in 2..b.units.len() {
+            let u = &b.units[i];
+            assert!((u.strength, u.fear) == (None, None) && u.earned.is_empty(), "{}", u.name);
+            assert_eq!((b.reveal_strength(i), b.reveal_fear(i)), (None, None));
+            assert!(!b.units[i].strength_seen && !b.units[i].fear_seen);
+        }
     }
 }

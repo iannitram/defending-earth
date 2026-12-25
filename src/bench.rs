@@ -112,7 +112,7 @@ impl Default for BenchConfig {
 }
 
 /// Every event the rules can produce that the bench can see, in report order.
-pub const COVERAGE_EVENTS: [&str; 74] = [
+pub const COVERAGE_EVENTS: [&str; 76] = [
     // Weapons fire
     "aimed shot hit",
     "aimed shot missed",
@@ -162,6 +162,8 @@ pub const COVERAGE_EVENTS: [&str; 74] = [
     "panic: freeze",
     "panic: flee",
     "panic: berserk",
+    "strength revealed",
+    "fear revealed",
     // Reach
     "Reach read",
     "Reach rout passed",
@@ -706,6 +708,8 @@ impl RoundEventCounter {
                     }
                 }
                 TurnEvent::Panicked { kind, .. } => self.observe_panic(kind),
+                TurnEvent::StrengthRevealed { .. } => self.coverage.hit("strength revealed"),
+                TurnEvent::FearRevealed { .. } => self.coverage.hit("fear revealed"),
             }
         }
     }

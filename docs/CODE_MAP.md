@@ -969,6 +969,21 @@ count is always 0.
 - `Soldier` (`data.rs` 443–465) gains `strength`, `fear`, `strength_seen`,
   `fear_seen` and a list of `earned` traits.
 - `make_soldier` (`main.rs` 705–718) deals one strength and one fear.
+- **In battle (built, wave W27).** `Unit` carries `strength`, `fear` (both
+  `Option`, `None` for anyone who is not a Hearth soldier), `strength_seen`,
+  `fear_seen` and `earned`. `Battle::new_headless` copies them from
+  `SoldierHistory`. `Battle::reveal_strength` and `Battle::reveal_fear` turn
+  a "seen" mark on and return `TurnEvent::StrengthRevealed` or
+  `TurnEvent::FearRevealed` the first time, `None` after. `play_turn_events`
+  logs it as `NAME: TRAIT` (`reveal_line`). `resolve_post_battle_outcome`
+  copies the marks back to the soldier's file, so the soldier screen stops
+  saying UNKNOWN. No rule reads the traits or calls a reveal yet (W28, W29).
+  - Call a reveal from the rules, never while `Battle.pending_ai` is playing
+    back: the next frame would replace the mark.
+  - `play_ai_step` plays `AiStep.turns` only for the step that starts the
+    wild turn. A reveal inside any other enemy step needs that widened.
+  - The bench's soldiers carry traits too: `make_soldier_with_dice` deals
+    them from one fixed seed and the soldier's number, land fears only.
 - Suggested: on land it never deals a "sea only" fear, so no land soldier
   gets a fear that can never show. `LORE.md` only says these two "stay
   asleep" on land, which could also mean a soldier may carry one unseen.

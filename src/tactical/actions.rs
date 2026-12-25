@@ -3476,6 +3476,9 @@ impl Battle {
                 s.history.missions = s.missions;
                 s.kills = s.kills.saturating_add(u.kills);
                 s.history.times_panicked = s.history.times_panicked.saturating_add(u.times_panicked);
+                // What the battle revealed stays known. A mark is only ever turned on.
+                s.history.strength_seen |= u.strength_seen;
+                s.history.fear_seen |= u.fear_seen;
                 for (dst, &add) in s.history.kills_by_kind.iter_mut().zip(u.kills_by_kind.iter()) {
                     *dst = dst.saturating_add(add);
                 }
@@ -3589,3 +3592,32 @@ pub(super) const GLOW_PER_LIT: f32 = 20.0;
 /// Lamps and indicator lights, relative to fire (applied before gamma).
 pub(super) const LAMP_GAIN: f32 = 0.38;
 
+#[cfg(test)]
+mod playback_tests {
+    use super::*;
+
+    /// A trait revealed inside a resolved enemy step shows with that step and is kept to the end.
+    #[test]
+    fn a_reveal_in_the_enemy_turn_survives_playback() {
+        let data = GameData::load();
+        let mut b = odds_tests::alien_side_battle(&data, 17);
+        let before = b.battle_view();
+        let mut frames = VecDeque::new();
+        // Step 1 reveals nothing, step 2 reveals the strength, then the turn ends.
+        frames.push_back(AiFrame { wait: 0.0, step: Some(AiStep::default()), after: b.battle_view() });
+        let ev = b.reveal_strength(0).expect("not seen yet");
+        frames.push_back(AiFrame { wait: 0.0, step: Some(AiStep { turns: vec![ev], ..Default::default() }), after: b.battle_view() });
+        frames.push_back(AiFrame { wait: 0.0, step: None, after: b.battle_view() });
+        b.show_view(before);
+        b.pending_ai = Some(Box::new(AiPlayback { frames }));
+
+        assert!(!b.units[0].strength_seen, "not told before its step");
+        assert!(b.show_next_ai_frame().is_some());
+        assert!(!b.units[0].strength_seen);
+        assert_eq!(b.show_next_ai_frame().expect("the reveal").turns.len(), 1);
+        assert!(b.units[0].strength_seen);
+        assert!(b.show_next_ai_frame().is_none());
+        assert!(b.units[0].strength_seen && !b.units[0].fear_seen);
+        assert_eq!(b.reveal_strength(0), None);
+    }
+}

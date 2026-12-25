@@ -295,7 +295,7 @@ they touch different files; the card's "Files you may write" says which.
 
 | Wave | What | Lane | Size | Status |
 |---|---|---|---|---|
-| W27 | Traits travel into the battle and can be revealed | code | medium | READY |
+| W27 | Traits travel into the battle and can be revealed | code | medium | DONE 2026-12-25 |
 | W28 | The four land fears bite | code | medium | AFTER W27, ASK Q20 Q70 Q13 |
 | W29 | The eight strengths and the earned traits take effect | code | large | AFTER W27 |
 | W30 | Ribbons count real events; pace set with the bench | code | medium | READY |
