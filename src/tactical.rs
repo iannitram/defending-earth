@@ -2705,7 +2705,7 @@ mod scene;
 mod lighting;
 mod hud;
 
-pub use actions::{force_end_turn, start, start_selftest, update};
+pub use actions::{AiStep, force_end_turn, start, start_selftest, update};
 pub(crate) use actions::alien_def;
 pub use hud::draw;
 pub(crate) use lighting::{battle_season, battle_weather_heavy, battle_wind_dir, tile_ground_color};
@@ -5384,5 +5384,96 @@ mod odds_tests {
         assert_eq!(b_wild.units[2].alien_kind, 10);
         assert_eq!(b_wild.units[2].stun, 0, "newborn Cinder must not suffer same-tick turn-start choke stun");
         assert!((b_wild.units[2].tu - CINDER_BIRTH_TU).abs() < 1e-5);
+    }
+
+    /// A flat land battle for the alien side: two soldiers, then one Brooder beside them, a Regent, a Kite,
+    /// a Tender with a grenade, a Tender shut behind a cliff, and one wild Cinder.
+    pub(super) fn alien_side_battle(data: &GameData, seed: u64) -> Battle {
+        let mut s_dice = Dice::from_seed(seed);
+        let mut nid = 1usize;
+        let soldiers: Vec<Soldier> = (0..2).map(|_| crate::make_soldier_with_dice(&mut s_dice, &mut nid, data)).collect();
+        let spec = MissionSpec {
+            name: "ALIEN SIDE".into(), lat: 0.0, lon: 0.0, underwater: false, raid: false, biome: 0,
+            aliens: vec![5, 4, 1, 0, 0, 10], tier: 1, site: None, reward: 0, final_mission: false,
+            month: Month::May, minute_of_day: 720, kind: MissionKind::Normal, gravity: EARTH_GRAVITY,
+        };
+        let mut b = Battle::new_headless(data, seed, 1, &soldiers, spec, 1);
+        for t in b.tiles.iter_mut() {
+            t.h = 0;
+            t.obstacle = 0;
+            t.obstacle_hp = 0;
+            t.smoke = 0;
+            t.fire = 0;
+        }
+        let places = [(4, 12), (4, 15), (5, 12), (13, 13), (14, 10), (11, 15), (24, 24), (20, 4)];
+        assert_eq!(b.units.len(), places.len());
+        for (u, &(x, y)) in b.units.iter_mut().zip(places.iter()) {
+            u.x = x as f32;
+            u.y = y as f32;
+            u.hp = 500;
+            u.max_hp = 500;
+        }
+        b.units[5].grenades = 1;
+        // A cliff with one gap hides the last Tender, so it sees nobody and walks.
+        for x in 21..TW - 1 { b.tiles[tile_idx(x, 22)].h = 3; }
+        for y in 22..TH { b.tiles[tile_idx(21, y)].h = 3; }
+        b.compute_visibility();
+        b
+    }
+
+    pub(super) fn who_and_what(b: &Battle) -> Vec<String> {
+        b.dice.log().iter().map(|r| {
+            let alien = b.units.iter().any(|u| u.is_alien_species() && u.name == r.who);
+            format!("{}: {}", if alien { r.who.as_str() } else { "soldier" }, r.what)
+        }).collect()
+    }
+
+    #[test]
+    pub(super) fn alien_side_step_runs_every_living_alien_once_then_returns_none() {
+        let data = GameData::load();
+        let mut b = alien_side_battle(&data, 17);
+        b.units[3].alive = false; // a dead alien is passed over
+        let _ = b.resolve_turn_start(Side::Alien);
+        let mut acted = Vec::new();
+        let mut wild_starts = 0;
+        while let Some(step) = b.resolve_alien_side_step(&data) {
+            assert!(acted.len() < 20, "the side must finish");
+            match step.unit {
+                Some(i) => {
+                    assert!(step.done);
+                    acted.push(i);
+                }
+                None => {
+                    assert!(step.wild_turn_started);
+                    assert_eq!(acted, vec![2, 4, 5, 6], "every alien acts before the wild turn starts");
+                    wild_starts += 1;
+                }
+            }
+        }
+        assert_eq!(acted, vec![2, 4, 5, 6, 7], "aliens in index order, then the wild Cinder");
+        assert_eq!(wild_starts, 1);
+        assert_eq!(b.phase, Phase::Alien, "the caller starts the player's turn");
+        let rolls = b.dice.log().len();
+        assert!(b.resolve_alien_side_step(&data).is_none());
+        assert_eq!(b.dice.log().len(), rolls);
+    }
+
+    #[test]
+    pub(super) fn alien_side_step_draws_the_same_rolls_as_before() {
+        let data = GameData::load();
+        let mut b = alien_side_battle(&data, 17);
+        let _ = b.resolve_turn_start(Side::Alien);
+        let _ = b.dice.take_log();
+        while b.resolve_alien_side_step(&data).is_some() {}
+        // Written from a run of the bench's old copy, made before the two copies became one (W11).
+        assert_eq!(who_and_what(&b), [
+            "Brooder: melee", "Brooder: damage", "Brooder: wound", "Brooder: wound size",
+            "Regent: reach attack", "Regent: alien moves closer", "Regent: alien fires", "Regent: shot", "Regent: stray angle",
+            "Kite: alien moves closer",
+            "Tender: alien throws grenade", "Tender: throw", "Tender: throw scatter angle", "Tender: blast damage",
+            // The Cinder's walk draws reaction shots from the aliens on overwatch.
+            "Kite: shot", "Kite: damage", "Tender: shot", "Tender: damage", "Tender: shot", "Tender: stray angle",
+            "Cinder: melee",
+        ]);
     }
 }

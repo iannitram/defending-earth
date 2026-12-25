@@ -10,6 +10,47 @@ pub struct CreatureAiOutcome {
     pub corpses_eaten: Vec<usize>,
 }
 
+/// Everything one step of the alien side did, for the picture (`update_ai`) or the bench to read.
+/// Made by `resolve_alien_side_step`. The rules are already applied when this is returned.
+/// Within one step the order is: Reach, throws, moves, corpses eaten, shots, blasts.
+#[derive(Clone, Debug, Default)]
+pub struct AiStep {
+    /// The unit that acted. `None` for the step that starts the wild creatures' turn.
+    pub unit: Option<usize>,
+    /// Where `unit` stood before the step, so the picture can walk it from there.
+    pub start_xy: (f32, f32),
+    /// The unit has finished its turn. One step is one whole unit turn today, so always true for a unit.
+    pub done: bool,
+    /// The step came from a creature's own routine or a wild unit, not from the general alien routine.
+    pub creature: bool,
+    /// This step started the wild creatures' turn; `turns` holds what that did.
+    pub wild_turn_started: bool,
+    pub turns: Vec<TurnEvent>,
+    pub reaches: Vec<ReachEvent>,
+    pub throws: Vec<ThrowEvent>,
+    pub moves: Vec<MoveEvent>,
+    pub corpses_eaten: Vec<usize>,
+    pub shots: Vec<ShotEvent>,
+    pub explosions: Vec<ExplosionEvent>,
+}
+
+impl AiStep {
+    fn take_creature_outcome(&mut self, out: CreatureAiOutcome) {
+        self.creature = true;
+        self.moves = out.moves;
+        self.shots = out.shots;
+        self.explosions = out.explosions;
+        self.corpses_eaten = out.corpses_eaten;
+    }
+}
+
+/// Percent chance that an alien with a grenade and a foe in throwing range throws it.
+pub const AI_GRENADE_ODDS: i32 = 50; // to settle (bench)
+/// Percent chance that an alien with a foe in sight moves closer instead of shooting at once.
+pub const AI_ADVANCE_ODDS: i32 = 40; // to settle (bench)
+/// Percent chance that an alien with a foe in sight, and still able to act, shoots.
+pub const AI_FIRE_ODDS: i32 = 78; // to settle (bench)
+
 /// True when `reactor_side` may fire firearm `OVERWATCH` reaction shots against a moving `mover_side` unit.
 /// `Side::Player` reacts to `Alien` & `Wild`; `Side::Alien` reacts to `Player` & `Wild`;
 /// `Side::Wild` and `Side::Civilian` never fire firearm overwatch and `Side::Civilian` never triggers overwatch.
@@ -21,6 +62,7 @@ pub fn opposes_for_overwatch(reactor_side: Side, mover_side: Side) -> bool {
     }
 }
 
+/// `Battle::alien_step` values from here up count wild units; below it, aliens.
 const WILD_AI_STEP_BIT: usize = 1 << 30;
 
 impl Battle {
@@ -1935,8 +1977,8 @@ impl Battle {
         best
     }
 
-    /// Pure window-free Package 4 creature AI step shared by `update_ai`, `resolve_wild_unit_step`,
-    /// unit tests, and `src/bench.rs`. Never touches `self.fx` or `Game`.
+    /// Pure window-free Package 4 creature AI step shared by `resolve_alien_unit_step`, `resolve_wild_unit_step`,
+    /// and unit tests. Never touches `self.fx` or `Game`.
     pub fn resolve_creature_ai_step(&mut self, data: &GameData, unit_idx: usize) -> CreatureAiOutcome {
         let mut out = CreatureAiOutcome::default();
         if self.underwater || unit_idx >= self.units.len() || !self.units[unit_idx].alive || !self.units[unit_idx].is_alien_species() {
@@ -2232,7 +2274,8 @@ impl Battle {
         out
     }
 
-    pub(super) fn play_creature_ai_outcome(&mut self, g: &mut Game, unit_idx: usize, out: &CreatureAiOutcome) {
+    /// Plays a creature's or wild unit's step all at once (no walking picture).
+    pub(super) fn play_creature_ai_step(&mut self, g: &mut Game, unit_idx: usize, out: &AiStep) {
         for m in &out.moves {
             if let MoveEvent::ReactionShot { reactor, events, .. } = m {
                 let rname = self.units[*reactor].name.clone();
@@ -2262,159 +2305,178 @@ impl Battle {
         self.resolve_creature_ai_step(data, unit_idx).handled
     }
 
-    pub(super) fn alien_fire(&mut self, g: &mut Game, ai: usize, ti: usize) {
-        if ai >= self.units.len() || ti >= self.units.len() { return; }
-        let mode = {
-            let wd = &g.data.weapons[self.units[ai].weapon];
-            let it = g.data.item(wd.game, wd.item);
-            if it.acc[1] > 0 { ShotMode::Snap } else if it.acc[0] > 0 { ShotMode::Auto } else { ShotMode::Aimed }
-        };
-        self.fire(g, ai, ti, mode);
+    /// The shot an alien takes with its weapon: snap if it has one, else auto, else aimed.
+    fn alien_fire_mode(&self, data: &GameData, unit_idx: usize) -> ShotMode {
+        let wd = &data.weapons[self.units[unit_idx].weapon];
+        let it = data.item(wd.game, wd.item);
+        if it.acc[ShotMode::Snap.idx()] > 0 { ShotMode::Snap } else if it.acc[ShotMode::Auto.idx()] > 0 { ShotMode::Auto } else { ShotMode::Aimed }
     }
 
-    pub(super) fn update_ai(&mut self, g: &mut Game, dt: f32) {
-        if self.phase != Phase::Alien { return; }
-        self.alien_timer += dt;
-        let any_path = self.units.iter().any(|u| matches!(u.side, Side::Alien | Side::Wild) && !u.path.is_empty());
-        if any_path { return; }
-
-        if self.alien_step >= WILD_AI_STEP_BIT {
-            let wi = self.alien_step - WILD_AI_STEP_BIT;
-            if wi >= self.units.len() {
-                self.start_player_turn(g);
-                return;
-            }
-            if self.alien_timer < 0.32 { return; }
-            self.alien_timer = 0.0;
-            self.alien_step += 1;
-            if wi >= self.units.len() || !self.units[wi].alive || self.units[wi].side != Side::Wild || self.units[wi].tu <= 0.0 {
-                return;
-            }
-            self.flush_move_visuals(g);
-            let out = self.resolve_wild_unit_step(&g.data, wi);
-            self.play_creature_ai_outcome(g, wi, &out);
-            self.compute_visibility();
-            self.check_end();
-            return;
+    /// Pure window-free whole turn of one `Side::Alien` unit: its creature routine if it has one, else the
+    /// general routine; then overwatch when it can. Shared by the game (`update_ai`) and `src/bench.rs`.
+    /// Does not call `check_end`: the caller does, after it has shown or counted the events.
+    pub fn resolve_alien_unit_step(&mut self, data: &GameData, unit_idx: usize) -> AiStep {
+        let mut step = AiStep { unit: Some(unit_idx), done: true, ..Default::default() };
+        if unit_idx >= self.units.len() || !self.units[unit_idx].alive || self.units[unit_idx].side != Side::Alien || self.units[unit_idx].tu <= 0.0 {
+            return step;
         }
-
-        if self.alien_step >= self.units.len() {
-            for idx in 0..self.units.len() {
-                if self.units[idx].side == Side::Alien && self.units[idx].alive && self.can_overwatch(&g.data, idx) {
-                    self.units[idx].overwatch = true;
-                }
-            }
-            self.check_end();
-            if self.phase != Phase::Alien {
-                return;
-            }
-            if self.has_wild_turn_units() {
-                self.flush_move_visuals(g);
-                let wev = self.resolve_turn_start(Side::Wild);
-                self.play_turn_events(g, &wev);
-                if self.alive_wild() > 0 {
-                    self.log("WILD CREATURES RAMPAGE!", AMBER);
-                }
-                self.alien_step = WILD_AI_STEP_BIT;
-                self.alien_timer = 0.0;
-                self.check_end();
-                return;
-            }
-            self.start_player_turn(g);
-            return;
-        }
-        if self.alien_timer < 0.40 { return; }
-        self.alien_timer = 0.0;
-        let i = self.alien_step;
-        self.alien_step += 1;
-        if i >= self.units.len() || !self.units[i].alive || self.units[i].side != Side::Alien || self.units[i].tu <= 0.0 {
-            return;
-        }
-        let creature_out = self.resolve_creature_ai_step(&g.data, i);
+        step.start_xy = (self.units[unit_idx].x, self.units[unit_idx].y);
+        let creature_out = self.resolve_creature_ai_step(data, unit_idx);
         if creature_out.handled {
-            self.flush_move_visuals(g);
-            self.play_creature_ai_outcome(g, i, &creature_out);
+            step.take_creature_outcome(creature_out);
             self.compute_visibility();
-            self.check_end();
-            if i < self.units.len() && self.units[i].alive && self.units[i].side == Side::Alien && self.can_overwatch(&g.data, i) {
-                self.units[i].overwatch = true;
-            }
-            return;
-        }
-        let mut best: Option<(usize, f32)> = None;
-        for j in 0..self.units.len() {
-            if !self.is_ai_foe_of(Side::Alien, &self.units[j]) { continue; }
-            let d = ((self.units[j].x - self.units[i].x).powi(2) + (self.units[j].y - self.units[i].y).powi(2)).sqrt();
-            if !self.los(self.units[i].x.round() as i32, self.units[i].y.round() as i32, self.units[j].x.round() as i32, self.units[j].y.round() as i32) { continue; }
-            if best.map(|b| d < b.1).unwrap_or(true) { best = Some((j, d)); }
-        }
-        let ak = alien_def(&g.data, self.underwater, self.units[i].alien_kind as u8, self.mission.tier);
-        if let Some((ti, dist)) = best {
-            if self.units[i].psi_strength > 0 && self.units[i].psi_skill > 0 && self.units[i].tu >= 25.0 {
-                self.flush_move_visuals(g);
-                let rev = self.resolve_reach(&g.data, i, ti, ReachAction::Rout);
-                self.play_reach(g, &rev);
-                if rev.iter().any(|e| matches!(e, ReachEvent::Rout { succeeded: true, .. })) {
-                    if self.can_overwatch(&g.data, i) { self.units[i].overwatch = true; }
-                    return;
-                }
-            }
-            if ak.melee > 0 && dist <= 1.7 {
-                self.flush_move_visuals(g);
-                let mev = self.resolve_melee(&g.data, i, ti);
-                self.play_shot(g, &mev);
-                if mev.iter().any(|e| matches!(e, ShotEvent::Fired { .. })) {
-                    self.compute_visibility();
-                    self.check_end();
-                    if self.units[i].alive && self.can_overwatch(&g.data, i) { self.units[i].overwatch = true; }
-                    return;
-                }
-            }
-            if self.units[i].grenades > 0
-                && (3.5..=self.max_throw_range()).contains(&dist)
-                && self.units[i].tu >= (self.units[i].max_tu / 4.0).max(1.0)
-                && { let n = self.units[i].name.clone(); self.dice.check(&n, "alien throws grenade", 50) }
-            {
-                let (tx, ty) = self.square_of(ti);
-                self.flush_move_visuals(g);
-                let tev = self.resolve_throw(&g.data, i, tx, ty, false);
-                self.play_throw(g, &tev);
-                if self.units[i].alive && self.can_overwatch(&g.data, i) { self.units[i].overwatch = true; }
-                return;
-            }
-            if dist > 1.6 && self.units[i].tu >= 12.0 && { let n = self.units[i].name.clone(); self.dice.check(&n, "alien moves closer", 40) } {
-                let from = (self.units[i].x.round() as i32, self.units[i].y.round() as i32);
-                let path = self.path_toward(from, (self.units[ti].x.round() as i32, self.units[ti].y.round() as i32), self.units[i].tu * 0.6);
-                if !path.is_empty() {
-                    let steps: Vec<(i32, i32)> = path.into_iter().take(3).collect();
-                    self.start_move(&g.data, i, &steps);
-                    if self.units[i].alive && self.can_overwatch(&g.data, i) { self.units[i].overwatch = true; }
-                    return;
-                }
-            }
-            let n = self.units[i].name.clone();
-            if self.dice.check(&n, "alien fires", 78) { self.alien_fire(g, i, ti); }
         } else {
+            self.resolve_general_alien_actions(data, unit_idx, &mut step);
+        }
+        // A Maul whose spike broke during its own step is wild now and does not go on overwatch.
+        if self.units[unit_idx].alive && self.units[unit_idx].side == Side::Alien && self.can_overwatch(data, unit_idx) {
+            self.units[unit_idx].overwatch = true;
+        }
+        step
+    }
+
+    /// The general alien routine, for every kind without its own. The order of the dice is a rule:
+    /// Reach rout, close attack, grenade, move closer, fire.
+    fn resolve_general_alien_actions(&mut self, data: &GameData, i: usize, step: &mut AiStep) {
+        let name = self.units[i].name.clone();
+        let from = self.square_of(i);
+        let Some((ti, dist)) = self.nearest_ai_foe(i, true) else {
+            // Nobody in sight: walk toward the nearest soldier.
             let target = self.units.iter().filter(|u| u.side == Side::Player && u.alive)
                 .min_by(|a, b| {
                     let da = (a.x - self.units[i].x).powi(2) + (a.y - self.units[i].y).powi(2);
                     let db = (b.x - self.units[i].x).powi(2) + (b.y - self.units[i].y).powi(2);
                     da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
                 }).map(|u| (u.x.round() as i32, u.y.round() as i32));
-            if let Some((tx, ty)) = target {
-                let from = (self.units[i].x.round() as i32, self.units[i].y.round() as i32);
-                let path = self.path_toward(from, (tx, ty), self.units[i].tu);
+            if let Some(goal) = target {
+                let path: Vec<(i32, i32)> = self.path_toward(from, goal, self.units[i].tu).into_iter().take(4).collect();
                 if !path.is_empty() {
-                    let steps: Vec<(i32, i32)> = path.into_iter().take(4).collect();
-                    self.start_move(&g.data, i, &steps);
-                    if !self.underwater && i < self.units.len() && self.units[i].alive && self.units[i].alien_kind == 1 {
+                    step.moves = self.resolve_move(data, i, &path);
+                    if !self.underwater && self.units[i].alive && self.units[i].alien_kind == 1 {
                         self.kite_mark_visible_target(i);
                     }
                 }
             }
+            return;
+        };
+        if self.units[i].psi_strength > 0 && self.units[i].psi_skill > 0 && self.units[i].tu >= 25.0 {
+            step.reaches = self.resolve_reach(data, i, ti, ReachAction::Rout);
+            if step.reaches.iter().any(|e| matches!(e, ReachEvent::Rout { succeeded: true, .. })) {
+                return;
+            }
         }
-        if self.units[i].alive && self.can_overwatch(&g.data, i) {
-            self.units[i].overwatch = true;
+        let ak = alien_def(data, self.underwater, self.units[i].alien_kind as u8, self.mission.tier);
+        if ak.melee > 0 && dist <= 1.7 {
+            step.shots = self.resolve_melee(data, i, ti);
+            if step.shots.iter().any(|e| matches!(e, ShotEvent::Fired { .. })) {
+                self.compute_visibility();
+                return;
+            }
+        }
+        if self.units[i].grenades > 0
+            && (3.5..=self.max_throw_range()).contains(&dist)
+            && self.units[i].tu >= (self.units[i].max_tu / 4.0).max(1.0)
+            && self.dice.check(&name, "alien throws grenade", AI_GRENADE_ODDS)
+        {
+            let (tx, ty) = self.square_of(ti);
+            step.throws = self.resolve_throw(data, i, tx, ty, false);
+            return;
+        }
+        if dist > 1.6 && self.units[i].tu >= 12.0 && self.dice.check(&name, "alien moves closer", AI_ADVANCE_ODDS) {
+            let path: Vec<(i32, i32)> = self.path_toward(from, self.square_of(ti), self.units[i].tu * 0.6).into_iter().take(3).collect();
+            if !path.is_empty() {
+                step.moves = self.resolve_move(data, i, &path);
+                return;
+            }
+        }
+        if self.dice.check(&name, "alien fires", AI_FIRE_ODDS) {
+            let mode = self.alien_fire_mode(data, i);
+            let shot = self.resolve_shot(data, i, ti, mode);
+            let fired = shot.iter().any(|e| matches!(e, ShotEvent::Fired { .. }));
+            step.shots.extend(shot);
+            if fired {
+                self.compute_visibility();
+            }
+        }
+    }
+
+    /// Pure window-free: runs the next step of the alien half of the turn, and returns what it did.
+    /// Order: living aliens in index order, then (if there are any) the wild turn start, then wild units
+    /// in index order. `None` when the side has finished or the battle is over; the caller then starts the
+    /// player's turn if `phase` is still `Phase::Alien`. `resolve_turn_start(Side::Alien)` resets the order.
+    pub fn resolve_alien_side_step(&mut self, data: &GameData) -> Option<AiStep> {
+        self.check_end();
+        if self.phase != Phase::Alien { return None; }
+        while self.alien_step < self.units.len() {
+            let i = self.alien_step;
+            self.alien_step += 1;
+            if self.units[i].alive && self.units[i].side == Side::Alien && self.units[i].tu > 0.0 {
+                return Some(self.resolve_alien_unit_step(data, i));
+            }
+        }
+        if self.alien_step < WILD_AI_STEP_BIT {
+            for i in 0..self.units.len() {
+                if self.units[i].side == Side::Alien && self.units[i].alive && self.can_overwatch(data, i) {
+                    self.units[i].overwatch = true;
+                }
+            }
+            if !self.has_wild_turn_units() { return None; }
+            self.alien_step = WILD_AI_STEP_BIT;
+            let turns = self.resolve_turn_start(Side::Wild);
+            return Some(AiStep { wild_turn_started: true, turns, ..Default::default() });
+        }
+        while self.alien_step - WILD_AI_STEP_BIT < self.units.len() {
+            let i = self.alien_step - WILD_AI_STEP_BIT;
+            self.alien_step += 1;
+            if self.units[i].alive && self.units[i].side == Side::Wild && self.units[i].tu > 0.0 {
+                let mut step = AiStep { unit: Some(i), done: true, start_xy: (self.units[i].x, self.units[i].y), ..Default::default() };
+                let out = self.resolve_wild_unit_step(data, i);
+                step.take_creature_outcome(out);
+                self.compute_visibility();
+                return Some(step);
+            }
+        }
+        None
+    }
+
+    /// Shows and sounds one resolved step of the alien side.
+    fn play_ai_step(&mut self, g: &mut Game, step: &AiStep) {
+        if step.wild_turn_started {
+            self.play_turn_events(g, &step.turns);
+            if self.alive_wild() > 0 {
+                self.log("WILD CREATURES RAMPAGE!", AMBER);
+            }
+        }
+        if let Some(i) = step.unit {
+            if step.creature {
+                self.play_creature_ai_step(g, i, step);
+            } else {
+                self.play_reach(g, &step.reaches);
+                self.play_throw(g, &step.throws);
+                self.play_shot(g, &step.shots);
+                self.queue_move_visuals(i, step.start_xy, &step.moves);
+            }
+        }
+        // A walk in progress ends the battle itself when it arrives (`update_units`), not before.
+        if step.creature || step.moves.is_empty() {
+            self.check_end();
+        }
+    }
+
+    /// The enemy half of the turn on screen: waits, then resolves the next step and plays it.
+    pub(super) fn update_ai(&mut self, g: &mut Game, dt: f32) {
+        if self.phase != Phase::Alien { return; }
+        self.alien_timer += dt;
+        let any_path = self.units.iter().any(|u| matches!(u.side, Side::Alien | Side::Wild) && !u.path.is_empty());
+        if any_path { return; }
+        let wait = if self.alien_step >= WILD_AI_STEP_BIT { 0.32 } else { 0.40 };
+        if self.alien_timer < wait { return; }
+        self.alien_timer = 0.0;
+        self.flush_move_visuals(g);
+        if let Some(step) = self.resolve_alien_side_step(&g.data) {
+            self.play_ai_step(g, &step);
+        } else if self.phase == Phase::Alien {
+            self.start_player_turn(g);
         }
     }
 
@@ -2566,10 +2628,16 @@ impl Battle {
         }
         let start_xy = (self.units[idx].x, self.units[idx].y);
         let events = self.resolve_move(data, idx, path);
+        self.queue_move_visuals(idx, start_xy, &events);
+        events
+    }
+
+    /// Queues the walking picture and reaction shots of an already resolved move that began at `start_xy`.
+    fn queue_move_visuals(&mut self, idx: usize, start_xy: (f32, f32), events: &[MoveEvent]) {
         let mut steps = Vec::new();
         let mut reactions = Vec::new();
         let mut last_sq = (start_xy.0.round() as i32, start_xy.1.round() as i32);
-        for e in &events {
+        for e in events {
             match e {
                 MoveEvent::Step { to, .. } => {
                     last_sq = *to;
@@ -2590,7 +2658,6 @@ impl Battle {
             u.vis_reactions = reactions;
         }
         self.refresh_move_tiles();
-        events
     }
 
     pub(super) fn order_move(&mut self, g: &mut Game, idx: usize, gx: i32, gy: i32) {

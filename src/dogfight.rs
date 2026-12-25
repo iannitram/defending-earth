@@ -3,6 +3,13 @@ use macroquad::prelude::*;
 use crate::data::*;
 use crate::ui::{self, PANEL, PANEL_2, CYAN, CYAN_DIM, AMBER, TEXT, DIM, Btn, button, panel};
 use crate::{Game, Screen, Site, SiteKind, UfoKind};
+use crate::dice::Dice;
+
+/// Whether an interception shot connects: `accuracy` percent, so 100 always
+/// hits and 0 never does. Window-free, for both sides.
+fn shot_hits(dice: &mut Dice, who: &str, what: &'static str, accuracy: i32) -> bool {
+    dice.check(who, what, accuracy)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DogfightStance {
@@ -390,7 +397,7 @@ impl DogfightState {
                 let stance_div = (5 - stance_idx).max(1);
                 let effective_acc = (acc_half + (acc_half / stance_div) * 3).clamp(5, 100);
 
-                let hit = game.dice.range(&self.craft_name, "craft shot", 0, 100) < effective_acc;
+                let hit = shot_hits(&mut game.dice, &self.craft_name, "craft shot", effective_acc);
                 if hit {
                     game.audio.play_explosion();
                     let dmg_roll = game.dice.range(&self.craft_name, "craft damage", 0, dmg);
@@ -417,7 +424,7 @@ impl DogfightState {
                     self.add_log("SHOT MISSED TARGET.", DIM);
                 }
             } else {
-                let hit = game.dice.range(&self.ufo_name, "contact shot", 0, 100) > 40;
+                let hit = shot_hits(&mut game.dice, &self.ufo_name, "contact shot", acc);
                 if hit {
                     game.audio.play_explosion();
                     let dmg_roll = game.dice.range(&self.ufo_name, "contact damage", 0, self.ufo_weapon_damage).max(10);
@@ -794,5 +801,19 @@ pub fn draw(g: &mut Game) {
     df.render(g);
     if g.screen == Screen::Dogfight {
         g.dogfight = Some(df);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contact_shot_uses_craft_accuracy() {
+        let mut dice = Dice::from_seed(2027);
+        for _ in 0..1_000 {
+            assert!(shot_hits(&mut dice, "contact", "contact shot", 100));
+            assert!(!shot_hits(&mut dice, "contact", "contact shot", 0));
+        }
     }
 }

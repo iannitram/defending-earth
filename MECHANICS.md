@@ -552,12 +552,14 @@ Closing speed scales with the craft's speed ÷ 2000, between 0.6 and 2.5.
 
 Our shot: `half = accuracy ÷ 2`; effective accuracy =
 `half + (half ÷ divisor) × 3`, clamped 5–100, where the divisor is 4 for LONG
-SHOT, 3 for PRESS and 2 for CLOSE IN. It hits if `rand(100)` is below that.
+SHOT, 3 for PRESS and 2 for CLOSE IN. It is a percent check against that
+number: 100 always hits.
 Damage = `(rand(damage) + damage) ÷ 2`, at least 1. A contact brought to 0 by
 a single hit of 140 or more breaks up and leaves nothing; otherwise it comes
 down and a crash site is marked.
 
-Their shot hits when `rand(100) > 40`, for `rand(damage)`, at least 10.
+Their shot is a percent check against the firing craft's accuracy (table
+below): 100 always hits, 0 always misses. A hit does `rand(damage)`, at least 10.
 
 Reload time by weapon group, in seconds: gun pod and bolt cannon 0.35; cored
 lance and cav cannon 1.8; arc and pressure projectors 2.0; short-range missile

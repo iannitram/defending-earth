@@ -9,9 +9,9 @@ use crate::data::{Cat, GameData, Month, Soldier, tu_cost};
 use crate::debrief_ui::parse_seed_input;
 use crate::dice::{Dice, Roll};
 use crate::tactical::{
-    Battle, CoverKind, GroundShotEvent, HitVia, IncidentKind, MoveEvent, Phase, RADAR_SCAN_RADIUS,
+    AiStep, Battle, CoverKind, GroundShotEvent, HitVia, IncidentKind, MoveEvent, Phase, RADAR_SCAN_RADIUS,
     RADAR_SCAN_TU, ReachAction, ReachEvent, RoundOutcome, ShotEvent, ShotMode, Side, Struck, TH,
-    TW, ThrowEvent, TurnEvent, alien_def,
+    TW, ThrowEvent, TurnEvent,
 };
 use crate::{MissionSpec, make_soldier_with_dice, roll_alien_with_dice};
 
@@ -352,6 +352,19 @@ impl RoundEventCounter {
                 _ => {}
             }
         }
+    }
+
+    fn observe_ai_step(&mut self, step: &AiStep) {
+        self.observe_turn_events(&step.turns);
+        for e in &step.throws {
+            if let ThrowEvent::Thrown { explosion, .. } = e {
+                self.observe_explosions(explosion);
+            }
+        }
+        self.observe_moves(&step.moves);
+        self.observe_shots(&step.shots);
+        self.corpses_eaten += step.corpses_eaten.len() as u32;
+        self.observe_explosions(&step.explosions);
     }
 }
 
@@ -971,201 +984,6 @@ fn step_hearth_turn_headless(b: &mut Battle, data: &GameData, counter: &mut Roun
     }
 }
 
-/// Pure window-free alien AI step mirroring `Battle::update_ai` without the `0.40 s` screen pacing timer.
-pub fn step_alien_ai_headless(b: &mut Battle, data: &GameData) {
-    let mut dummy = RoundEventCounter::default();
-    step_alien_ai_with_counter(b, data, &mut dummy);
-}
-
-fn step_wild_ai_with_counter(b: &mut Battle, data: &GameData, counter: &mut RoundEventCounter) {
-    if b.phase != Phase::Alien {
-        return;
-    }
-    counter.wild_turns += 1;
-    let mut wi = 0usize;
-    while wi < b.units.len() {
-        if b.phase != Phase::Alien {
-            break;
-        }
-        if b.units[wi].alive && b.units[wi].side == Side::Wild && b.units[wi].tu > 0.0 {
-            let out = b.resolve_wild_unit_step(data, wi);
-            counter.observe_moves(&out.moves);
-            counter.observe_shots(&out.shots);
-            counter.corpses_eaten += out.corpses_eaten.len() as u32;
-            counter.observe_explosions(&out.explosions);
-            b.compute_visibility();
-            b.check_end();
-        }
-        wi += 1;
-    }
-}
-
-fn step_alien_ai_with_counter(b: &mut Battle, data: &GameData, counter: &mut RoundEventCounter) {
-    if b.phase != Phase::Alien {
-        return;
-    }
-    let unit_len = b.units.len();
-    for i in 0..unit_len {
-        if b.phase != Phase::Alien {
-            break;
-        }
-        if !b.units[i].alive || b.units[i].side != Side::Alien || b.units[i].tu <= 0.0 {
-            continue;
-        }
-        let creature_out = b.resolve_creature_ai_step(data, i);
-        if creature_out.handled {
-            counter.observe_moves(&creature_out.moves);
-            counter.observe_shots(&creature_out.shots);
-            counter.corpses_eaten += creature_out.corpses_eaten.len() as u32;
-            counter.observe_explosions(&creature_out.explosions);
-            b.compute_visibility();
-            b.check_end();
-            if i < b.units.len() && b.units[i].alive && b.units[i].side == Side::Alien && b.can_overwatch(data, i) {
-                b.units[i].overwatch = true;
-            }
-            continue;
-        }
-
-        let mut best: Option<(usize, f32)> = None;
-        for j in 0..b.units.len() {
-            if !matches!(b.units[j].side, Side::Player | Side::Wild) || !b.units[j].alive || b.units[j].status.buried {
-                continue;
-            }
-            let d = ((b.units[j].x - b.units[i].x).powi(2) + (b.units[j].y - b.units[i].y).powi(2)).sqrt();
-            if !b.los(
-                b.units[i].x.round() as i32,
-                b.units[i].y.round() as i32,
-                b.units[j].x.round() as i32,
-                b.units[j].y.round() as i32,
-            ) {
-                continue;
-            }
-            if best.map(|cur| d < cur.1).unwrap_or(true) {
-                best = Some((j, d));
-            }
-        }
-
-        let ak = alien_def(data, b.underwater, b.units[i].alien_kind as u8, b.mission.tier);
-        if let Some((ti, dist)) = best {
-            if b.units[i].psi_strength > 0 && b.units[i].psi_skill > 0 && b.units[i].tu >= 25.0 {
-                let rev = b.resolve_reach(data, i, ti, ReachAction::Rout);
-                if rev.iter().any(|e| matches!(e, ReachEvent::Rout { succeeded: true, .. })) {
-                    if b.can_overwatch(data, i) {
-                        b.units[i].overwatch = true;
-                    }
-                    continue;
-                }
-            }
-            if ak.melee > 0 && dist <= 1.7 {
-                let mev = b.resolve_melee(data, i, ti);
-                counter.observe_shots(&mev);
-                if mev.iter().any(|e| matches!(e, ShotEvent::Fired { .. })) {
-                    b.compute_visibility();
-                    b.check_end();
-                    if b.units[i].alive && b.can_overwatch(data, i) {
-                        b.units[i].overwatch = true;
-                    }
-                    continue;
-                }
-            }
-            if b.units[i].grenades > 0
-                && (3.5..=b.max_throw_range()).contains(&dist)
-                && b.units[i].tu >= (b.units[i].max_tu / 4.0).max(1.0)
-                && {
-                    let n = b.units[i].name.clone();
-                    b.dice.check(&n, "alien throws grenade", 50)
-                }
-            {
-                let (tx, ty) = (b.units[ti].x.round() as i32, b.units[ti].y.round() as i32);
-                let _ = b.resolve_throw(data, i, tx, ty, false);
-                b.check_end();
-                if b.units[i].alive && b.can_overwatch(data, i) {
-                    b.units[i].overwatch = true;
-                }
-                continue;
-            }
-            if dist > 1.6
-                && b.units[i].tu >= 12.0
-                && {
-                    let n = b.units[i].name.clone();
-                    b.dice.check(&n, "alien moves closer", 40)
-                }
-            {
-                let from = (b.units[i].x.round() as i32, b.units[i].y.round() as i32);
-                let path = b.path_toward(
-                    from,
-                    (b.units[ti].x.round() as i32, b.units[ti].y.round() as i32),
-                    b.units[i].tu * 0.6,
-                );
-                if !path.is_empty() {
-                    let steps: Vec<(i32, i32)> = path.into_iter().take(3).collect();
-                    let mev = b.resolve_move(data, i, &steps);
-                    counter.observe_moves(&mev);
-                    b.check_end();
-                    if b.units[i].alive && b.can_overwatch(data, i) {
-                        b.units[i].overwatch = true;
-                    }
-                    continue;
-                }
-            }
-            let n = b.units[i].name.clone();
-            if b.dice.check(&n, "alien fires", 78) {
-                let wd = &data.weapons[b.units[i].weapon];
-                let it = data.item(wd.game, wd.item);
-                let mode = if it.acc[1] > 0 {
-                    ShotMode::Snap
-                } else if it.acc[0] > 0 {
-                    ShotMode::Auto
-                } else {
-                    ShotMode::Aimed
-                };
-                let sev = b.resolve_shot(data, i, ti, mode);
-                counter.observe_shots(&sev);
-                if sev.iter().any(|e| matches!(e, ShotEvent::Fired { .. })) {
-                    b.compute_visibility();
-                    b.check_end();
-                }
-            }
-        } else {
-            let target = b
-                .units
-                .iter()
-                .filter(|u| u.side == Side::Player && u.alive)
-                .min_by(|a, c| {
-                    let da = (a.x - b.units[i].x).powi(2) + (a.y - b.units[i].y).powi(2);
-                    let dc = (c.x - b.units[i].x).powi(2) + (c.y - b.units[i].y).powi(2);
-                    da.partial_cmp(&dc).unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .map(|u| (u.x.round() as i32, u.y.round() as i32));
-            if let Some((tx, ty)) = target {
-                let from = (b.units[i].x.round() as i32, b.units[i].y.round() as i32);
-                let path = b.path_toward(from, (tx, ty), b.units[i].tu);
-                if !path.is_empty() {
-                    let steps: Vec<(i32, i32)> = path.into_iter().take(4).collect();
-                    let mev = b.resolve_move(data, i, &steps);
-                    counter.observe_moves(&mev);
-                    if !b.underwater && i < b.units.len() && b.units[i].alive && b.units[i].alien_kind == 1 {
-                        b.kite_mark_visible_target(i);
-                    }
-                    b.check_end();
-                }
-            }
-        }
-
-        if b.units[i].alive && b.can_overwatch(data, i) {
-            b.units[i].overwatch = true;
-        }
-    }
-
-    if b.phase == Phase::Alien {
-        for idx in 0..b.units.len() {
-            if b.units[idx].side == Side::Alien && b.units[idx].alive && b.can_overwatch(data, idx) {
-                b.units[idx].overwatch = true;
-            }
-        }
-    }
-}
-
 /// Runs one self-contained headless battle and returns both its summary metrics and logged `Roll`s.
 pub fn run_single_battle_headless(
     data: &GameData,
@@ -1202,28 +1020,16 @@ pub fn run_single_battle_headless(
             break;
         }
 
-        // Alien AI commands
-        step_alien_ai_with_counter(&mut b, data, &mut counter);
-        b.check_end();
+        // Aliens, then wild creatures: the same rule code as the windowed game (`update_ai`)
+        while let Some(step) = b.resolve_alien_side_step(data) {
+            counter.observe_ai_step(&step);
+            b.check_end();
+            if step.wild_turn_started && b.phase == Phase::Alien && b.alive_wild() > 0 {
+                counter.wild_turns += 1;
+            }
+        }
         if matches!(b.phase, Phase::Victory | Phase::Defeat) {
             break;
-        }
-
-        // Wild sub-turn (broken-spike Mauls and Cinders hunt nearest non-Wild living unit)
-        if b.has_wild_turn_units() {
-            let wev = b.resolve_turn_start(Side::Wild);
-            counter.observe_turn_events(&wev);
-            b.check_end();
-            if matches!(b.phase, Phase::Victory | Phase::Defeat) {
-                break;
-            }
-            if b.alive_wild() > 0 {
-                step_wild_ai_with_counter(&mut b, data, &mut counter);
-                b.check_end();
-                if matches!(b.phase, Phase::Victory | Phase::Defeat) {
-                    break;
-                }
-            }
         }
 
         if b.turn >= max_turns {

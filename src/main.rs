@@ -490,6 +490,8 @@ pub struct Game {
     pub date: Date,
     pub speed: usize,
     pub paused: bool,
+    /// The part of a campaign minute not yet added to the clock.
+    pub clock_carry: f32,
     pub funds: i64,
     pub score: i32,
     pub missions_won: u32,
@@ -608,6 +610,16 @@ fn clock_seed() -> u64 {
 
 const SPEEDS: [i32; 5] = [1, 4, 12, 60, 240];
 const SPEED_LABEL: [&str; 5] = ["1", "2", "3", "4", "5"];
+/// Slack for float rounding, so sixty frames of 1/60 second make a whole minute, not 0.999998.
+const CLOCK_ROUNDING: f32 = 0.001; // float slack only; not a tuning number
+
+/// Whole campaign minutes to add this frame. The fraction left over stays in `carry`.
+fn clock_minutes(carry: &mut f32, dt: f32, speed: i32) -> i32 {
+    *carry += dt * speed as f32;
+    let mins = (*carry + CLOCK_ROUNDING).floor() as i32;
+    *carry -= mins as f32;
+    mins
+}
 
 impl Game {
     pub fn new(data: GameData, ui: Ui, audio: audio::SoundEffects) -> Self {
@@ -619,7 +631,7 @@ impl Game {
             data, campaign_seed: 0, dice: Dice::from_seed(0), fx: Rng::new(0), battles_started: 0, last_roll_log: Vec::new(), last_incidents: Vec::new(), ui, audio, globe,
             screen: Screen::Title,
             date: Date::new(),
-            speed: 1, paused: true,
+            speed: 1, paused: true, clock_carry: 0.0,
             funds: 6_000_000, score: 0,
             missions_won: 0, water_missions: 0, water_unlocked: false,
             campaign_type: 0,
@@ -689,6 +701,7 @@ impl Game {
         self.log.clear();
         self.speed = 1;
         self.paused = false;
+        self.clock_carry = 0.0;
         self.funds = 6_000_000;
         self.score = 0;
         self.missions_won = 0;
@@ -1678,7 +1691,7 @@ impl Game {
         }
         // ---- situation map time
         if !self.paused && self.screen == Screen::SituationMap {
-            let mins = (dt * SPEEDS[self.speed] as f32) as i32;
+            let mins = clock_minutes(&mut self.clock_carry, dt, SPEEDS[self.speed]);
             if mins > 0 {
                 self.date.add_minutes(mins);
                 self.spawn_timer -= mins;
@@ -3566,6 +3579,26 @@ pub(crate) fn run_monthly_review(
 #[cfg(test)]
 mod campaign_tests {
     use super::*;
+
+    #[test]
+    fn clock_minutes_keeps_fractions() {
+        let mut carry = 0.0;
+        let total: i32 = (0..600).map(|_| clock_minutes(&mut carry, 1.0 / 60.0, 1)).sum();
+        assert_eq!(total, 10);
+    }
+
+    #[test]
+    fn clock_minutes_is_frame_rate_independent() {
+        for speed in SPEEDS {
+            let totals = [30, 60, 180].map(|fps| {
+                let mut carry = 0.0;
+                (0..fps * 10).map(|_| clock_minutes(&mut carry, 1.0 / fps as f32, speed)).sum::<i32>()
+            });
+            let (low, high) = (totals.iter().min().unwrap(), totals.iter().max().unwrap());
+            assert!(high - low <= 1, "speed {speed}: {totals:?}");
+            assert!((low - speed * 10).abs() <= 1, "speed {speed}: {totals:?}");
+        }
+    }
 
     #[test]
     fn monthly_tick_pact_signing_records_negative_delta_then_zero_thereafter() {

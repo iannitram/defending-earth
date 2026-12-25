@@ -3104,7 +3104,7 @@
     {
       "name": "craft hit chance",
       "group": "interception",
-      "value": "clamp(acc/2 + ((acc/2) / (5 - stance)) * 3, 5, 100); stance 1 LONG SHOT, 2 PRESS, 3 CLOSE IN",
+      "value": "clamp(acc/2 + ((acc/2) / (5 - stance)) * 3, 5, 100); stance 1 LONG SHOT, 2 PRESS, 3 CLOSE IN; rolled as a percent check, 100 always hits",
       "unit": "formula",
       "source": "src/dogfight.rs update_combat"
     },
@@ -3125,7 +3125,7 @@
     {
       "name": "enemy hit chance",
       "group": "interception",
-      "value": "rand(100) > 40",
+      "value": "percent check against the firing enemy craft's accuracy; 100 always hits, 0 always misses",
       "unit": "formula",
       "source": "src/dogfight.rs update_combat"
     },
