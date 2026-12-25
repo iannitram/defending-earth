@@ -1,42 +1,2471 @@
 # DEFENDING EARTH — ROADMAP
 
-Working draft 5, 2026-12-17. Companions: `ART_BIBLE.md` (look), `LORE.md`
-(story), `NAMES.md` (every name in the game), `STATUS.md` (where the work
-stands right now), `HANDOFF.md` (next swarm waves), `DESIGN_AUDIT.md` (2026-12-17
-code and roadmap audit).
+Working draft 6, 2026-12-24; rule sheets added 2026-12-25. Rewritten after a full audit of the code
+against this file, `CODE_MAP.md`, `STATUS.md`, `MECHANICS.md` and `LORE.md`.
+Audited at commit `de28d23`.
 
-## Where we are
+Companions: `STATUS.md` (where the work stands), `CODE_MAP.md` (where things
+are in the code), `LORE.md` (every decision), `NAMES.md` (every name),
+`ART_BIBLE.md` (the look), `ROADMAP_ARCHIVE.md` (finished work orders and
+old schedules, kept for the record).
 
-A working single-player squad-tactics game in Rust (macroquad): globe, base,
-research, interception, 26×26 tactical battles, two campaigns (surface and
-underwater). As of 0.9 its names, creature roster, item tables and data are
-this project's own (listed in `NAMES.md`). The core rules (time units,
-reaction fire, morale, line of sight, smoke and fire) stay. Some rule
-formulas and starting values are placeholders that play as written today
-and are marked "under review for 2.0" in `MECHANICS.md`.
+This file has four parts:
 
-Version 0.9 is done. Inside 1.0, graphics phases 1 and 2 of 9 are done
-(lighting, time of day, weather, biomes, seasons). Graphics phase 3 is under
-way: weapon-mounted flashlights (`G1`) and both flares (`G2`, hand flare and
-parachute sky flare) are built and committed in drawing code; fire (`G3`),
-the taker's yellow-green Glow (`G4`), and the three Poly Haven sky photographs
-(`G5`) remain. In the game systems track, Package 0 step 1 (logged dice and
-unified shot odds) and battle-rules Slice 1 (window-free shooting, cover hits,
-strays, scenery damage, friendly-fire incidents, and the 50 to 150 percent
-damage roll) are built and committed on `main`.
+1. **How to take the next wave.** The rules for whoever does the work.
+2. **What the audit found.** The true state of the build.
+3. **The wave queue and the wave cards.** The work, in order. Each card is
+   one self-contained job.
+4. **Reference.** The long-term plan the cards are cut from: versions,
+   graphics phases, the design catalogue, the systems packages, the open
+   questions, the ideas list.
 
-There are now two lists of work, side by side:
-- **The graphics pass** (phases 1 to 9): how the game looks.
-- **The game systems track** (package 0 and packages 1 to 10, added
-  2026-11-13): the rules and records behind the lore decisions in `LORE.md`.
-  It has its own section further down, after the versions. It was revised the
-  same day for the third lore session, which added package 10, the soldier
-  pool. Package 0, the test bench, was added after that and comes first.
+---
 
-Words changed on screen today: the structure material is SPINE, the power
-material is GLOW, "Psi" is REACH, the Derived Battery is the BREACHER
-BATTERY, the Heron is a twin-rotor transport helicopter, and the land war
-ends on the far side of the Moon. Names inside the code were left alone.
+## Part 1. How to take the next wave
+
+A **wave** is one job, small enough to finish and check in one sitting. A
+**card** is the write-up of a wave: what to change, where, and how to prove
+it is done.
+
+### Steps
+
+1. Open the **wave queue** (Part 3). Take the first row whose status is
+   `READY` and whose lane you are allowed to do (lanes are below).
+2. Read that wave's card. Read nothing else in this file unless the card
+   points to it. Then read the files named under "Read first".
+3. Find each place by **symbol name**, not by line number:
+   `grep -n "fn resolve_move" src/tactical/actions.rs`. Line numbers on the
+   cards were right at commit `de28d23` and drift as the code moves. If a
+   symbol is not found, stop and report. Do not guess.
+4. Make only the changes listed. Write only the files listed.
+5. Run the **gate** (below).
+6. Update the docs the card lists. Then change the wave's row in the queue
+   from `READY` to `DONE <date>`, and add one dated line to `STATUS.md`.
+7. End with the report described under "How to finish".
+
+### Rules for every wave
+
+- **Do not ask questions.** If the card does not cover a choice that changes
+  a rule, a name or a look, stop. Change nothing further. Start your report
+  with `UNDECIDED:` and state the question. Small technical choices
+  (variable names, helper functions) are yours.
+- **Do not invent lore, rules or names.** Every on-screen name is in
+  `NAMES.md`. Every rule is in `LORE.md` or on the card.
+- **Never launch the game window.** `--self-test`, `--demo`, `--screenshot`
+  and plain launches open a window on the owner's screen. Only the lead
+  runs those. `--bench` and `cargo test` open no window and are yours.
+- **Never commit, push, or touch git.** The lead does that when the owner
+  asks.
+- **Fixed-order tables.** Rows may be renamed. Rows may never be reordered,
+  inserted in the middle, or removed. New rows go at the end. The tables and
+  their free slots are listed in Part 2.
+- **The repository is public.** No real names, photos, pool data, save
+  files, keys or passwords in any file.
+- **Keep the engine** (Rust, macroquad 0.4). The draw-call buffer in
+  `src/main.rs` (`gl_set_drawcall_buffer_capacity`) stays at or below
+  65,535.
+- **New numbers are named constants** with a comment `// to settle (bench)`.
+  Never a bare number inside a rule.
+- **New dice.** A new roll in an existing battle path shifts every later
+  roll. A card says when that is expected. If it does not say so, the bench
+  baseline must not change.
+
+### Lanes
+
+| Lane | Who may do it | What it is |
+|---|---|---|
+| `code` | Any model that can pass the gate | Rules, records, file handling, tests. Checked by building and testing |
+| `docs` | Any model | Keeping documents in step. Checked by reading |
+| `eye` | Fable only | Anything judged by looking: models, textures, motion, shaders, screen layouts, screenshots |
+| `owner` | The owner, asked by Fable | A design or lore decision. Asked as a question round |
+
+A local model takes `code` and `docs` waves only.
+
+### The gate (run after every `code` wave)
+
+```bash
+cargo build --release --all-targets          # must end with 0 warnings
+cargo test --release                         # every test passes
+./target/release/defending_earth --bench 6 --seed 2027 > /tmp/bench_now.txt
+diff /tmp/bench_now.txt checks/bench_6_seed2027.txt   # no output = same
+```
+
+- **Test count** at `de28d23` is 117. It only goes up.
+- **The bench baseline** is `checks/bench_6_seed2027.txt` (1,121 logged
+  rolls). If a card says "bench drift: expected", re-make that file on
+  purpose, and say in your report which lines moved and why. If the card
+  says "bench drift: none" and the diff shows anything, the wave is wrong.
+- **The self-test** needs a window, so the lead runs it:
+  `./target/release/defending_earth --self-test /tmp/selftest_result.json`.
+  Each card says whether the self-test is at risk. Never point it at a file
+  in `checks/`.
+- **No C linker on the host.** On the owner's machine the host has no `cc`,
+  so `cargo` fails there with "linker `cc` not found". Run the same
+  commands inside a container that has one, for example:
+  `distrobox enter craft-build -- bash -lc 'cd "<project folder>" && cargo test --release'`.
+
+### How to finish
+
+End with a short plain report:
+1. `DONE`, `PARTLY DONE` or `UNDECIDED:` on the first line.
+2. Every file you changed, one per line.
+3. The gate output: warning count, test count, bench diff result.
+4. The three weakest things in the result.
+5. Anything the lead or the owner must decide.
+
+### Words used on the cards
+
+- **Anchor:** a named function, struct or constant where a change goes.
+- **Window-free:** code that takes `&GameData` and the `Battle`, not
+  `&mut Game`, so it runs in the bench with no window.
+- **Plumbing:** adding a field or a path with no change in behaviour.
+- **Drift:** a change in the bench baseline or the self-test result.
+- **Named value:** a constant with a name, kept in one place, so the bench
+  can change it.
+
+---
+
+## Part 2. What the audit found (2026-12-24)
+
+Checked by building, testing and reading the code. Build: 0 warnings. Tests:
+117 pass. Bench: `--bench 6 --seed 2027` gives 1,121 logged rolls, the same
+on every run.
+
+### The headline
+
+The documents had fallen behind the code, in both directions.
+
+- **This roadmap was a week behind.** It still listed Waves 2 to 7 as
+  future work. All of them were merged on 2026-12-18.
+- **`STATUS.md` claims more than is built.** Several things it calls built
+  are stored and shown but have no effect in play. They are listed below.
+- **`CODE_MAP.md` points to the wrong places.** About 175 of 218 line
+  references are wrong, mostly because `tactical.rs` was split into
+  `src/tactical/{actions,scene,lighting,hud}.rs`. Its second half still
+  says "none of it is built" about things that are built.
+
+### Built and working
+
+| Area | What works | Where |
+|---|---|---|
+| Dice | Seeded, logged rule dice; one battle stream per battle | `src/dice.rs` |
+| Shot rules | One odds rule for shown and rolled; cover, strays, friendly fire, 50 to 150 percent damage | `resolve_shot`, `fly_stray` in `src/tactical/actions.rs`; `shot_detail`, `aim_odds` in `src/tactical.rs` |
+| Movement | 8-direction paths, matching highlight, symmetric OVERWATCH | `resolve_move`, `can_overwatch` in `actions.rs`; `reachable`, `path_to` in `tactical.rs` |
+| Turn start | Bleed, fire, choke, morale, panic, with no window | `resolve_turn_start` in `tactical.rs` |
+| Reach, blasts, throws | One shared Reach roll; blasts and thrown items return events | `resolve_reach`, `resolve_explosion`, `resolve_throw`, `resolve_ground_shot` in `actions.rs` |
+| Losing a soldier alive | Knocked out is not dead; WITHDRAW; lost soldiers are recorded | `is_stun_knockout`, `resolve_withdraw`, `resolve_post_battle_outcome`; `apply_post_battle_outcome_to_roster` in `main.rs` |
+| Records | Missions, panics, kills by kind, wounds, rest days | `SoldierHistory` in `src/data.rs` |
+| Weapons and loot | SHOTGUN, KNIFE, SLAG; loot read from the battlefield | `resolve_melee`, `BattleLoot` |
+| Base | MESS HALL, SCRUB ROOM, REFUGEE QUARTERS; soldier meals; infection; low-risk sabotage | `run_daily_hunger_and_wounds`, `run_daily_scrub_and_infection` in `main.rs` |
+| Creatures | Bloat burst and choke; Kite mark and daze; Lash indirect shot; Gorger buried, erupt, radar SCAN; Maul magma, eating, spike, going wild; Cinder birth, fire trail, growth | `resolve_creature_ai_step`, `resolve_wild_unit_step` in `actions.rs` |
+| Soldier pool | Player file outside the repository; screen; typing; arrival | `src/pool.rs` |
+| Bench | Battles with no window; text and JSON report | `src/bench.rs` |
+| Debrief | ROLL LOG; CAMPAIGN SEED bar | `src/debrief_ui.rs` |
+| Graphics | Phases 1 to 3 as looks; lamp arbitration | `src/gfx.rs`, `src/fx_lights.rs`, `src/tactical/lighting.rs` |
+| Model file format | Reader, writer, checker for `.dem` | `src/model.rs` (not yet used by the game) |
+
+### Stored and shown, but with no effect in play
+
+`STATUS.md` lists each of these as built. Each needs a wave before it does
+anything.
+
+| Thing | What is true | Wave |
+|---|---|---|
+| Strengths (8) and fears (6) | Dealt and stored. No rule reads any of them. `apply_fear_turn_hook` is an empty function | W27, then W28 and W29 |
+| Hidden until seen | The "seen" marks are only ever set in a test. Every soldier's file shows UNKNOWN for ever | W27 |
+| Earned traits (7) | Checked after each battle and listed. They change nothing in battle | W29 |
+| Citations (4) | Unlocked and listed in the book. None of the four abilities is built | W36 |
+| Bonds | Do not exist. `apply_bond_turn_hook` is an empty function | W37 |
+| SCOUT and OVERWATCH ribbons | Guessed from stand-ins (smoke used, reaction stat), not counted from events | W30 |
+| Ribbon pace | Level 5 can be reached in 5 battles. The plan says it should take the whole campaign | W30 |
+| Glow pools | Drawn and paid out as loot, but nothing in the rules ever makes one. Always zero | W43 |
+| `melt` and `work_turns` | Fields exist. Nothing sets them | W43, W44 |
+| Civilians | The side, the drawing and the safety rules exist. Nothing ever places one on a map | W42 |
+| Alien "Take" | Only the player can use it. The alien side never does, so a soldier can never be "read" | W40 |
+| REFUGEE QUARTERS, REFUGEE RATIONS | Capacity is displayed. Nothing uses either | W48 to W51 |
+| High infection | Sets a flag nothing reads. High risk is safer than low risk today | W53 |
+| Real fire in a battle | Still drawn as the old orange boxes. The new fire look only shows with `--fx fire` | W60 |
+| Flares | Drawing only, behind `--fx`. No item, no throw | W61 |
+| Taker and builder | A stat row each. They fight like any animal | W43, W44 |
+
+### Bugs found by the audit
+
+| Bug | Where | Wave |
+|---|---|---|
+| The campaign clock throws away fractions of a minute each frame. At the three slowest speeds time barely moves or does not move, and the speed of time depends on frame rate | `Game::update` in `src/main.rs`, the line `let mins = (dt * SPEEDS[self.speed] as f32) as i32;` | W09 |
+| Enemy craft hit on a flat roll, ignoring their accuracy number. The fourth session decided otherwise | `update_combat` in `src/dogfight.rs`, the roll labelled `"contact shot"` | W10 |
+| The bench runs its own copy of the general alien AI. This file's own rule is "never a copy" | `step_alien_ai_with_counter` in `src/bench.rs` against `update_ai` in `actions.rs` | W11 |
+| The alien turn still waits on a frame timer | `update_ai` and `Battle.alien_timer` | W12 |
+| Enemies are drawn on squares the squad cannot see, and can be shot at | the unit loop in `build_scene` (`src/tactical/scene.rs`); `handle_input` in `actions.rs` | W13 |
+| A Lash listed before the Kite never gets a mark to use, because marks are wiped at the start of the alien turn | `resolve_turn_start` in `tactical.rs` | W38 |
+| Every survivor gets ribbon credit for each capture, not the soldier who made it | `award_post_battle_ribbons` in `main.rs` | W30 |
+| Ribbon counting matches soldiers by name, so two soldiers with one name would be mixed | same function | W30 |
+| Breaking the last Maul's spike wins the battle at once, because wild units do not count | `check_end` in `actions.rs` | W39 (question 11) |
+| `examples/lightlab.rs` still uses a 1.65 m square | `const TILE` in that file | W08 |
+
+### Missing from the roadmap until now
+
+None of these had a package, a phase or a wave. All are needed for 1.0.
+
+| # | Missing thing | Why it matters | Wave |
+|---|---|---|---|
+| 1 | **A way to lose the campaign.** `game_over` is only ever set on a win. The "Earth has fallen" text cannot be reached | A game needs a losing condition | W54 (question 74) |
+| 2 | **A way to train Reach.** Every recruit starts with Reach skill 0 and nothing raises it. The player's Reach buttons can never be used in a campaign. The REACH WING does nothing | A whole research line and a building are dead | W55 (question 75) |
+| 3 | **Armour and weapons drawn from stock.** Armour is picked by how many missions are won, not by what the workshop made. There is no armour picker. Weapons are offered by missions won, not by what is in the stores | Workshop output has no use. Refugee harnesses (package 6) cannot be issued | W47 (question 76) |
+| 4 | **Healing another soldier.** The trauma kit only treats its user | The MEDIC ribbon and the GUARDIAN citation depend on it | W31 |
+| 5 | **Waking and carrying the unconscious.** Decided in package 1a-2, never built | A knocked-out soldier inside the craft is still left behind | W32 (question 80) |
+| 6 | **Things lying on the ground.** No dropped weapon or kit exists in a battle | The Maul "eats dropped kit". Dropping a weapon on panic. Picking up a fallen friend's rifle | W45 (question 81) |
+| 7 | **Doors.** The map has gaps in walls, not doors | BREACHER's rule is "the first shot after going through a door" | W36 (question 86) |
+| 8 | **A map builder that reads the mission.** `gen_map` uses only the biome and the seed. A raid, a crash and the final mission get the same layout, always 26 by 26 | Package 5b, package 8 and the map recipes all need it | W52 |
+| 9 | **The model path into the game.** The loader exists and nothing calls it. The exporter cannot fit seven of the eight creature models inside the vertex limit, and has no command line for a real model | Nothing from phases 4 to 9 can reach the screen | W62 to W66 |
+| 10 | **Low-detail game models.** The Blender creatures are 23,000 to 36,000 triangles. The game needs about 1,500 to 3,500 each | Same | W65 |
+| 11 | **Connecting real battle state to the phase 3 looks.** Fire and flares | See above | W60, W61 |
+| 12 | **An options screen.** No volume, no full screen switch, no key list, no way back to the title from a battle | Needed before anyone else plays it | W56 (question 82) |
+| 13 | **Controller play.** No gamepad code at all. The owner's own machine is a handheld | Same | W57 (question 82) |
+| 14 | **Music.** Every sound is generated in code and there is no music | Same | W58 (question 83) |
+| 15 | **Teaching the player.** No first-mission guidance of any kind | Same | W59 (question 84) |
+| 16 | **Automatic checks on every push.** No CI. The gate is run by hand | Seven waves merged in one day with only a hand-run gate | W15 |
+| 17 | **A licence file.** The repository is public and has none | Others cannot tell what they may do with it | question 85 |
+| 18 | **How the alien side knows where the squad is.** With nobody in sight, each alien walks straight at the nearest soldier | Stealth, GHOST and the SCOUT ribbon mean nothing while the enemy always knows | question 78 |
+| 19 | **A written rule sheet per creature and per trait** (first three rounds held 2026-12-24). Package 4 says Fable writes one with the owner where the lore leaves a gap. None exists, so the code filled the gaps with its own numbers marked "to settle" | A local model cannot build the taker from the lore text alone | W41 |
+
+### Fixed-order tables (checked 2026-12-24)
+
+| Table | Where | Length | Free or reserved |
+|---|---|---|---|
+| Land items `SURFACE_ITEMS` | `src/data.rs` | 80 slots, 55 used | Free: 11, 14, 15, 21, 27, 29 to 33, 40 to 49, 75 to 79. Reserved: 58, 69. **Slot 74 is SLAG** (older text calls it free) |
+| Sea items `WATER_ITEMS` | `src/data.rs` | 80 slots, 51 used | Free: 6, 7, 10, 11, 14, 15, 20, 22, 23, 27, 30 to 33, 40, 41, 44 to 46, 59, 60, 70, 71, 74 to 79 |
+| Weapon list | `GameData::load` in `src/data.rs` | 34 rows (0 to 33) | Add at the end only. 30 and 31 are the two NATURAL WEAPON rows; index 30 is also written as a bare number where a Cinder is born in `tactical.rs` |
+| Creature kinds | `alien_def` in `src/tactical/actions.rs` | Land 0 to 10, sea 0 to 8 | Land 8 is reserved (the old Trestle). Kind 11 is free. An unknown kind silently becomes a Tender |
+| Armour `ARMORS` | `src/data.rs` | exactly 6 | 0 to 2 land, 3 to 5 dive. The count is in the type |
+| Buildings `FACILITY_CATALOG` | `src/data.rs` | exactly 20 | The count is in the type |
+| Land research `RESEARCH_SURFACE` | `src/data.rs` | exactly 21 | The count is in the type. Ids are keys |
+| Sea research `RESEARCH_WATER` | `src/data.rs` | exactly 20 | Same |
+| Workshop `WORKSHOP_BLUEPRINTS` | `src/data.rs` | exactly 14 | Same. Found by id |
+
+Corpse and captive items are found by name through `corpse_item_name` in
+`src/tactical.rs`. There is no `50 + kind` arithmetic left in the code, so
+the old warning about kind 11 colliding with slots 61 and 72 no longer
+applies. `corpse_item_name` returns nothing for kind 11.
+
+---
+
+## Part 3. The wave queue
+
+Waves 1 to 7 are done (see `STATUS.md`). The queue starts at wave 8.
+
+**Status words.** `READY`: can start now. `AFTER Wnn`: ready once that wave
+is done. `ASK Qnn`: waits for the owner's answer to that numbered question
+(the questions are in Part 4, "Still to decide"). `SHEET`: waits for a rule
+sheet (wave W41). `EYE`: Fable does it and judges it by looking.
+
+Take them from the top. Waves in different stages can run side by side when
+they touch different files; the card's "Files you may write" says which.
+
+### Stage A. Make the documents and the checks true
+
+| Wave | What | Lane | Size | Status |
+|---|---|---|---|---|
+| W08 | Bring `CODE_MAP.md`, `STATUS.md`, `MECHANICS.md` and the briefs list in step with the code | docs | medium | READY |
+| W09 | The campaign clock keeps its fractions | code | small | DONE 2026-12-25 |
+| W10 | Enemy craft hit by their accuracy | code | small | DONE 2026-12-25 |
+| W11 | One alien AI: delete the bench's copy | code | medium | DONE 2026-12-25 |
+| W12 | The alien turn resolves at once; the picture paces it | code | medium | AFTER W11 |
+| W13 | Unseen enemies are not drawn and cannot be targeted | code | small | READY |
+| W14 | Bench reports: shown against rolled, and event coverage | code | medium | READY |
+| W15 | Automatic build and test on every push | code | small | READY |
+| W16 | Three scripted skill levels in the bench | code | medium | AFTER W11 |
+
+### Stage B. Finish package 0: campaign state, saves, campaign bench
+
+| Wave | What | Lane | Size | Status |
+|---|---|---|---|---|
+| W17 | A mission goal field (no change in play) | code | small | READY |
+| W18 | Enemy units stop pointing at soldier 0 | code | small | READY |
+| W19 | Separate dice for world, recruits, crews and spotting | code | medium | AFTER W09 |
+| W20 | Pull campaign state out of `Game` | code | large | AFTER W19 |
+| W21 | Campaign actions out of the drawing code | code | large | AFTER W20 |
+| W22 | The campaign runs with no window | code | medium | AFTER W21 |
+| W23 | The save file | code | medium | AFTER W20 |
+| W24 | Save and load screens, autosave | eye, then code | medium | AFTER W23, ASK Q33 |
+| W25 | IRON MAN MODE and FIXED DICE | code | medium | AFTER W24 |
+| W26 | The campaign bench and agent play | code | medium | AFTER W22, W16 |
+
+### Stage C. Soldiers (package 3 and the gaps in package 1)
+
+| Wave | What | Lane | Size | Status |
+|---|---|---|---|---|
+| W27 | Traits travel into the battle and can be revealed | code | medium | READY |
+| W28 | The four land fears bite | code | medium | AFTER W27, ASK Q20 Q70 Q13 |
+| W29 | The eight strengths and the earned traits take effect | code | large | AFTER W27 |
+| W30 | Ribbons count real events; pace set with the bench | code | medium | READY |
+| W31 | Heal another soldier | code | small | READY |
+| W32 | Wake and carry the unconscious | code | medium | ASK Q80 |
+| W33 | The pool keeps a service record | code | small | READY |
+| W34 | The battle screen shows the worn portrait | code | small | READY |
+| W35 | Shielding is noticed and recorded | code | small | READY |
+| W36 | The four citations take effect | code | large | AFTER W31, ASK Q36 Q86 |
+| W37 | Bonds, the partner-loss roll, friendly-fire after-effects, moment of the battle, footprints | code | large | ASK Q41 Q42 Q43 Q50 Q59 Q37 |
+
+### Stage D. Creatures and sides (package 4 and the gaps in package 1)
+
+| Wave | What | Lane | Size | Status |
+|---|---|---|---|---|
+| W38 | The Kite's mark lasts while the Kite can see | code | small | READY |
+| W39 | Whether wild units hold a battle open | code | small | ASK Q11 |
+| W40 | The alien side can take a soldier | code | medium | READY |
+| W41 | Rule sheets: taker, builder, strengths, earned traits, taking a soldier, close attacks | owner | 3 question rounds | DONE 2026-12-25 (`LORE.md`, eleventh session) |
+| W42 | Civilians on the battlefield | code | medium | ASK Q77 |
+| W43 | The taker: spit, pools, melting, spray, core | code | large | READY; civilian part AFTER W42 |
+| W44 | The builder: repair, cover, build a taker, core | code | medium | AFTER W43 |
+| W45 | Things on the ground; the Maul eats kit | code | medium | ASK Q81 |
+| W46 | Gorger: drag below, and the spotting check | code | medium | drag READY; spotting ASK Q4 Q69 |
+| W47 | Armour and weapons come from stock | code | medium | ASK Q76 |
+| — | Units larger than one square (the "Step B" in the reference) | code | large | ASK Q64 |
+| — | Darkness and sight (fourth-session fix) | code | medium | ASK Q29 Q30 |
+| W67 | Each close-fighting creature gets its own attack | code | small | READY |
+
+### Stage E. Refugees, base, missions, the ending (packages 5 to 8)
+
+| Wave | What | Lane | Size | Status |
+|---|---|---|---|---|
+| W48 | A species on every soldier; units drawn by kind (no change in play) | code | medium | READY |
+| W49 | "No weapon" becomes a real value | code | medium | AFTER W48 |
+| W50 | Freeing a captive | code | medium | AFTER W48, ASK Q15 |
+| W51 | Regent, Tender and Lash rules; harnesses; refugee meals | code | large | AFTER W49 W50 W47, ASK Q22 Q7 Q5 |
+| W52 | The map builder takes a plan | code | medium | READY |
+| W53 | The base-interior map and the battle that starts inside | code | large | AFTER W52 |
+| W54 | Losing the campaign | code | small | ASK Q74 |
+| W55 | Training Reach | code | small | ASK Q75 |
+| — | Signposts and the human worker (package 7) | code | large | AFTER W40 W42 W53, ASK Q23 Q8 Q72 Q18 |
+| — | The Moon finale (package 8) | code and eye | large | after package 7, ASK Q9 Q16 |
+
+The two rows without a number are cut into cards when their questions are
+answered. Their design is in Part 4.
+
+### Stage F. Things every finished game needs
+
+| Wave | What | Lane | Size | Status |
+|---|---|---|---|---|
+| W56 | Options screen and leaving a battle | eye, then code | medium | ASK Q82 |
+| W57 | Controller play | code | medium | ASK Q82 |
+| W58 | Music | eye | to measure | ASK Q83 |
+| W59 | Teaching the player | eye | to measure | ASK Q84 |
+
+### Stage G. Graphics and assets
+
+| Wave | What | Lane | Size | Status |
+|---|---|---|---|---|
+| W60 | Real battle fire uses the phase 3 fire | eye | small | READY |
+| W61 | Flares become things soldiers carry and throw | code, then eye | medium | ASK Q62 Q63 |
+| W62 | The exporter: shared corners and a command line | code | medium | READY |
+| W63 | First model on the battlefield (the Cinder) | eye | medium | AFTER W62 |
+| W64 | The map is built once, not every frame | eye | medium | READY |
+| W65 | Low-detail game models and baked surfaces | eye | large | AFTER W63, ASK Q65 Q66 |
+| W66 | Bending models: the animation system | eye | large | AFTER W65 |
+| P1 | Fetch the CC0 human base mesh | code | small | READY (needs network) |
+| C09, C10 | Taker and builder models | eye | medium each | READY |
+| H1, H2 | Soldier kit; the head from sliders | eye | medium each | AFTER P1 |
+| H3, R2 | Portrait stages; dress uniform | eye | medium each | AFTER H2 |
+| S1 | Size checks for the soldier, taker and builder | code | small | AFTER C09 C10 H1 |
+
+P1, C09, C10, H1, H2, H3, R2 and S1 already have full briefs in
+`docs/briefs/`. Run them from there. Graphics phases 5 to 9 beyond these
+waves are in Part 4 and are cut into cards once W66 is done.
+
+---
+
+## The wave cards
+
+Every card uses the same headings. "Bench drift" and "Self-test" say what
+the gate should show.
+
+---
+
+### W08. Bring the documents in step with the code
+
+**Lane:** docs. **Size:** medium. **Status:** READY.
+
+**Why.** About 175 of 218 line references in `CODE_MAP.md` are wrong, and
+its second half calls built things unbuilt. A model that trusts it is sent
+to the wrong file.
+
+**Files you may write.** `docs/CODE_MAP.md`, `docs/STATUS.md`,
+`docs/HANDOFF.md`, `docs/DESIGN_AUDIT.md`, `docs/briefs/README.md`,
+`MECHANICS.md`, `mechanics.json`, `tools/symbols.sh` (new),
+`docs/SYMBOLS.md` (new, generated), `examples/lightlab.rs` (one constant),
+and comments only in `src/main.rs` and `src/fx_lights.rs`.
+
+**Change.**
+1. Write `tools/symbols.sh`. It prints, for every file in `src/` and
+   `examples/`, each line that starts a function, struct, enum, constant or
+   test module, with its line number. One command is enough:
+   `grep -n -E "^\s*(pub(\([a-z]+\))? )?(fn|struct|enum|const|static|mod|impl) " <file>`.
+   It writes the result to `docs/SYMBOLS.md` under one heading per file,
+   with the commit id and date at the top. This file is re-made after every
+   wave, so line numbers are never typed by hand again.
+2. `CODE_MAP.md`, "Source files" table: correct the line counts
+   (`wc -l src/*.rs src/tactical/*.rs examples/*.rs`).
+3. `CODE_MAP.md`, "tactical.rs in detail" and the line-numbered parts of
+   "gfx.rs in detail": replace every typed line number with the symbol name
+   and its file. Regroup the tactical section under five headings, one per
+   file: `tactical.rs` (types, sight, paths, turn start), `actions.rs`
+   (shooting, melee, Reach, blasts, AI, movement, input, end of battle),
+   `scene.rs` (mesh builder and all 3D drawing), `lighting.rs` (flashlights,
+   flares), `hud.rs` (frame order and 2D).
+4. `CODE_MAP.md`, "Commands": add `cargo test --release`, the `--bench`
+   flags (`--bench [N]`, `--seed`, `--bench-tier`, `--bench-sea`,
+   `--bench-max-turns`, `--bench-out`) and `--give-slag <N>`. Add the note
+   about the missing C linker from Part 1 of this file.
+5. `CODE_MAP.md`, "Where the planned systems will go": delete the
+   "How things stand today" list and the per-package plans for packages 0,
+   1, 2, 5 and 10a. Replace them with one line each pointing to Part 2 of
+   this file. Keep the plans for packages 6, 7, 8, 9, 10b and 10c, with
+   symbol names in place of line numbers.
+6. `CODE_MAP.md`, "Fixed-order limits": copy the table from Part 2 of this
+   file.
+7. `CODE_MAP.md`, "Couplings that bite": add that names proposed in older
+   text were built under other names: `home_side` is `orig_side`,
+   `turns_working` is `work_turns`, `tick_smoke_and_fire` is
+   `tick_fire_and_smoke_tiles`, `damage_unit` is `resolve_melee`,
+   `opportunity_fire` is inside `resolve_move`, `BattleOutcome` is
+   `PostBattleOutcome`.
+8. `STATUS.md`: add a dated section "Audit 2026-12-24" that copies the
+   table "Stored and shown, but with no effect in play" from Part 2. In
+   "Known flaws", strike the flat-loot line (loot now varies) and reword
+   "The game cannot load a Blender model yet" to "the loader exists and the
+   game does not use it". Rewrite "Next, in order" to point at the wave
+   queue.
+9. `docs/HANDOFF.md`: replace the whole file with ten lines: the wave queue
+   in `ROADMAP.md` has replaced it; keep the "Standing Rules" and "Things
+   That Bit Round 1" sections, with `src/tactical.rs` corrected to
+   `src/tactical/lighting.rs` for the eye-tuned constants.
+10. `docs/DESIGN_AUDIT.md`: add one line at the top: "Superseded by Part 2
+    of `ROADMAP.md` (2026-12-24). Line numbers here match `b50f9db`."
+11. `docs/briefs/README.md`: Done: `S0`, `G1` to `G5`, `K1`, `D1`, `R1`,
+    `C01` to `C08`. Partly done: `S1`. Not run: `P1`, `C09`, `C10`, `H1`,
+    `H2`, `H3`, `R2`.
+12. `MECHANICS.md` section 26 lists built things as "not yet in the rules".
+    Move SLAG, SHOTGUN, KNIFE, the three modules, hunger, infection, the
+    pool and the five built creatures out of it. Add a short ribbons
+    section with the numbers from `RIBBON_LEVEL_THRESHOLDS` and
+    `ribbon_points_for_deed_count` in `src/data.rs`. In `mechanics.json`,
+    correct each `source` string that names a function that no longer
+    exists (see step 7).
+13. Comments only: in `src/main.rs` near the `last_roll_log` field, the
+    comments say the roll log screen is "not built yet". It is built. In
+    `src/fx_lights.rs`, the header comment says live pools do not emit
+    light. They do.
+14. `examples/lightlab.rs`: `const TILE: f32 = 1.65;` becomes `2.0`. The
+    lead judges the lab picture afterwards.
+
+**Do not touch.** Any rule code.
+
+**Done when.** The gate passes with no bench drift. `tools/symbols.sh` runs
+and `docs/SYMBOLS.md` exists. No line number typed by hand remains in the
+tactical section of `CODE_MAP.md`
+(`grep -c "tactical.rs\` [0-9]" docs/CODE_MAP.md` gives 0).
+
+**Bench drift:** none. **Self-test:** not at risk.
+
+---
+
+### W09. The campaign clock keeps its fractions
+
+**Lane:** code. **Size:** small. **Status:** READY.
+
+**Why.** Time on the situation map is added as whole minutes per frame, and
+the part after the decimal point is thrown away. At 60 frames a second the
+three slowest speeds add nothing at all, so the clock stands still. Time
+also runs faster on a slower machine.
+
+**Read first.** `src/main.rs`: `const SPEEDS`, `Game::update` (the block
+under the comment `// ---- situation map time`), `update_ufos`, and the main
+loop where `dt` is capped (`raw_dt.min(0.05)`).
+
+**Files you may write.** `src/main.rs`.
+
+**Change.**
+1. Add a field `clock_carry: f32` to `Game`, starting at `0.0`. Set it to
+   `0.0` in `new_campaign`.
+2. In `Game::update`, replace
+   `let mins = (dt * SPEEDS[self.speed] as f32) as i32;` with: add
+   `dt * SPEEDS[self.speed] as f32` to `clock_carry`; take
+   `mins = (clock_carry + CLOCK_ROUNDING).floor() as i32`; subtract
+   `mins as f32` from `clock_carry`. `CLOCK_ROUNDING` (0.001) is float
+   slack, so sixty frames of 1/60 second make a whole minute.
+3. Move that sum into a small free function
+   `fn clock_minutes(carry: &mut f32, dt: f32, speed: i32) -> i32` so it can
+   be tested with no window.
+
+**Tests to add** (in `campaign_tests` in `src/main.rs`).
+- `clock_minutes_keeps_fractions`: 600 calls with `dt = 1.0 / 60.0` at
+  speed 1 give 10 minutes in total.
+- `clock_minutes_is_frame_rate_independent`: 10 seconds at 30, 60 and 180
+  frames a second give the same total, within 1 minute.
+
+**Do not touch.** `SPEEDS`. The dogfight.
+
+**Bench drift:** none (the bench runs no campaign clock). **Self-test:**
+not at risk.
+
+**Docs.** `STATUS.md` line.
+
+---
+
+### W10. Enemy craft hit by their accuracy
+
+**Lane:** code. **Size:** small. **Status:** READY.
+
+**Why.** Decided in the fourth session (`LORE.md`): "Enemy craft hit as
+often as their accuracy number says, not a flat 60 percent." The code still
+rolls a flat number.
+
+**Read first.** `src/dogfight.rs`: `DogfightState::new` (where each craft's
+accuracy is set), `update_combat`. `src/dice.rs`: `Dice::check`.
+
+**Files you may write.** `src/dogfight.rs`, `MECHANICS.md`,
+`mechanics.json`.
+
+**Change.**
+1. In `update_combat`, find the roll labelled `"contact shot"`:
+   `game.dice.range(&self.ufo_name, "contact shot", 0, 100) > 40`. The
+   projectile already carries the firing craft's accuracy (the loop binds
+   it as `acc`, and only the player's branch reads it). Replace the roll
+   with `game.dice.check(&self.ufo_name, "contact shot", acc)`.
+2. In the player's branch, the roll labelled `"craft shot"` uses
+   `range(.., 0, 100) < effective_acc`, which can miss at 100. Replace it
+   with `game.dice.check(&self.craft_name, "craft shot", effective_acc)`.
+   The decided rule is "100 always hits, 0 always misses".
+3. Put the hit decision in a window-free helper so it can be tested.
+
+**Tests to add** (new `#[cfg(test)] mod tests` in `src/dogfight.rs`).
+- `contact_shot_uses_craft_accuracy`: with accuracy 100 every shot hits;
+  with 0 none does.
+
+**Do not touch.** Damage rolls. The stance maths that produces
+`effective_acc`.
+
+**Bench drift:** none. **Self-test:** not at risk. Interception gets easier
+or harder by craft class. That is the intended change.
+
+**Docs.** `MECHANICS.md` and `mechanics.json`: the interception hit rule.
+`STATUS.md` line.
+
+---
+
+### W11. One alien AI: delete the bench's copy
+
+**Lane:** code. **Size:** medium. **Status:** READY.
+
+**Why.** The bench must run the same rule code as the game, never a copy.
+Today the general alien turn exists twice. A balance number read from the
+bench is only true for the bench's copy.
+
+**Read first.** `src/tactical/actions.rs`: `update_ai` (all of it),
+`alien_fire`, `is_ai_foe_of`, `nearest_ai_foe`, `resolve_creature_ai_step`,
+`resolve_wild_unit_step`. `src/bench.rs`: `step_alien_ai_with_counter`,
+`visible_enemies_for`, `run_single_battle_headless`, `RoundEventCounter`.
+
+**Files you may write.** `src/tactical/actions.rs`, `src/tactical.rs`,
+`src/bench.rs`.
+
+**Change.**
+1. In `actions.rs`, add
+   `pub fn resolve_alien_unit_step(&mut self, data: &GameData, unit_idx: usize) -> AiStep`.
+   Move into it the general behaviour that `update_ai` runs for one alien
+   after its timer fires: try `resolve_creature_ai_step` first; then pick
+   the nearest seen foe; Reach rout; melee when within 1.7 squares; grenade;
+   move closer; fire, with the snap, auto or aimed choice; the walk toward
+   the nearest soldier when nothing is in sight; going on overwatch. Keep
+   the order of every dice roll exactly as it is in `update_ai` today.
+2. `AiStep` is a new plain struct holding the events the step produced
+   (`Vec<ShotEvent>`, `Vec<MoveEvent>`, `Vec<ReachEvent>`, and the blast and
+   throw events) and a flag `done` meaning this unit has finished its turn.
+3. The three odds written as bare numbers (grenade 50, move 40, fire 78)
+   become named constants at the top of `actions.rs`: `AI_GRENADE_ODDS`,
+   `AI_ADVANCE_ODDS`, `AI_FIRE_ODDS`, each marked `// to settle (bench)`.
+4. Add `pub fn resolve_alien_side_step(&mut self, data: &GameData) -> Option<AiStep>`:
+   it finds the next unit to act, in the order the game uses today (aliens
+   in index order, then wild units), runs its step, and returns `None` when
+   the side has finished.
+5. `update_ai` keeps its timer for now. When the timer fires it calls
+   `resolve_alien_side_step` and plays the returned events with the same
+   `play_*` functions it uses today.
+6. In `bench.rs`, delete the body of `step_alien_ai_with_counter` and the
+   wild loop. Replace them with a loop over `resolve_alien_side_step` that
+   feeds each `AiStep` into `RoundEventCounter`. Delete
+   `visible_enemies_for` if nothing else uses it.
+
+**Tests to add** (in `odds_tests` in `src/tactical.rs`).
+- `alien_side_step_runs_every_living_alien_once_then_returns_none`.
+- `alien_side_step_draws_the_same_rolls_as_before`: build one fixed battle
+  with `Battle::new_headless`, run one alien turn, and assert the labels in
+  the dice log, in order. Write the expected list from a run made before
+  the change.
+
+**Do not touch.** The scripted squad (`step_hearth_turn_headless`). Any
+odds value.
+
+**Done when.** The gate passes and **the bench diff is empty**. That is the
+proof that the shared function behaves as both copies did.
+
+**Bench drift:** none. **Self-test:** at risk only if the roll order moved;
+the lead re-runs it.
+
+**Docs.** `CODE_MAP.md`: the AI entry. Re-run `tools/symbols.sh`.
+
+---
+
+### W12. The alien turn resolves at once; the picture paces it
+
+**Lane:** code. **Size:** medium. **Status:** AFTER W11.
+
+**Why.** Decided in the fifth session: "the rules resolve each action at
+once and the picture plays it back at its own speed, so frame rate cannot
+change an outcome." The alien turn still waits 0.40 seconds of real time
+between units inside the rule path.
+
+**Read first.** `src/tactical/actions.rs`: `update_ai`, `update_units`,
+`play_shot`, the other `play_*` functions. `src/tactical.rs`: `Battle`
+fields `alien_timer`, `alien_step`; `resolve_turn_start` (it resets the
+timer).
+
+**Files you may write.** `src/tactical/actions.rs`, `src/tactical.rs`.
+
+**Change.**
+1. Add to `Battle` a queue `pending_ai: VecDeque<AiStep>`.
+2. When the alien phase begins, `update_ai` calls `resolve_alien_side_step`
+   in a loop until it returns `None` and pushes every `AiStep` onto the
+   queue. All rules for the alien turn are now resolved.
+3. Each frame, `update_ai` uses `alien_timer` only to decide when to pop the
+   next `AiStep` and play its events (0.40 s for aliens, 0.32 s for wild
+   units, as now, and still waiting for a walk to finish drawing).
+4. `check_end` is called once when the queue is empty, and also inside the
+   resolve loop so a turn stops if the battle is decided.
+5. The player's own turn is unchanged.
+6. Remove the timer resets from `resolve_turn_start`; the timer is a
+   drawing matter now. Move it out of the rule struct if that is simple;
+   if not, leave it and add a comment that it is playback only.
+
+**Careful.** Events are resolved before they are drawn, so the drawn
+positions must come from the events, not from `Unit.x` and `Unit.y`. The
+walk playback already works this way (`draw_xy`, `draw_facing`,
+`draw_alive`). Check that a unit killed in step 3 of the queue is still
+drawn alive while steps 1 and 2 play.
+
+**Tests to add.**
+- `alien_turn_resolves_without_any_dt`: run a whole alien turn through the
+  resolve loop with no call to `update_ai`, and assert the phase returns to
+  the player.
+
+**Bench drift:** none. **Self-test:** at risk (turn timing); the lead
+re-runs it and watches one alien turn by eye.
+
+**Docs.** `CODE_MAP.md`: remove "the alien turn runs on frame time".
+
+---
+
+### W13. Unseen enemies are not drawn and cannot be targeted
+
+**Lane:** code. **Size:** small. **Status:** READY.
+
+**Why.** Sight is worked out every move (`Tile.visible`) but nothing uses
+it for units. Every enemy on the map is drawn from the first turn, and a
+click can fire at one the squad cannot see.
+
+**Read first.** `src/tactical.rs`: `compute_visibility`, `Tile`.
+`src/tactical/scene.rs`: `build_scene`, the unit loop that ends in
+`draw_alien` (find it with `grep -n "draw_alien(&mut mb" src/tactical/scene.rs`).
+`src/tactical/actions.rs`: `handle_input`, the two places a click on an
+enemy starts a shot or a melee.
+
+**Files you may write.** `src/tactical/scene.rs`,
+`src/tactical/actions.rs`, `src/tactical.rs`.
+
+**Change.**
+1. Add `pub fn unit_seen_by_player(&self, unit_idx: usize) -> bool` to
+   `Battle` in `tactical.rs`. True when the unit is on the player's side,
+   or the tile under it has `visible == true`. A Lash's indirect shot and
+   the Kite's mark do not change this.
+2. In the unit loop of `build_scene`, skip any unit for which
+   `unit_seen_by_player` is false. Dead bodies on unseen tiles are skipped
+   too. Do this for the main view; under `--demo` and `--screenshot` keep
+   drawing everything, so reference pictures do not change (read the debug
+   flags the way `flashlight_on` does).
+3. In `handle_input`, a click on an enemy that fails
+   `unit_seen_by_player` is treated as a click on empty ground.
+4. The bench does not draw, and the scripted squad already uses line of
+   sight, so nothing changes there.
+
+**Not in this wave.** Dimming unexplored ground is a look and belongs to
+Fable (`let vis = 1.0;` in `build_scene` is where it goes). How the alien
+side knows where the squad is, is question 78.
+
+**Tests to add.**
+- `unseen_alien_is_not_seen_by_player_and_seen_one_is`.
+
+**Bench drift:** none. **Self-test:** at risk only if its scripted click
+targets an unseen unit; the lead re-runs it.
+
+**Docs.** `STATUS.md`: strike "enemies show on unseen tiles".
+`MECHANICS.md`: one line under sight.
+
+---
+
+### W14. Bench reports: shown against rolled, and event coverage
+
+**Lane:** code. **Size:** medium. **Status:** READY.
+
+**Why.** Package 0 promised three reports. One exists. The other two need
+only data the bench already has and throws away.
+
+**Read first.** `src/bench.rs`: `BenchConfig`, `parse_bench_args`,
+`RoundEventCounter`, `run_bench_with_data` (it receives each battle's roll
+log and drops it, bound as `_rolls`), `BenchReport`, `format_bench_report`,
+`bench_report_to_json`. `src/dice.rs`: `Roll` (fields `who`, `what`, `odds`,
+`roll`, `passed`).
+
+**Files you may write.** `src/bench.rs`, `docs/CODE_MAP.md`.
+
+**Change.**
+1. **Shown against rolled.** For every `Roll` whose `odds` is a percentage
+   check, add it to a bucket by its label (`what`) and its odds rounded
+   down to the nearest 10. Each bucket keeps: tries, passes, sum of odds.
+   After the run, for each bucket work out the expected passes (sum of
+   odds divided by 100), the standard deviation
+   `sqrt(sum of p * (1 - p))`, and `z = (passes - expected) / deviation`.
+   Flag a bucket when `|z| > 3.0` and it has at least 30 tries. Flag any
+   roll shown as 100 that failed, or shown as 0 that passed, whatever the
+   count.
+2. **Event coverage.** A fixed list of every event the rules can produce.
+   Start it from the fields of `RoundEventCounter` and the labels seen in
+   the dice log, written out as a constant array of names, for example:
+   aimed hit, cover hit on scenery, cover hit on a friend, stray hit, stray
+   kill, reaction shot, panic of each `PanicKind`, each `ReachAction`
+   passed and failed, grenade, smoke, ground shot, withdraw, soldier lost
+   alive of each `LostKind`, Bloat burst, choke stun, Kite mark, Kite daze,
+   Lash indirect shot, Gorger eruption, radar reveal, magma blast, corpse
+   eaten, spike broken, Cinder born, Cinder grown, wild turn. Count each
+   over the run. Print every one with its count. Mark any at zero
+   `NEVER FIRED`.
+3. New flag `--bench-report <list>` with values `summary` (today's
+   report, the default), `calibration`, `coverage`, `all`, separated by
+   commas. Without the flag the output is exactly today's, so the baseline
+   file does not change.
+4. Add both reports to the JSON under new keys `calibration` and
+   `coverage`, only when asked for.
+
+**Tests to add** (in `bench::tests`).
+- `calibration_flags_a_rigged_bucket_and_passes_a_fair_one`: feed the
+  bucket code a hand-made roll list.
+- `coverage_lists_every_event_name_once_and_marks_zeroes`.
+- `default_report_is_unchanged_by_the_new_flag`.
+
+**Bench drift:** none. **Self-test:** not at risk.
+
+**Docs.** `CODE_MAP.md` Commands: the new flag. Then run
+`--bench 200 --seed 2027 --bench-report all` and paste the flagged buckets
+and the `NEVER FIRED` list into your report. Those are the next bugs.
+
+---
+
+### W15. Automatic build and test on every push
+
+**Lane:** code. **Size:** small. **Status:** READY.
+
+**Why.** The gate is run by hand. Seven waves were merged in one day on a
+hand-run gate.
+
+**Files you may write.** `.github/workflows/ci.yml` (new).
+
+**Change.** One workflow, on `push` and `pull_request`, on
+`ubuntu-latest`:
+1. Install the packages macroquad links against:
+   `libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev`.
+2. `cargo build --release --all-targets` with `RUSTFLAGS: -D warnings`.
+3. `cargo test --release`.
+4. `./target/release/defending_earth --bench 6 --seed 2027 > bench_now.txt`
+   then `diff bench_now.txt checks/bench_6_seed2027.txt`.
+
+Use only actions published by GitHub itself (`actions/checkout`). No
+secrets, no caching of anything private. Do not add a job that launches
+the game window.
+
+**Done when.** The file exists and passes a YAML check
+(`python3 -c "import yaml,sys; yaml.safe_load(open('.github/workflows/ci.yml'))"`).
+The lead confirms the first run after the next push.
+
+**Bench drift:** none. **Self-test:** not at risk.
+
+---
+
+### W16. Three scripted skill levels in the bench
+
+**Lane:** code. **Size:** medium. **Status:** AFTER W11.
+
+**Why.** Package 0: scripted players "at three skill levels: careless,
+average, careful". There is one policy today.
+
+**Read first.** `src/bench.rs`: `BenchConfig`, `parse_bench_args`,
+`step_hearth_turn_headless`.
+
+**Files you may write.** `src/bench.rs`, `docs/CODE_MAP.md`.
+
+**The three players** (a test tool's design, decided here by the lead):
+
+| Habit | careless | average | careful |
+|---|---|---|---|
+| Shot choice | always snap | snap under 6 squares, aimed beyond | aimed when the shown odds gain 15 or more, else snap |
+| Minimum shown odds to fire | any | 20 | 35 |
+| Friend on the line of fire | fires anyway | fires anyway | does not fire |
+| Kneels before firing | never | when it has the time units | always, if it can still fire after |
+| Ends turn on OVERWATCH | never | when it has time units for one snap shot | always keeps enough for one snap shot |
+| Grenades | never | at 2 or more enemies within the blast | same, and never within the blast of a friend |
+| Trauma kit | never | when hurt below half | when hurt at all, before moving |
+| Advance | straight at the nearest enemy | same | stops on the first square with cover between it and the enemy |
+| Withdraw | never | never | when half the squad is down |
+
+**Change.**
+1. Add `enum BenchSkill { Careless, Average, Careful }` and a field on
+   `BenchConfig`. New flag `--bench-skill careless|average|careful`.
+   **The default is the policy that exists today, unchanged**, under a
+   fourth value `Legacy`, so the baseline file does not move.
+2. Write the table above as one struct of knobs (`SkillKnobs`) with three
+   constant values, and make `step_hearth_turn_headless` read the knobs.
+3. The report's header prints the skill.
+
+**Tests to add.**
+- `careful_never_fires_through_a_friend`.
+- `careless_never_goes_on_overwatch`.
+- `each_skill_is_deterministic_for_a_seed`.
+
+**Bench drift:** none at the default. **Self-test:** not at risk.
+
+**Docs.** `CODE_MAP.md` Commands. In your report, give win rate and losses
+per battle for each skill over `--bench 200 --seed 2027`.
+
+---
+
+### W17. A mission goal field (no change in play)
+
+**Lane:** code. **Size:** small. **Status:** READY.
+
+**Why.** Package 1a: "each mission gets a kind, a gravity value and a
+goal". The kind and the gravity exist. The goal does not, and packages 7
+and 8 need missions that are not won by killing everything.
+
+**Read first.** `src/main.rs`: `MissionSpec`, `kind_and_gravity_for`.
+`src/data.rs`: `MissionKind`. `src/tactical/actions.rs`: `check_end`.
+`src/tactical.rs`: `alive_aliens`.
+
+**Files you may write.** `src/data.rs`, `src/main.rs`, `src/tactical.rs`,
+`src/tactical/actions.rs`, `src/bench.rs`, `src/fx_lights.rs` (a test
+literal only).
+
+**Change.**
+1. In `data.rs`, beside `MissionKind`, add
+   `pub enum MissionGoal { EliminateAll }` with `#[derive(Clone, Copy, PartialEq, Debug)]`
+   and a `Default` of `EliminateAll`. Only this one value. Rescue and
+   scripted goals are added by package 7.
+2. Add `pub goal: MissionGoal` to `MissionSpec`.
+3. Every place that builds a `MissionSpec` by listing its fields must set
+   it. Find them all with `grep -rn "MissionSpec {" src/`. At `de28d23`
+   there are seven: `launch_selected_site` and the `--demo` block in
+   `main.rs`, `start_selftest` in `actions.rs`, the bench's spec builder in
+   `bench.rs`, one test in `fx_lights.rs`, two test helpers in
+   `tactical.rs`.
+4. Copy the goal onto `Battle` when the battle is made, and in `check_end`
+   wrap today's test in `match self.goal { MissionGoal::EliminateAll => { .. } }`.
+
+**Tests to add.** `mission_goal_defaults_to_eliminate_all_and_ends_as_before`.
+
+**Bench drift:** none. **Self-test:** not at risk.
+
+**Docs.** `CODE_MAP.md`; `tools/symbols.sh`.
+
+---
+
+### W18. Enemy units stop pointing at soldier 0
+
+**Lane:** code. **Size:** small. **Status:** READY.
+
+**Why.** Package 1c. Every unit has `soldier_idx: usize`, and aliens and
+Cinders carry 0, which is a real soldier's number. Every use is guarded by
+`is_hearth_soldier()` today, so nothing is wrong yet. One missed guard
+would mark soldier 0 dead.
+
+**Read first.** `src/tactical.rs`: `Unit`, `is_hearth_soldier`. Find every
+use: `grep -rn "soldier_idx" src/`.
+
+**Files you may write.** `src/tactical.rs`, `src/tactical/actions.rs`,
+`src/tactical/scene.rs`, `src/tactical/hud.rs`, `src/bench.rs`,
+`src/main.rs`.
+
+**Change.** `soldier_idx` becomes `Option<usize>`. Soldiers get
+`Some(i)`. Aliens, Cinders, civilians and test units get `None`. At each
+use, replace the guard-and-index pair with `if let Some(si) = u.soldier_idx`.
+`is_hearth_soldier()` stays and now also requires `soldier_idx.is_some()`.
+
+**Tests to add.** `alien_units_carry_no_soldier_index`.
+
+**Bench drift:** none. **Self-test:** not at risk.
+
+---
+
+### W19. Separate dice for world, recruits, crews and spotting
+
+**Lane:** code. **Size:** medium. **Status:** AFTER W09.
+
+**Why.** One campaign dice stream is shared by everything. Hiring a soldier
+a minute earlier changes every later enemy craft and crew. The fifth
+session decided the campaign replays from its seed. The spotting stream is
+needed before any passive check (the buried Gorger) is added to a battle.
+
+**Read first.** `src/dice.rs` (all of it). `src/data.rs`:
+`isolated_soldier_rng` (it has its own copy of `mix64`). `src/main.rs`:
+every use of `self.dice` and `game.dice`
+(`grep -n "\.dice\." src/main.rs src/dogfight.rs src/base.rs`):
+`make_soldier`, `hire_recruit`, `spawn_ufo`, `roll_alien_with_dice`,
+`run_monthly_review`, `daily_tick`. `src/tactical.rs`: where `Battle.dice`
+is made (`Dice::for_battle`).
+
+**Files you may write.** `src/dice.rs`, `src/data.rs`, `src/main.rs`,
+`src/dogfight.rs`, `src/base.rs`, `src/tactical.rs`, `src/bench.rs`.
+
+**Change.**
+1. In `dice.rs`, make `mix64` `pub(crate)` and delete the copy inside
+   `isolated_soldier_rng`, which calls the shared one.
+2. Add `Dice::child(campaign_seed: u64, tag: u64) -> Dice`, seeded with
+   `mix64(campaign_seed ^ tag)`. Add named tags:
+   `TAG_WORLD`, `TAG_RECRUIT`, `TAG_CREW`, `TAG_SPOT`, `TAG_DOGFIGHT`.
+3. In `Game`, replace the single `dice` with `world_dice` (enemy craft
+   appearing, monthly review, sabotage), `recruit_dice` (making and hiring
+   soldiers) and `dogfight_dice` (interception). All are made in
+   `new_campaign` from `campaign_seed`.
+4. A mission's alien crew is rolled from
+   `Dice::child(campaign_seed, TAG_CREW ^ site_id)`, where `site_id` is a
+   counter of sites created in this campaign (add `sites_created: u32` to
+   `Game`). So a crew depends on the seed and the site, not on what was
+   clicked before.
+5. Add `spot_dice: Dice` to `Battle`, made from
+   `Dice::child(campaign_seed, TAG_SPOT ^ battle_number as u64)`. Nothing
+   uses it yet. Its log is appended to the battle's roll log under its own
+   labels.
+6. Trait dealing stays as it is (`isolated_soldier_rng`).
+
+**Tests to add.**
+- `hiring_a_soldier_does_not_change_the_next_enemy_craft`: two campaigns,
+  same seed; one hires first; the next `spawn_ufo` matches.
+- `crew_for_a_site_depends_only_on_seed_and_site_number`.
+- `spot_dice_draws_do_not_move_battle_dice`.
+
+**Bench drift:** expected, once. The bench rolls crews, so its report
+changes. Re-make `checks/bench_6_seed2027.txt` and say so. **Self-test:**
+not at risk (battle dice are untouched), the lead re-runs it.
+
+**Docs.** `CODE_MAP.md` "Random numbers"; `MECHANICS.md` if it describes
+the dice.
+
+---
+
+### W20. Pull campaign state out of `Game`
+
+**Lane:** code. **Size:** large. **Status:** AFTER W19.
+
+**Why.** Decided in the fifth session: "campaign state (only what a save
+holds) is separated from window, sound, screen and debug things." `Game`
+mixes about 25 campaign fields with interface, sound, globe and debug
+fields. Saves, the campaign bench and multiplayer all wait on this.
+
+**Read first.** `src/main.rs`: `pub struct Game` (every field and its
+comment), `new_campaign`, `Base`. `LORE.md`, "Fifth session", "Saves".
+
+**Files you may write.** Every file in `src/`. This is a rename across the
+code base and nothing else.
+
+**Change.**
+1. New file `src/campaign.rs` with `pub struct CampaignState`. Move into it
+   every field of `Game` that a save must hold. Decide field by field with
+   this test: "if the player quit now and came back, must this be the
+   same?" That covers: campaign type, `campaign_seed`, `date`, speed and
+   paused, funds, the nations and their funding, `soldiers`, `kia`,
+   `lost_soldiers`, `story_flags`, the base (`Base`: grid, facilities,
+   stores, materials, meals, infection, captives, research, production,
+   craft), enemy craft and sites on the map, `missions_won`,
+   `water_missions`, `battles_started`, `sites_created`, the dice streams,
+   `clock_carry`, `spawn_timer`, the last monthly report, `game_over`,
+   `won`. Not moved: `screen`, anything of `ui`, `audio`, `globe`, `gfx`,
+   toasts, flashes, the log's on-screen age, the selected tab or soldier,
+   every `dbg_*` field, `pool` (it is its own file), the last debrief's
+   roll log.
+2. `Game` gets one field `pub c: CampaignState`. Every `g.soldiers`
+   becomes `g.c.soldiers`, and so on. Let the compiler find them.
+3. Free functions that already take the pieces they need (the block of
+   `pub(crate) fn` at the end of `main.rs`: `run_monthly_review`,
+   `run_daily_hunger_and_wounds`, `run_daily_scrub_and_infection`,
+   `apply_post_battle_outcome_to_roster`, and the rest) move to
+   `campaign.rs` unchanged.
+4. No behaviour changes. No function body changes except field paths.
+
+**Do in three commits' worth of steps** so each one builds: (a) the struct
+and the base fields; (b) soldiers and records; (c) map, sites, dice and the
+moved free functions.
+
+**Tests to add.** None new. All 117 and more must still pass.
+
+**Bench drift:** none. **Self-test:** not at risk; the lead re-runs it and
+plays one month by hand.
+
+**Docs.** `CODE_MAP.md`: new file row, and the "On screen / in code" table
+(`Base.lattice` and `Base.electrolyte` keep their names). `tools/symbols.sh`.
+
+---
+
+### W21. Campaign actions out of the drawing code
+
+**Lane:** code. **Size:** large. **Status:** AFTER W20.
+
+**Why.** Decided in the fifth session: "campaign actions (hire, build,
+research, make, buy, sell) move out of the drawing code into one place."
+Today each one is carried out inside the function that draws its button.
+The bench cannot press a button.
+
+**Read first.** `src/base.rs`: `draw_soldiers` (hire, loadout),
+`draw_facilities` (build), `draw_research`, `draw_workshop`, `draw_market`
+(buy, sell), `draw_fleet`, `draw_launch`. `src/main.rs`:
+`launch_selected_site`, `hire_recruit`, `equip_default`.
+`src/dogfight.rs`: `finish_combat`.
+
+**Files you may write.** `src/campaign.rs`, `src/base.rs`, `src/main.rs`,
+`src/dogfight.rs`.
+
+**Change.**
+1. In `campaign.rs` add `pub enum CampaignCommand` with one value per
+   action the player can take outside a battle: `Hire`, `Dismiss(soldier)`,
+   `SetLoadout { soldier, weapon, grenades, smoke, medkits, knife }`,
+   `AssignToCraft { soldier, on }`, `Build { facility, cell }`,
+   `StartResearch(topic id)`, `StopResearch`, `StartProduction { blueprint id, count }`,
+   `Buy { item, count }`, `Sell { item, count }`, `BuyCraft`, `ArmCraft`,
+   `Launch { site, craft }`, `Intercept { craft, target }`, `SetSpeed`,
+   `SetPaused`. Take the exact list from the buttons that exist; add no
+   action the game does not have.
+2. Add `pub fn apply(c: &mut CampaignState, data: &GameData, cmd: CampaignCommand) -> Result<Vec<CampaignEvent>, Refusal>`.
+   Move each button's effect into its arm, unchanged. `Refusal` is a plain
+   enum of reasons (no money, no room, no stock, not researched).
+   `CampaignEvent` is a plain record of what happened, for the log.
+3. Each button in `base.rs` now does only this: build the command, call
+   `apply`, show the event or the refusal as a toast, play the sound.
+4. "Things are found by id, not by position in a list" (same decision):
+   where a command names a soldier or a craft, use a stable id. Add
+   `id: u32` to `Soldier`'s history block if there is none
+   (`grep -n "soldier_id\|pool_id" src/data.rs` first; reuse what exists).
+
+**Tests to add** (in `campaign.rs`).
+- One test per command: it changes the state as the button did.
+- `refusals_change_nothing`.
+
+**Bench drift:** none. **Self-test:** not at risk; the lead clicks through
+every base tab once.
+
+**Docs.** `CODE_MAP.md`.
+
+---
+
+### W22. The campaign runs with no window
+
+**Lane:** code. **Size:** medium. **Status:** AFTER W21.
+
+**Read first.** `src/main.rs`: `Game::update` (the situation-map block),
+`update_ufos`, `daily_tick`, `monthly_tick`, `finish_battle_with_outcome`.
+
+**Files you may write.** `src/campaign.rs`, `src/main.rs`.
+
+**Change.**
+1. `pub fn advance(c: &mut CampaignState, data: &GameData, minutes: i32) -> Vec<CampaignEvent>`
+   in `campaign.rs`: the clock, enemy craft appearing and moving, the daily
+   and monthly ticks. Move the rule parts of `update`, `update_ufos`,
+   `daily_tick` and `monthly_tick` into it. What stays in `main.rs` is
+   toasts, sounds and screen changes, driven by the returned events.
+2. `pub fn apply_battle_outcome(c: &mut CampaignState, data: &GameData, outcome: PostBattleOutcome, ..) -> Vec<CampaignEvent>`:
+   the rule part of `finish_battle_with_outcome`. The pool save and the
+   screen change stay in `main.rs`.
+3. The five loose values that travel beside `PostBattleOutcome` today move
+   inside it, so a finished battle hands the campaign one record, as
+   decided.
+
+**Tests to add.** `thirty_days_advance_with_no_window_reaches_a_monthly_report`.
+
+**Bench drift:** none. **Self-test:** at risk (end of battle); lead re-runs.
+
+---
+
+### W23. The save file
+
+**Lane:** code. **Size:** medium. **Status:** AFTER W20.
+
+**Why.** There is no save. Decided in the fifth session.
+
+**Read first.** `src/pool.rs`: `resolve_pool_path_for_os`, `look_to_json`,
+`load_pool_from`, `save_pool_to`. This is the pattern to copy: hand-written
+`serde_json::Value` building and reading, no derive (`serde` itself is not
+a dependency and is not to be added without asking). `LORE.md`, "Fifth
+session", "Saves".
+
+**Files you may write.** `src/save.rs` (new), `src/campaign.rs`,
+`src/data.rs`, `src/dice.rs`, `src/main.rs` (the `mod` line only).
+
+**Change.**
+1. `src/save.rs`: `pub struct SaveEnvelope { format: u32, game_version: String, saved_at: String, iron_man: bool, fixed_dice: bool, finished: bool, campaign: CampaignState }`.
+   `SAVE_FORMAT: u32 = 1`.
+2. `to_json` and `from_json` for `CampaignState` and everything inside it,
+   written by hand in the style of `pool.rs`. Add `to_json`/`from_json`
+   beside each struct it contains (`Soldier`, `SoldierHistory`, `Base`,
+   sites, enemy craft, `Dice`).
+3. `Dice` needs to be saved and restored: add `Dice::cursor() -> u64` and
+   `Dice::from_cursor(u64)` that expose the generator's inner state.
+4. Where saves live: beside the pool file, in a `saves/` folder under the
+   same per-user data folder that `resolve_pool_path_for_os` returns.
+   Never inside the repository or the current folder.
+5. Writing is atomic: write `<name>.tmp`, flush and sync it, then rename
+   it over `<name>.json`.
+6. Loading refuses any file whose `format` is not `SAVE_FORMAT`, with the
+   message "This save was made by a different version of the game and
+   cannot be loaded." It never loads half a file: any missing field is a
+   refusal.
+7. No screen and no key yet. That is W24.
+
+**Tests to add** (in `save.rs`).
+- `campaign_round_trips_through_json_unchanged`: make a campaign, advance
+  40 days with `campaign::advance`, save, load, compare field by field.
+- `a_wrong_format_number_is_refused`.
+- `a_truncated_file_is_refused_and_the_old_file_survives`.
+- `dice_continue_identically_after_a_round_trip`.
+- `save_path_is_never_inside_the_repository`.
+
+**Bench drift:** none. **Self-test:** not at risk.
+
+**Docs.** `CODE_MAP.md`: "Save and load". Saves live outside the
+repository, so `.gitignore` needs no change.
+
+---
+
+### W24. Save and load screens, autosave
+
+**Lane:** eye for the layout, then code. **Status:** AFTER W23, ASK Q33
+(how many save slots).
+
+Fable lays out the screens with the owner. The build card is written then.
+Anchors: `Screen` enum and `draw_title` in `src/main.rs` (CONTINUE and LOAD
+buttons), the base screen's top bar in `src/base.rs` (SAVE), the start of
+each battle turn in `start_player_turn` in `src/tactical.rs` (autosave,
+which also needs the battle itself written to the file: a `BattleSave`).
+
+---
+
+### W25. IRON MAN MODE and FIXED DICE
+
+**Lane:** code. **Status:** AFTER W24.
+
+Decided in the fifth session; both names are in `NAMES.md`. Anchors:
+`draw_campaign_select` in `src/main.rs`, beside the call to `draw_seed_bar`
+(two tick boxes, locked once the campaign starts); `SaveEnvelope.iron_man`
+and `.fixed_dice`; `campaign::apply` (IRON MAN saves after every command);
+`Battle.dice` (with FIXED DICE off, the battle dice are re-seeded from the
+clock on load; with it on, they continue from the saved cursor). A finished
+IRON MAN campaign sets `finished: true` and can be opened to look at but
+not played.
+
+---
+
+### W26. The campaign bench and agent play
+
+**Lane:** code. **Status:** AFTER W22, W16.
+
+- `--bench-campaign [N]`: N whole campaigns from N seeds, each driven by a
+  scripted player sending `CampaignCommand`s and fighting each battle with
+  the chosen `--bench-skill`. Report: won or lost, months played, money at
+  each month end, soldiers lost, missions won, freed Tenders alive at the
+  end. Anchors: `try_run_cli_from_env`, `parse_bench_args`,
+  `run_single_battle_headless` in `src/bench.rs`; `campaign::advance` and
+  `apply`.
+- `--agent-play`: a text loop on standard input and output. The game prints
+  the situation; one line typed in is one command; the result is printed.
+  It uses the same commands as the buttons. A battle turn uses the same
+  functions the scripted squad calls. No window is opened.
+
+The scripted campaign player's habits (what it builds and researches
+first) are designed by the lead when this wave is cut into a full card.
+
+---
+
+### W27. Traits travel into the battle and can be revealed
+
+**Lane:** code. **Size:** medium. **Status:** READY.
+
+**Why.** A soldier's strength and fear are dealt and stored on the
+campaign side only. A battle unit does not know them, so no rule can read
+them, and nothing can ever reveal them. This wave is plumbing: afterwards a
+rule can ask a unit for its strength, and one call reveals a trait.
+
+**Read first.** `src/data.rs`: `Strength`, `Fear`, `deal_soldier_traits`,
+`SoldierHistory` (the fields that hold the strength, the fear and the two
+"seen" marks). `src/tactical.rs`: `Unit`; every place a `Unit` is built
+(`grep -n "Unit {" src/tactical.rs src/tactical/*.rs src/bench.rs`): the
+soldier loop and the alien loop in `Battle::new_headless`, the Cinder birth
+near `resolve_bloat_burst`, and the test helper; `TurnEvent`;
+`play_turn_events`. `src/tactical/actions.rs`:
+`resolve_post_battle_outcome`.
+
+**Files you may write.** `src/tactical.rs`, `src/tactical/actions.rs`,
+`src/bench.rs`, `src/data.rs`.
+
+**Change.**
+1. Add to `Unit`: `strength: Option<Strength>`, `fear: Option<Fear>`,
+   `strength_seen: bool`, `fear_seen: bool`, and
+   `earned: Vec<EarnedTrait>`. Soldiers copy them from their history when
+   the battle is built. Everything else gets `None`, `false`, empty.
+2. Add to `TurnEvent` two values: `StrengthRevealed { unit, strength }` and
+   `FearRevealed { unit, fear }`.
+3. Add to `Battle`:
+   `pub fn reveal_strength(&mut self, unit_idx: usize) -> Option<TurnEvent>`
+   and `reveal_fear` the same. Each returns the event the first time and
+   `None` after, and sets the unit's "seen" mark.
+4. `play_turn_events` shows a revealed trait as one line in the battle log,
+   using the name the enum already returns for the soldier screen. Add no
+   new wording.
+5. In `resolve_post_battle_outcome`, in the loop over soldiers, copy each
+   unit's two "seen" marks back to that soldier's history. A mark is only
+   ever turned on, never off.
+6. Nothing calls `reveal_*` yet except tests. W28 and W29 add the callers.
+
+**Tests to add.**
+- `soldier_units_carry_their_dealt_strength_and_fear`.
+- `reveal_returns_an_event_once_and_marks_the_unit`.
+- `seen_marks_are_written_back_after_the_battle`.
+- `aliens_and_civilians_carry_no_traits`.
+
+**Bench drift:** none (no roll is added). **Self-test:** not at risk.
+
+**Docs.** `CODE_MAP.md` package 3 notes. `STATUS.md` line.
+
+---
+
+### W28. The four land fears bite
+
+**Lane:** code. **Status:** AFTER W27, ASK Q20 (what a fear does when it
+bites), Q70 (how much each kind of light steadies the fear of the dark),
+Q13 (whether a soldier's own CORED weapon sets off the fear of the Glow).
+
+**What is decided.** A fear bites only where the feared thing is present.
+Standing in light steadies the fear of the dark, except that fire light
+does not help a soldier who also fears fire. The first bite reveals the
+fear (W27).
+
+**Anchors.**
+- `apply_fear_turn_hook` in `src/tactical.rs`: an empty function today,
+  called from `resolve_turn_start` after the morale recovery and before the
+  panic check. That order is right: a hit lands after the +15 and before
+  the test. It must return `Vec<TurnEvent>` so it can report.
+- `unit_in_steadying_light` in `src/tactical.rs`: returns one yes or no. It
+  must return what kind of light (`None`, `Flashlight`, `Fire`, `Flare`,
+  `Daylight`), and it does not yet count the soldier's own flashlight or
+  any flare.
+- Detecting each fear: the dark, from the same daylight test
+  `unit_in_steadying_light` uses; fire, a tile with `Tile.fire > 0` within
+  a named number of squares; tight spaces, a count of blocked neighbours
+  (`Tile.obstacle`, `Tile.h`) among the 8 around the soldier; the Glow, a
+  tile with `Tile.pool > 0` in sight, or a unit with `status.melt > 0` in
+  sight (needs W43 before it can ever happen).
+- Morale recovery is `+15` a turn and panic is tested below 50, both in
+  `resolve_turn_start` and `resolve_unit_panic`. A fear must cost more than
+  15 to matter.
+
+---
+
+### W29. The eight strengths and the earned traits take effect
+
+**Lane:** code. **Size:** large. **Status:** AFTER W27. Every rule and
+starting number is in `LORE.md`, "Eleventh session", tables "Strengths" and
+"Earned traits". Build it as three smaller jobs, in this order. Run the
+gate after each.
+
+**Read first.** That part of `LORE.md`. `src/data.rs`: `Strength`,
+`EarnedTrait`, `hit_chance`, `evaluate_earned_traits`, `SoldierHistory`.
+`src/tactical.rs`: `aim_odds`, `resolve_unit_panic`, `side_morale_loss`,
+`resolve_turn_start`, `kill_unit`, `Unit`. `src/tactical/actions.rs`:
+`resolve_reach`, `hit_unit_with_power`, `resolve_shot`, `resolve_move`,
+`resolve_heal` (after W31; before it, `use_trauma_kit`).
+
+**Files you may write.** `src/data.rs`, `src/tactical.rs`,
+`src/tactical/actions.rs`, `src/main.rs`, `src/bench.rs`, `MECHANICS.md`,
+`mechanics.json`.
+
+**Rules for all three jobs.**
+- Every number from the tables is a named constant in one block at the
+  top of `src/tactical.rs`, each marked `// to settle (bench)`, for
+  example `BRAVE_PANIC_BELOW: i32 = 35`.
+- Each rule reads the unit's `strength` or `earned` (from W27). A unit
+  with none behaves exactly as today.
+- **Reveal.** The first time a strength changes an outcome, call
+  `reveal_strength` (W27) and push the event it returns. "Changes an
+  outcome" means: the rule's branch ran **and** the result differs from
+  what it would have been without the strength. Earned traits are never
+  hidden and are not revealed.
+- Add no new dice roll except the two named below.
+
+**Job A: aim.** All in `aim_odds`, except STEADY.
+
+| Trait | Anchor | Change |
+|---|---|---|
+| STEADY | `hit_chance` in `data.rs` | A new argument `steady: bool`. When true, `health_mod` is 100. Reveal when the soldier fires while hurt or wounded |
+| RECKLESS (aim) | `aim_odds` | -15 while `under_fire`. New `under_fire: bool` on `Unit`: set in `resolve_shot` on the **target** of any enemy shot, hit or miss; cleared at the start of that unit's own side's turn in `resolve_turn_start` |
+| SUPERSTITIOUS (aim) | `aim_odds` | +1 for each mission with the same weapon, up to +10. New fields in `SoldierHistory`: `weapon_carried: usize` and `missions_with_weapon: u32`. After each battle (in `apply_post_battle_outcome_to_roster`): if the soldier's weapon is the same, add 1; if not, set the weapon and the count to 1 |
+| LONER | `aim_odds` | +10 with no living squadmate within 4.0 squares. -5 with two or more within 2.0 squares |
+| LONE SURVIVOR | `aim_odds` | +5 |
+| DEADEYE | `aim_odds` | +5 when the mode is aimed |
+| BREACH VETERAN | `shot_detail` (it knows the target) | +10 when the target is within 3.0 squares |
+
+**Job B: morale, panic and Reach.**
+
+| Trait | Anchor | Change |
+|---|---|---|
+| BRAVE | `resolve_unit_panic` | The test `morale >= 50` uses 35 for this unit. Reveal when morale is from 35 to 49 at the test |
+| SHELL-SHOCKED | `resolve_unit_panic` | The same test uses 65 |
+| IRON NERVE | `resolve_unit_panic` | `hold_odds` is 15 higher |
+| COLD (deaths) | `side_morale_loss` | This unit loses nothing. Reveal the first time it is skipped |
+| SUPERSTITIOUS (deaths) | `side_morale_loss` | The loss is doubled when the unit is within 4.0 squares of the one who died. The function needs the dead unit's square as a new argument |
+| COLD (squadmates) | the +15 morale recovery in `resolve_turn_start` | A unit with a living COLD squadmate within 3.0 squares recovers 10. A COLD unit does not affect itself |
+| COLD, EMPATH (Reach) | `resolve_reach`, where `defence` is worked out | +20 for COLD, -20 for EMPATH. Reveal when the changed defence flips the result |
+| EMPATH (civilians) | `kill_unit` | When a civilian dies in this unit's line of sight, it loses 15 morale. Has no effect until civilians exist (W42) |
+| SHELL-SHOCKED wearing off | `evaluate_earned_traits` in `data.rs` | New field `missions_since_panic: u32` in `SoldierHistory`: 0 after a battle with a panic, else +1. At 5, remove SHELL-SHOCKED and set `times_panicked` to 0 so it is not earned again at once |
+
+**Job C: actions.**
+
+| Trait | Anchor | Change |
+|---|---|---|
+| RECKLESS (movement) | the time-unit refill in `resolve_turn_start` | +15 percent of base time units when the unit has line of sight to a living enemy at the start of its turn. Reveal then |
+| PROTECTIVE (return shot) | `hit_unit_with_power`, after a unit is hit | For each living PROTECTIVE unit on the victim's side, other than the victim, with line of sight to both the victim and the attacker and enough time units for a snap shot: one `resolve_shot` in snap mode at the attacker, with +15 aim, paid from its own time units. It does not need to be on OVERWATCH. At most one such shot per PROTECTIVE unit per enemy turn. Reveal on the first |
+| PROTECTIVE (running to the fallen) | `resolve_turn_start`, before the player gets control | If a squadmate in sight went down since this unit's last turn: one roll, label `"protective hold"`, odds equal to the unit's own morale. On a fail, the unit walks with `path_toward` to the nearest free square beside the fallen, spending the time units the walk costs, as a `TurnEvent` |
+| FIELD SURGEON | `resolve_heal` | 18 hit points, not 12 |
+| APEX HUNTER | `hit_unit_with_power` | Damage times 1.15 when the target's kind is the Maul, the Gorger, the taker or the builder (land kinds 3, 7, 5, 6) |
+
+**Tests to add.** One test for each row above, named for the trait and the
+effect, for example `brave_does_not_test_panic_at_40_morale`,
+`cold_loses_no_morale_when_a_squadmate_dies`,
+`protective_fires_back_once_per_enemy_turn`,
+`shell_shock_wears_off_after_five_calm_missions`. Also
+`a_soldier_with_no_strength_behaves_exactly_as_before`, and one reveal
+test per job: `a_strength_is_revealed_only_when_it_changes_the_result`.
+
+**Bench drift:** expected in each job (bench soldiers are dealt traits).
+Re-make the baseline after each job and say which lines moved. Then run
+`--bench 300 --seed 2027 --bench-report coverage` (after W14) and report
+any strength whose reveal is `NEVER FIRED`.
+
+**Self-test:** at risk. Its soldier 0 is dealt a strength. The lead
+re-runs it after each job; if its result moves, that is expected once and
+the stored result is re-made on purpose.
+
+**Docs.** `MECHANICS.md`: a strengths section and an earned-traits section
+with the two tables. `mechanics.json`: every new constant. `STATUS.md`.
+
+---
+
+### W30. Ribbons count real events; pace set with the bench
+
+**Lane:** code. **Size:** medium. **Status:** READY.
+
+**Why.** The decided rule (`LORE.md`, sixth session; package 3f): "Only
+uses that matter count. Healing a real wound, hitting an enemy, a grenade
+that hurts something." And: "Reaching the top level should take the whole
+campaign." Today several ribbons are guessed, capture credit goes to the
+whole squad, soldiers are matched by name, and level 5 takes 5 battles.
+
+**Read first.** `src/main.rs`: `award_post_battle_ribbons`. `src/data.rs`:
+`SoldierBattleDeeds`, `award_soldier_ribbons`, `RibbonKind`,
+`RIBBON_LEVEL_THRESHOLDS`, `ribbon_points_for_deed_count`, `RibbonAward`.
+`src/tactical.rs`: `ShotEvent`, `MoveEvent` (it has a reaction-shot value),
+`TurnEvent`, `Incident`. `src/tactical/actions.rs`: `resolve_shot`,
+`resolve_melee`, `resolve_explosion`, `resolve_throw`, `use_trauma_kit`,
+`resolve_reach`, `resolve_move`, `kill_unit` in `tactical.rs`.
+
+**Files you may write.** `src/tactical.rs`, `src/tactical/actions.rs`,
+`src/data.rs`, `src/main.rs`, `src/bench.rs`, `MECHANICS.md`,
+`mechanics.json`.
+
+**Change.**
+1. Add to `Unit` a small block `deeds: UnitDeeds` of plain counters, filled
+   **as the events happen**, inside the resolve functions:
+
+   | Counter | Counted where | Counts when |
+   |---|---|---|
+   | `rifle_hits`, `shotgun_hits` | `resolve_shot` | an aimed hit does damage above 0, by the weapon that fired (`Cat` of the weapon; a shotgun counts once per shell, not per pellet). RIFLE covers every firearm that is not a shotgun, as today |
+   | `knife_hits` | `resolve_melee` | a soldier's melee hit does damage above 0 |
+   | `blast_hurts` | `resolve_explosion` | a blast the soldier caused damages at least one enemy. A smoke grenade never counts |
+   | `wounds_treated` | `use_trauma_kit` | the kit raised hit points or closed a wound. A kit used at full health counts nothing |
+   | `reaction_hits` | `resolve_move` | this unit's overwatch reaction shot hit |
+   | `first_sightings` | `compute_visibility` | this soldier's move was the one that first put an enemy in the squad's sight this battle (SCOUT is "spotting enemies first", `LORE.md`) |
+   | `reach_successes` | `resolve_reach` | the roll passed. A failed attempt counts nothing |
+   | `captures` | where a unit is knocked out, in `hit_unit_with_power` and `resolve_explosion` | the soldier whose hit took a Tender, Lash or Regent to knockout |
+   | `beast_kills` | `kill_unit` | the killer of a Gorger, Kite, Bloat, Maul, Cinder, taker or builder |
+   | `lucky` | `resolve_shot`, `fly_stray` | a stray kill; an aimed hit at shown odds of 25 or less; surviving a friendly-fire hit; surviving an enemy aimed shot at shown odds of 75 or more that missed |
+
+2. `resolve_post_battle_outcome` copies each soldier's `UnitDeeds` into the
+   outcome, keyed by the soldier's index, not the name.
+3. `award_post_battle_ribbons` reads those counters. Delete the reading of
+   the roll log by name and the two stand-ins for SCOUT and OVERWATCH.
+   SURVIVOR keeps its rule (hurt, and the squad took losses).
+4. The deed text saved in `RibbonAward` names the real event that tipped
+   the level, built from the counter that moved, for example "third
+   reaction hit of the mission".
+5. Leave `RIBBON_LEVEL_THRESHOLDS` and `ribbon_points_for_deed_count` as
+   they are in this step. Then run
+   `--bench 300 --seed 2027 --bench-skill average` (after W16; before it,
+   the default player) with a new line in the report: for each ribbon, the
+   mean points gained per soldier per battle. From those means, propose
+   thresholds so that level 5 of a soldier's main ribbon takes about 40
+   battles and level 1 about 2. Put the proposal in your report. **Do not
+   change the constants.** The owner and the lead set them.
+
+**Not counted yet.** Saving civilians (needs W42).
+
+**Tests to add.**
+- `a_kit_used_at_full_health_earns_no_medic_point`.
+- `only_the_captor_gets_capture_credit`.
+- `two_soldiers_with_the_same_name_keep_separate_deeds`.
+- `a_smoke_grenade_earns_no_explosives_point`.
+- `overwatch_ribbon_counts_reaction_hits_only`.
+
+**Bench drift:** none (no roll added; counting only). **Self-test:** not
+at risk.
+
+**Docs.** `MECHANICS.md`: a ribbons section with the table above.
+`mechanics.json`: the thresholds. `STATUS.md` line.
+
+---
+
+### W31. Heal another soldier
+
+**Lane:** code. **Size:** small. **Status:** READY.
+
+**Why.** The trauma kit treats only the soldier holding it. The design
+catalogue lists "heal another" as a soldier motion, the MEDIC ribbon is for
+"healing a real wound", and the GUARDIAN citation is about "a soldier they
+healed this battle". None of that can happen.
+
+**Read first.** `src/tactical/actions.rs`: `use_trauma_kit` (10 time
+units, +12 hit points, one wound closed), `handle_input`.
+`src/tactical/hud.rs`: the trauma kit button in `draw_hud`.
+
+**Files you may write.** `src/tactical/actions.rs`, `src/tactical.rs`,
+`src/tactical/hud.rs`, `src/bench.rs`, `MECHANICS.md`, `mechanics.json`.
+
+**Change.**
+1. `pub fn resolve_heal(&mut self, data: &GameData, medic: usize, patient: usize) -> Result<HealEvent, Refusal>`.
+   Same cost and same effect as today. The patient must be the medic, or a
+   living friendly unit on one of the 8 squares next to the medic. Refuse
+   with nothing spent when the medic has no kit, too few time units, or
+   the patient is not adjacent. The numbers 10, 12 and 1 become named
+   constants.
+2. `use_trauma_kit` becomes a call to `resolve_heal(idx, idx)`.
+3. The unit that was healed remembers who did it:
+   `healed_by: Option<usize>` on `Unit` (GUARDIAN will read it).
+4. Input: with the kit button armed, a click on an adjacent friend heals
+   that friend; a click on the medic's own square, or pressing the button
+   twice, heals the medic as now. Use the two-press pattern the WITHDRAW
+   button already uses.
+5. The scripted squad in the bench heals an adjacent wounded friend when
+   its own rule would have healed itself and it is not hurt.
+
+**Not in this wave.** A knocked-out soldier cannot be treated: that is
+W32.
+
+**Tests to add.**
+- `heal_adjacent_friend_spends_the_medics_kit_and_time`.
+- `heal_refused_when_not_adjacent_spends_nothing`.
+- `healed_unit_remembers_its_medic`.
+
+**Bench drift:** expected if the scripted squad's turn changes. Re-make the
+baseline and say so. **Self-test:** not at risk.
+
+**Docs.** `MECHANICS.md`, `mechanics.json`: the kit. `NAMES.md`: no new
+name (the button keeps its name).
+
+---
+
+### W32. Wake and carry the unconscious
+
+**Lane:** code. **Status:** ASK Q80 (how carrying works: what it costs,
+whether the carrier can fire, how a soldier is woken).
+
+**What is decided** (package 1a-2): an unconscious soldier "can be woken or
+carried". **Anchors:** `is_stun_knockout` and `kill_unit` in
+`src/tactical.rs` (a knocked-out unit goes through `kill_unit` with
+`alive = false`, which is why nothing can act on it afterwards);
+`resolve_heal` from W31; `resolve_withdraw` and
+`resolve_post_battle_outcome` in `actions.rs` (both leave a knocked-out
+soldier behind even when the body lies inside the craft: that part is a bug
+and can be fixed without the answer, by counting a knocked-out soldier
+whose square passes `is_in_evac_zone` as aboard).
+
+---
+
+### W33. The pool keeps a service record
+
+**Lane:** code. **Size:** small. **Status:** READY.
+
+**Why.** Decided in the sixth session: "The pool page keeps their full
+service record: every ribbon and citation ever earned, campaigns served,
+times fallen." The pool file holds only a count of deployments, raised when
+the soldier arrives.
+
+**Read first.** `src/pool.rs`: `PoolSoldier`, `PoolFile`, `look_to_json`
+and the reader beside it, `load_pool_from`, `save_pool_to`,
+`apply_pool_to_starting_roster`, `maybe_apply_pool_on_hire`, `draw_pool`.
+`src/main.rs`: `finish_battle_with_outcome` (two places already save the
+pool for `known_citations`), `apply_post_battle_outcome_to_roster`, the
+place `game_over` is set.
+
+**Files you may write.** `src/pool.rs`, `src/main.rs`.
+
+**Change.**
+1. Add to `PoolSoldier`: `best_ribbons: Vec<(RibbonKind, u8)>` (the highest
+   level ever reached of each ribbon), `citations: Vec<CitationKind>`,
+   `times_fallen: u32`, `missions_total: u32`. Bump `PoolFile.version`. A
+   file of the old version loads with these empty; it is never refused.
+2. `pub fn report_service(pool: &mut PoolFile, pool_id: u64, s: &Soldier, fell: bool)`
+   merges a campaign soldier's record into the pool entry: the higher of
+   each ribbon level, the union of citations, missions added, and
+   `times_fallen + 1` when `fell`.
+3. Call it for each pool soldier: after every battle (in the two places
+   the pool is already saved), with `fell = true` for a soldier killed or
+   lost in that battle; and when the campaign ends.
+4. The pool page shows the record under the soldier: ribbon bars at their
+   best level (`ui::draw_ribbon_bar`), citations by name, DEPLOYMENTS,
+   missions, times fallen. Use only words already in `NAMES.md`. If a
+   label is needed that is not there, stop with `UNDECIDED:`.
+5. The title screen's SOLDIER POOL button (`draw_title` in `main.rs`) must
+   do nothing under `--demo`, `--screenshot`, `--self-test`, `--ai-test`
+   and `--bench`, the same test `start_interactive_campaign` makes.
+
+**Tests to add** (in `pool::tests`).
+- `service_report_keeps_the_best_ribbon_level`.
+- `a_fallen_pool_soldier_stays_in_the_pool_with_one_more_fall`.
+- `an_old_version_pool_file_loads_with_an_empty_record`.
+
+**Bench drift:** none. **Self-test:** not at risk (the pool is off there).
+
+**Docs.** `CODE_MAP.md` package 10; `STATUS.md` line.
+
+---
+
+### W34. The battle screen shows the worn portrait
+
+**Lane:** code. **Size:** small. **Status:** READY.
+
+**Why.** The six-stage portrait is drawn on the base screens, the memorial
+and the pool page. The battle screen still draws the new-recruit face for
+everyone.
+
+**Read first.** `src/ui.rs`: `portrait` (it passes a default, unworn state
+to the drawing), `portrait_worn`, `portrait_card`. `src/data.rs`:
+`PortraitWear::from_soldier`. `src/tactical/hud.rs`: the two calls to
+`ui::portrait` (`grep -n "portrait(" src/tactical/hud.rs`).
+
+**Files you may write.** `src/tactical/hud.rs`.
+
+**Change.** At both calls, look the soldier up through the unit's
+`soldier_idx`, build `PortraitWear::from_soldier`, and call
+`ui::portrait_worn` at the same place and size. A unit with no soldier
+keeps today's call.
+
+**Done when.** The gate passes. The lead takes one battle screenshot with
+a veteran in the squad.
+
+**Bench drift:** none. **Self-test:** not at risk (drawing only).
+
+---
+
+### W35. Shielding is noticed and recorded
+
+**Lane:** code. **Size:** small. **Status:** READY.
+
+**Why.** Decided in the eighth session, later part (`LORE.md`): "A soldier
+in the line of fire makes an enemy shot at the friend behind them miss,
+when the shot would have hit without them. The game notices and records it
+on both soldiers." Nothing records it. What it is worth (bonds, GUARDIAN)
+comes later; the record comes first.
+
+**Read first.** `src/tactical/actions.rs`: `resolve_shot`, where the single
+roll is split into bands (`round_outcome`, `RoundOutcome`, `RoundCause`,
+`CoverKind::Friend`). `src/tactical.rs`: `Incident`, `IncidentKind`.
+`src/data.rs`: `SoldierHistory`.
+
+**Files you may write.** `src/tactical.rs`, `src/tactical/actions.rs`,
+`src/data.rs`, `src/bench.rs`.
+
+**Change.**
+1. In `resolve_shot`: when the shooter is on the alien side, the target is
+   one of our soldiers, and the roll lands in the band that belongs to a
+   friendly unit standing on the line (`CoverKind::Friend`), the shot would
+   have hit the target without that friend. Push an
+   `Incident { kind: IncidentKind::Shielded, .. }` naming the shielder and
+   the one shielded. `Shielded` is a new value of `IncidentKind`.
+2. `SoldierHistory` gets two counters: `times_shielded_another` and
+   `times_was_shielded`. `resolve_post_battle_outcome` adds to them from
+   the incidents.
+3. The debrief's INCIDENTS list already prints incidents; a shielding
+   prints as "<shielder> took a shot meant for <shielded>". That sentence
+   is new on-screen text: put it in `NAMES.md` under debrief text and flag
+   it in your report for the owner to approve.
+4. The bench summary counts shieldings.
+
+**Tests to add.**
+- `an_alien_shot_landing_in_a_friends_band_records_a_shielding_on_both`.
+- `a_player_shot_through_a_friend_is_friendly_fire_not_shielding`.
+
+**Bench drift:** the roll log is unchanged; the summary gains one line, so
+re-make the baseline and say so. **Self-test:** not at risk.
+
+---
+
+### W36. The four citations take effect
+
+**Lane:** code. **Status:** AFTER W31, ASK Q36 (the exact effect of each)
+and Q86 (what counts as a door).
+
+Unlocking and the BOOK OF CITATIONS are built. The four abilities are not.
+Anchors, and what each needs first:
+
+| Citation | Where | Needs first |
+|---|---|---|
+| RANGER: sees further; one free overwatch shot a turn | `compute_visibility` in `tactical.rs` (one fixed radius for everyone today); the reaction loop in `resolve_move` and `can_overwatch` in `actions.rs` | a per-unit sight range; a "free shot used this turn" mark on `Unit` |
+| BREACHER: free first shot after a door or a blown wall | the time-unit cost in `resolve_shot` | a meaning for "door". The map has gaps in walls, not doors. A blown wall is known: `damage_obstacle` reports a cleared square |
+| GUARDIAN: free reaction at anything attacking a soldier they healed | the reaction loop in `resolve_move`; `healed_by` from W31 | W31 |
+| GHOST: unspotted, cannot be reacted to; leaves no footprints | the reactor filter in `resolve_move` | a "this enemy has spotted this soldier" state. Enemies use live line of sight and remember nothing |
+
+---
+
+### W37. Bonds, the partner-loss roll, friendly-fire after-effects, moment of the battle, footprints
+
+**Lane:** code. **Status:** ASK Q41, Q42 (bonds and the roll), Q43 (how
+the moment is picked), Q50, Q59 (bad traits and lost trust), Q37
+(footprints).
+
+Each becomes its own card when its question is answered. Anchors:
+`apply_bond_turn_hook` in `src/tactical.rs` (empty; called each turn beside
+the fear hook); `SoldierHistory` in `src/data.rs` (a bond record: partner
+id and strength); `Incident` in `tactical.rs` and
+`award_post_battle_ribbons` in `main.rs` (the friendly-fire record is
+already passed there); `finalize` in `actions.rs` (it copies the roll log
+and the incidents to `Game` for the debrief, which is where the moment is
+picked) and `src/debrief_ui.rs` (where it is shown); footprints have no
+code at all and would start as a per-tile mark on `Tile` in `tactical.rs`,
+drawn in `build_scene`.
+
+**Stories to raise with the owner here.** A soldier who was shielded and
+then loses the shielder. A grudge after friendly fire that makes two
+soldiers shoot worse beside each other. Tracks in snow that show where a
+panicked soldier ran.
+
+---
+
+### W38. The Kite's mark lasts while the Kite can see
+
+**Lane:** code. **Size:** small. **Status:** READY.
+
+**Why.** The decided rule (package 4, Kite): "A Lash in range may shoot a
+marked soldier it cannot see, for as long as the Kite can see them. Killing
+the Kite, cover overhead, or smoke above ends the mark." The code wipes
+every mark at the start of the alien turn and re-marks as each Kite acts.
+Units act in list order, so a Lash listed before its Kite finds no mark and
+never takes the shot.
+
+**Read first.** `src/tactical.rs`: `resolve_turn_start` (the block that
+clears `marked_by_kite` when the alien side starts), the function that
+tests whether a mark still holds (it is used by the Lash's indirect shot in
+`shot_detail`; find it with `grep -n "marked_by_kite" src/tactical.rs`).
+`src/tactical/actions.rs`: `kite_mark_visible_target`,
+`resolve_creature_ai_step` (the Kite and Lash arms).
+
+**Files you may write.** `src/tactical.rs`, `src/tactical/actions.rs`.
+
+**Change.**
+1. Remove the wipe at the start of the alien turn.
+2. A mark records which Kite made it:
+   `marked_by_kite: Option<usize>` in place of the flag (the unit index of
+   the Kite).
+3. Add `pub fn refresh_kite_marks(&mut self)`: clear a mark when its Kite
+   is dead, when the Kite has no line of sight to the soldier, or when the
+   soldier's square holds smoke at or above the density that already
+   blocks a mark. Call it at the start of both sides' turns and after every
+   move in `resolve_move`.
+4. "Cover overhead" has no meaning yet: the map has one height layer and
+   no roofs. Leave a comment saying so, and do nothing for it.
+
+**Tests to add.**
+- `a_lash_listed_before_its_kite_still_gets_the_marked_shot`.
+- `a_mark_ends_when_its_kite_dies`.
+- `a_mark_ends_when_the_soldier_walks_out_of_the_kites_sight`.
+
+**Bench drift:** expected (Lashes now take shots they could not). Re-make
+the baseline and report the change in Lash indirect shots. **Self-test:**
+not at risk (its battle has one Tender).
+
+**Docs.** `MECHANICS.md`: the Kite.
+
+---
+
+### W39. Whether wild units hold a battle open
+
+**Lane:** code. **Status:** ASK Q11.
+
+Today victory comes when no unit of the alien side lives; wild units and
+civilians are not counted. So breaking the last Maul's control spike wins
+the battle on the spot, with an angry Maul still on the field. **Anchor:**
+`check_end` in `src/tactical/actions.rs`, and `alive_aliens` in
+`src/tactical.rs` (the comment above it is marked "to settle").
+
+**Story to raise with the owner.** If wild units hold the battle open, a
+squad that frees a Maul must then outrun it or kill it. If they do not, the
+player can win by turning the enemy's own beast.
+
+---
+
+### W40. The alien side can take a soldier
+
+**Lane:** code. **Size:** medium. **Status:** READY (rules decided
+2026-12-24, `LORE.md`, eleventh session).
+
+**Why.** The human worker, "The same face" and the whole "read soldier"
+thread start when the Registrar takes one of the player's soldiers. The
+alien side never uses Take, and a taken unit comes home after one turn.
+
+**Read first.** `LORE.md`, "Eleventh session", "The enemy taking a
+soldier". `src/tactical/actions.rs`: `resolve_reach`, `update_ai` (after
+W11: `resolve_alien_unit_step`), `resolve_post_battle_outcome`,
+`resolve_withdraw`. `src/tactical.rs`: `resolve_turn_start` (the block that
+restores `orig_side`), `CreatureStatus`, `is_stun_knockout`.
+
+**Files you may write.** `src/tactical.rs`, `src/tactical/actions.rs`,
+`src/bench.rs`, `MECHANICS.md`, `mechanics.json`.
+
+**Change, part 1: the hold.**
+1. A unit taken by an enemy Regent records its holder:
+   `held_by: Option<usize>` on `Unit` (the Regent's unit index), and
+   `held_unseen_turns: u8`.
+2. In `resolve_turn_start`, do not send such a unit home after one turn.
+   Release it (restore `orig_side`, clear `held_by`) only when the holder
+   is dead, is knocked out (`is_stun_knockout`), or has had no line of
+   sight (`los`) to it for one whole turn of the holder's side.
+3. A unit taken by one of the **player's** soldiers keeps today's
+   one-turn rule. Do not change it.
+4. `resolve_post_battle_outcome` already writes a soldier who ends the
+   battle on the alien side as `LostKind::Taken`. Check that it does for a
+   held soldier in a win, a loss and a withdrawal, and add a test for each.
+
+**Change, part 2: when a Regent takes.**
+5. In the general alien step, where a Reach user picks Rout today: pick
+   Take instead when the target's morale is below `AI_TAKE_MORALE_BELOW`
+   (50), or no living squadmate of the target is within
+   `AI_TAKE_ALONE_SQUARES` (4.0). Both are named constants marked
+   `// to settle (bench)`. Otherwise Rout, as now. Only a Regent (land
+   kind 4) does this.
+
+**Change, part 3: carried off.**
+6. `carrying: Option<usize>` on `Unit` (the index of the unit it carries)
+   and `carried_by: Option<usize>`.
+7. In `resolve_creature_ai_step`, a new arm for the Tender (land kind 0),
+   tried before its general behaviour: if a knocked-out player soldier is
+   on a square next to it and it carries nobody, it picks them up (cost
+   `TENDER_PICKUP_TU`, 12, to settle). While carrying, it walks with
+   `path_toward` to the nearest square of the enemy craft (the plan's
+   enemy craft rectangle after W52; before W52, the rectangle `gen_map`
+   uses). A carried soldier moves with the Tender and occupies no square.
+8. When a carrying Tender stands on an enemy craft square at the end of
+   its move, the soldier is abducted: removed from the battle and written
+   as `LostKind::Abducted`.
+9. When a carrying Tender dies or is knocked out, the soldier is put down
+   on the Tender's square, still unconscious, in `kill_unit`.
+10. A carrying Tender does not attack.
+
+**Tests to add.**
+- `a_held_soldier_stays_held_while_the_regent_lives_and_sees_them`.
+- `killing_the_regent_frees_the_held_soldier`.
+- `a_regent_takes_a_lone_soldier_and_routs_one_in_a_group`.
+- `a_tender_carries_an_unconscious_soldier_to_the_craft_and_they_are_abducted`.
+- `killing_the_carrier_drops_the_soldier_alive`.
+- `the_players_own_take_still_lasts_one_turn`.
+
+**Bench drift:** expected. Re-make the baseline; report soldiers lost
+alive per battle over `--bench 200`. **Self-test:** not at risk (one
+Tender, nobody unconscious: the lead re-runs it to be sure).
+
+**Docs.** `MECHANICS.md` and `mechanics.json`: Reach TAKE, carrying.
+`NAMES.md`: no new name. `STATUS.md` line.
+
+**Story this allows, already agreed:** killing the Regent as a rescue; the
+chase after a Tender carrying a friend.
+
+---
+
+### W41. Rule sheets
+
+**Lane:** owner. **Status:** DONE 2026-12-25. The answers and three
+approved lists of starting numbers are in `LORE.md`, "Eleventh session".
+They unblocked W29, W40, W43, W44 and W67.
+
+A **rule sheet** is one short page per thing: every rule as a sentence,
+every number as a named value with a starting figure, and the owner's tick.
+
+Numbers the code already carries as the builder's guesses are marked
+`// to settle` near the top of `src/tactical.rs` (Bloat, Lash, Gorger,
+scanner, Maul spike, magma, Cinder) and in `src/data.rs` (strengths,
+career traits, ribbon thresholds, citations, portrait stages).
+
+---
+
+### W42. Civilians on the battlefield
+
+**Lane:** code. **Status:** ASK Q77 (which missions have civilians, how
+many, and how much of the "run toward the squad, hide behind it, be ordered
+to the craft" design is in).
+
+The side, the drawing and the safety rules are built. Nothing places a
+civilian and they take no turn. **Anchors:** `gen_map` and
+`Battle::new_headless` in `src/tactical.rs` (spawn points and units);
+`resolve_alien_side_step` after W11 (a civilian step, after the wild
+units); `is_ai_foe_of` in `actions.rs` (aliens ignore civilians today);
+`kill_unit` in `tactical.rs` (civilian deaths: morale, EMPATH, the
+record); `resolve_post_battle_outcome` (civilians saved, for the CREATURES
+ribbon rule "saving citizens also earns a ribbon"); `draw_civilian` in
+`scene.rs`.
+
+**Stories to raise with the owner here.** A civilian who hides behind one
+soldier all battle. A soldier who dies holding a doorway for them.
+
+---
+
+### W43. The taker: spit, pools, melting, spray, core
+
+**Lane:** code. **Size:** large. **Status:** READY. The civilian part
+(step 9) waits for W42. All numbers approved 2026-12-25 (`LORE.md`,
+eleventh session).
+
+**Read first.** `LORE.md`: "The Brooder — field reader", "The two
+machines", and "Eleventh session", "The taker". `src/tactical/actions.rs`:
+`alien_def` (land kind 5), `resolve_creature_ai_step`, `resolve_shot`,
+`resolve_post_battle_outcome`. `src/tactical.rs`: `Tile` (`pool`),
+`CreatureStatus` (`melt`), `apply_creature_turn_hook`,
+`resolve_turn_start`. `src/fx_lights.rs`: `build_battle_fx`.
+
+**Files you may write.** `src/tactical.rs`, `src/tactical/actions.rs`,
+`src/bench.rs`, `src/data.rs`, `MECHANICS.md`, `mechanics.json`.
+
+**Change (ready now).**
+1. **The row.** The taker's row in `alien_def` describes a melee animal
+   that does not float. Set it to floating and take away its melee. Its
+   other numbers stay.
+2. **The spit.** A new arm for kind 5 in `resolve_creature_ai_step`. With
+   a living enemy in sight within `SPIT_RANGE_SQUARES` (6, to settle) it
+   stops and spits: one roll with the label `"taker spit"` through the
+   ordinary shot odds. A hit calls a new
+   `pub fn apply_fluid_dose(&mut self, unit_idx: usize) -> Vec<ShotEvent>`.
+   Hit or miss, the square the spit lands on gets
+   `Tile.pool = SPIT_POOL_LEVEL` (1, to settle), so pools build up.
+3. **A dose eats armour.** `apply_fluid_dose` adds `FLUID_MELT_PER_DOSE`
+   (3, to settle) to the unit's `status.melt`.
+   `apply_creature_turn_hook` already wears `melt` points off every armour
+   face each turn and counts `melt` down by one. Add: when every armour
+   face of the unit is at 0 and `melt` is still above 0, the unit loses
+   `melt` hit points that turn through the ordinary damage path, with the
+   Glow as the cause in the event.
+4. **A pool works like a spit.** In `resolve_move`, a unit that steps onto
+   a square with `Tile.pool > 0` takes one dose. In `resolve_turn_start`,
+   in the per-unit loop that handles fire and choke, a unit standing on
+   such a square takes one dose. The taker and the builder are not
+   affected. Wild and alien animals are.
+5. **Working is exposed.** The lore's rule: closed and heavily armoured
+   while travelling, core exposed while working. Add `working: bool` to
+   `CreatureStatus`, true from the taker's spit until the start of its
+   next move. In `hit_unit_with_power`, a machine with `working == false`
+   takes damage against its armour times `MACHINE_CLOSED_ARMOUR` (2.0, to
+   settle).
+6. **BROODER CORE.** A new item in land slot 14 (free). Add a count to
+   `BattleLoot`, one for each taker destroyed, credited to the stores where
+   corpses are credited in `finish_battle_with_outcome` in `main.rs`.
+7. **NEUTRALISING SPRAY.** A new item in land slot 11 (free). A new row
+   at the **end** of `RESEARCH_SURFACE` with id `"NEUTRALISING_SPRAY"` and
+   the same on-screen name; the count in the table's type goes from 21 to
+   22. Its research cost and what it needs first are named values (start:
+   the cost of `ALIEN_FOOD`, needing the taker's study topic). Sold in the
+   market once researched, like other items.
+8. **Using the spray.** `pub fn resolve_spray(&mut self, data: &GameData, user: usize, target: usize) -> Result<..>`
+   beside `resolve_heal`: the target is the user or a unit on one of the 8
+   squares next to them; cost `SPRAY_TU` (10); it sets the target's
+   `status.melt` to 0. A soldier carries sprays as a count, like trauma
+   kits. A button and key in `hud.rs` beside the trauma kit, using the
+   same two-press pattern.
+9. **Civilians (after W42).** One hit dose makes a civilian a melting
+   panicker: it runs at the nearest soldier and hurts on contact. A spray
+   within `SPRAY_CIVILIAN_TURNS` (2) of the dose saves them; after that
+   they liquefy and leave a pool.
+
+**Waits.** The fear of the Glow (W28).
+
+**Tests to add.**
+- `a_spit_hit_adds_melt_and_leaves_a_pool`.
+- `armour_is_eaten_before_health`.
+- `better_armour_survives_more_doses`.
+- `stepping_into_a_pool_gives_one_dose_and_standing_gives_another`.
+- `a_closed_taker_is_harder_to_hurt_than_a_working_one`.
+- `machines_ignore_pools`.
+- `spray_clears_all_fluid_from_a_soldier_beside_the_user`.
+- `research_table_keeps_every_old_row_in_place_and_adds_one_at_the_end`.
+- `a_destroyed_taker_yields_one_brooder_core`.
+
+**Bench drift:** expected. Re-make the baseline; the summary's "Glow
+pools" line stops being zero. **Self-test:** not at risk (one Tender).
+
+**Docs.** `MECHANICS.md`, `mechanics.json`: the taker, pools, the spray.
+`NAMES.md`: move NEUTRALISING SPRAY and BROODER CORE from "decided, not
+yet in the game" into the item and research tables, with their slots.
+`STATUS.md`.
+
+---
+
+### W44. The builder: repair, cover, build a taker, core
+
+**Lane:** code. **Size:** medium. **Status:** AFTER W43. All rules and
+numbers approved 2026-12-25 (`LORE.md`, eleventh session, "The builder, in
+this order of choice").
+
+**Read first.** `LORE.md`: "The Lathe", "The two machines", "Eleventh
+session", "The builder". `src/tactical/actions.rs`: `alien_def` (land kind
+6), `resolve_creature_ai_step`. `src/tactical.rs`: `CreatureStatus`
+(`work_turns`, declared and never used; `spike_intact`, `spike_hp`), the
+Cinder birth code beside `resolve_bloat_burst`.
+
+**Change.**
+1. First, make the Cinder birth code build its unit from `alien_def`. It
+   carries its own copy of the Cinder's numbers today, and the bare index
+   30 for its weapon. Pull that into
+   `fn spawn_creature(&mut self, data: &GameData, kind: u8, x: i32, y: i32, side: Side) -> usize`
+   and use it for the Cinder. No change in play.
+2. A new arm for kind 6 in `resolve_creature_ai_step`, in this order of
+   choice:
+   - **Re-spike.** If a wild Maul with `spike_intact == false` is alive,
+     walk to a square next to it and work. After `RESPIKE_TURNS` (2) turns
+     of work in a row, the Maul gets `spike_intact = true`, full
+     `spike_hp`, and its side and `orig_side` return to the alien side.
+   - **Repair.** Else, if a living taker or another builder below full hit
+     points is alive, walk to a square next to it and work. Each turn of
+     work gives it `BUILDER_REPAIR_HP` (20) hit points, up to its full
+     amount. It never repairs itself.
+   - **Build a taker.** Else, if a square with `Tile.pool > 0` exists, walk
+     to a square next to it and work. After `BUILD_TAKER_TURNS` (3) turns
+     in a row, call `spawn_creature` for kind 5 on a free square next to
+     the builder, and lower that pool by one level.
+   - **Raise cover.** Else, if it sees a soldier: each turn of work puts
+     one block of low cover (the obstacle kind the map already uses for
+     low cover, with its usual hit points) on a free square next to the
+     builder, the one nearest the line between the builder and the
+     nearest soldier it sees. At most `BUILDER_COVER_MAX` (4) in a battle,
+     counted on the unit.
+3. `status.work_turns` counts the turns of work in a row. **Any damage to
+   the builder sets it to 0** (in `hit_unit_with_power` and
+   `resolve_explosion`). Moving sets it to 0.
+4. `status.working` (from W43) is true while it works, so it is exposed
+   then and armoured while it walks.
+5. **LATHE CORE.** A new item in land slot 15 (free), counted in
+   `BattleLoot` and credited as the BROODER CORE is.
+
+**Tests to add.**
+- `three_quiet_turns_beside_a_pool_make_one_taker`.
+- `a_hit_on_the_builder_restarts_the_count`.
+- `two_quiet_turns_respike_a_wild_maul_and_it_rejoins_the_alien_side`.
+- `cinder_birth_is_unchanged_by_spawn_creature`.
+- `a_quiet_turn_beside_a_hurt_taker_repairs_20_and_never_past_full`.
+- `the_builder_raises_at_most_four_blocks_of_cover`.
+- `the_builder_prefers_respike_then_repair_then_build_then_cover`.
+
+**Bench drift:** expected. **Self-test:** not at risk.
+
+**Stories this allows, already agreed:** free the beast, then race to kill
+the builder before it takes the beast back.
+
+---
+
+### W45. Things on the ground; the Maul eats kit
+
+**Lane:** code. **Status:** ASK Q81 (whether soldiers can drop, pick up
+and swap weapons and kit in a battle, and what a dying soldier leaves).
+
+Nothing can lie on the ground in a battle. The Maul's decided rule is that
+it "walks to corpses and dropped kit and eats them". **Anchors:** `Tile` in
+`src/tactical.rs` (a list of item slots per tile); `kill_unit` (what a
+unit leaves); `handle_input` and the inventory panel in `hud.rs`; the
+Maul's eating in `resolve_creature_ai_step`; `resolve_post_battle_outcome`
+(what is recovered).
+
+**Story to raise with the owner here.** A soldier out of ammunition who
+runs to a dead friend's rifle.
+
+---
+
+### W46. Gorger: drag below, and the spotting check
+
+**Lane:** code. **Status:** the drag is READY; the spotting check is ASK
+Q4, Q69.
+
+**Drag (ready).** The decided rule: it "erupts, seizes a soldier and drags
+the remains below". Today a kill only makes the Gorger fuller and the body
+stays where it fell. **Anchors:** the Gorger arm of
+`resolve_creature_ai_step` and the bite in `resolve_melee`
+(`actions.rs`); `status.consumed` on `Unit` (already used when a Maul eats
+a body). **Change:** when a Gorger's bite kills, mark the victim
+`consumed`, re-bury the Gorger, and make sure
+`resolve_post_battle_outcome` treats a consumed soldier as killed with no
+body recovered. Test: `a_gorger_kill_leaves_no_body_and_reburies`. Bench
+drift: expected.
+
+**Spotting (waits).** Today any unit walking within 2 squares un-buries a
+Gorger with no roll, and the sign shows on any visible square. The decided
+rule is a check as the soldier moves, on dice that are off the battle
+stream. **Anchors:** `resolve_move` (the block that un-buries);
+`Battle.spot_dice` from W19; the mound drawn in `build_scene`.
+
+---
+
+### W47. Armour and weapons come from stock
+
+**Lane:** code. **Status:** ASK Q76.
+
+Armour is set by `equip_default` in `src/main.rs` from the number of
+missions won. Weapons are offered by `available_weapons`, also by missions
+won. Suits the workshop makes become store items that nothing reads. Only
+the radar is checked against stock when a battle starts. **Anchors:**
+`equip_default`, `available_weapons` in `main.rs`; the loadout panel in
+`draw_soldiers` in `base.rs`; the store counts on `Base`; the soldier loop
+in `Battle::new_headless`. Package 6's harnesses need this first.
+
+---
+
+### W67. Each close-fighting creature gets its own attack
+
+**Lane:** code. **Size:** small. **Status:** READY. Names and numbers
+approved 2026-12-25 (`LORE.md`, eleventh session, "Close attacks").
+
+**Why.** Decided in the fourth session: "Each creature that fights up
+close has its own attack numbers." Today the Maul, the Gorger and the
+Cinder share one row called NATURAL WEAPON.
+
+**Read first.** `src/data.rs`: the `SURFACE_ITEMS` row named
+`NATURAL WEAPON` (its power, damage kind, aim and time cost), and
+`GameData::load`, where weapon rows are added with `add(..)`; the damage
+kind numbers in the comments beside `DAMAGE_MODS`. `src/tactical/actions.rs`:
+`alien_def` (land kinds 3, 7, 10 name `"NATURAL WEAPON"`),
+`alien_melee_weapon`, `resolve_melee`. `src/tactical.rs`: the Cinder birth
+code, which writes weapon index 30 as a bare number.
+
+**Files you may write.** `src/data.rs`, `src/tactical.rs`,
+`src/tactical/actions.rs`, `src/bench.rs`, `MECHANICS.md`,
+`mechanics.json`, `docs/NAMES.md`.
+
+**Change.**
+1. Three new item rows in free land slots 21, 27 and 29, and three new
+   weapon rows added at the **end** of the weapon list (after `KNIFE`, so
+   they become 34, 35, 36). Nothing before them moves.
+
+   | Name | Power | Aim | Time cost | Damage kind |
+   |---|---|---|---|---|
+   | MAUL SLAM | 64 | 90 | 22 | Kinetic |
+   | GORGER BITE | 85 | 95 | 30 | Cut |
+   | CINDER BURN | 46 | 90 | 22 | Heat |
+
+   Each is `Cat::Melee`, infinite ammunition, never unlocked for soldiers
+   (the same flags `NATURAL WEAPON` has).
+2. In `alien_def`, land kinds 3, 7 and 10 name their own row.
+3. Today the power of a creature's close attack comes from its `melee`
+   number in `alien_def`, and the shared row supplies aim, time cost and
+   damage kind. Keep that: power still comes from `melee` (so the
+   Cinder's growth still adds to it), and aim, time cost and damage kind
+   now come from the creature's own row. The power in the new rows equals
+   today's `melee` numbers.
+4. The Cinder birth code finds its weapon by name, not by the number 30.
+5. `NATURAL WEAPON` and `NATURAL WEAPON (DEEP)` stay where they are. Sea
+   creatures keep using theirs.
+
+**Tests to add.**
+- `the_weapon_list_keeps_rows_0_to_33_and_adds_three`.
+- `a_maul_slam_is_kinetic_a_cinder_burn_is_heat`.
+- `a_gorger_bite_costs_30_percent_and_aims_at_95`.
+
+**Bench drift:** expected (damage kinds and the Gorger's cost change).
+Re-make the baseline and say which lines moved. **Self-test:** not at
+risk (one Tender, which does not fight up close).
+
+**Docs.** `NAMES.md`: add the three to the weapon table and the item
+table. `MECHANICS.md`, `mechanics.json`: the three rows.
+
+---
+
+### W48. A species on every soldier; units drawn by kind
+
+**Lane:** code. **Size:** medium. **Status:** READY.
+
+**Why.** Package 6 needs a soldier who is a Regent, a Tender or a Lash.
+Today "is it a creature?" is answered by which side a unit started on, so a
+freed Lash on our side would be drawn, and would fight, as a human. This
+wave is plumbing: every soldier is human and nothing changes in play.
+
+**Read first.** `src/data.rs`: `Soldier`, `SoldierHistory`,
+`is_capturable_person_species`. `src/tactical.rs`: `Unit`,
+`is_alien_species`, `is_hearth_soldier`, the soldier loop in
+`Battle::new_headless`. `src/tactical/scene.rs`: the unit loop in
+`build_scene`. `src/tactical/actions.rs`: `resolve_melee`,
+`alien_melee_weapon`, the muzzle and chest height helpers.
+
+**Files you may write.** `src/data.rs`, `src/tactical.rs`,
+`src/tactical/actions.rs`, `src/tactical/scene.rs`, `src/bench.rs`,
+`src/main.rs`, `src/pool.rs`.
+
+**Change.**
+1. `pub enum Species { Human, Regent, Tender, Lash }` in `data.rs`, with a
+   function giving the land creature kind for the last three (4, 0, 2).
+   Put the field in `SoldierHistory` as `species`, defaulting to `Human`,
+   so that places that build a `Soldier` by listing its fields do not all
+   change.
+2. `Unit` gets `body: Body`, where
+   `enum Body { Human, Creature(u8), Civilian }`. It is set from the
+   species for soldiers and from `alien_kind` for aliens.
+3. Every rule or drawing choice that asks "is this a creature body?" reads
+   `body`, not the side: the draw choice in `build_scene`, body height,
+   muzzle and chest height, corpse shape, natural melee in `resolve_melee`
+   and `alien_melee_weapon`. `is_alien_species()` is split in two:
+   `has_creature_body()` (reads `body`) and `started_on_alien_side()`
+   (reads `orig_side`). Go through each caller and pick the one it means.
+   A mind-taken alien on our side must behave exactly as before.
+
+**Tests to add.**
+- `a_lash_species_soldier_builds_a_player_side_unit_with_a_lash_body`.
+- `a_human_soldier_is_unchanged`.
+- `a_taken_alien_still_fights_with_its_natural_weapon`.
+
+**Bench drift:** none. **Self-test:** not at risk; the lead takes one
+battle screenshot to confirm nothing is drawn differently.
+
+---
+
+### W49. "No weapon" becomes a real value
+
+**Lane:** code. **Size:** medium. **Status:** AFTER W48.
+
+**Why.** A freed Regent "cannot use human weapons". Every soldier and unit
+holds a weapon as a position in the weapon list, used directly in about 29
+places. There is no "none".
+
+**Change.** `weapon` becomes `Option<usize>` on `Soldier` and `Unit`. Find
+every use with `grep -rn "\.weapon\]" src/` and
+`grep -rn "weapons\[.*\.weapon" src/`. A unit with `None` cannot fire,
+reload or go on overwatch, and each of those refuses cleanly with nothing
+spent. Every human soldier keeps `Some(..)`, so nothing changes in play.
+Add `a_unit_with_no_weapon_refuses_to_fire_and_spends_nothing`.
+
+**Bench drift:** none. **Self-test:** not at risk.
+
+---
+
+### W50. Freeing a captive
+
+**Lane:** code. **Status:** AFTER W48, ASK Q15 (whether a captive can be
+both studied and freed).
+
+**Anchors.** The holding panel in `draw_facilities` in `src/base.rs` (it
+only lists the first five captives). `Base.captured_aliens`.
+`is_capturable_person_species` in `data.rs`. A new research topic at the
+end of `RESEARCH_SURFACE` that removes the control hardware (its name is
+the owner's; the count in the type goes up by one). The study that uses a
+captive up is in `daily_tick` in `main.rs`. Room is counted against
+`refugee_cap` on the REFUGEE QUARTERS. The freed captive becomes a
+`Soldier` with a `Species` (W48). This is a `CampaignCommand` if W21 is
+done.
+
+---
+
+### W51. Regent, Tender and Lash rules; harnesses; refugee meals
+
+**Lane:** code. **Status:** AFTER W49, W50, W47; ASK Q22 (what a freed
+Tender or Lash carries; whether the Tender's sense works through walls),
+Q7 (numbers per species; the Lash's pardon cost), Q5 (how much Gorger meat
+a refugee eats).
+
+**Anchors.** Regent: `resolve_reach` already works for any unit with Reach
+skill. Tender: a new sense beside `compute_visibility` that marks Reach
+users and the two machines. Lash: the time-unit cost in `resolve_shot`,
+and a list on `Unit` of targets already asked. Harnesses: three rows at the
+end of `ARMORS` (6 to 9) and three at the end of `WORKSHOP_BLUEPRINTS` (14
+to 17); the bodies must be judged and accepted first. Meals:
+`run_daily_hunger_and_wounds` in `main.rs`, where `gorger_meat` is counted
+and never eaten; gated on the REFUGEE RATIONS topic. Growth and promotion
+assume humans: the block in `apply_post_battle_outcome_to_roster` and
+`evaluate_force_promotions` in `data.rs`.
+
+---
+
+### W52. The map builder takes a plan
+
+**Lane:** code. **Size:** medium. **Status:** READY.
+
+**Why.** `gen_map` reads only the biome and the seed. It always places the
+player's craft in the west, the enemy craft in the east and one house in
+the middle. The base-interior battle, the Moon and every map recipe need
+those to be choices. This wave makes them choices and changes no map.
+
+**Read first.** `src/tactical.rs`: `gen_map` (all of it), where it is
+called in `Battle::new_headless`, `is_in_evac_zone` (the evacuation zone is
+written as bare coordinates). `src/tactical/scene.rs`: `build_scene`, the
+unconditional call to `draw_landing_craft`.
+
+**Files you may write.** `src/tactical.rs`, `src/tactical/scene.rs`,
+`src/tactical/actions.rs`, `src/bench.rs`.
+
+**Change.**
+1. `pub struct MapPlan { player_craft: Option<Rect4>, enemy_craft: Option<Rect4>, buildings: Vec<Rect4>, player_spawns: SpawnRule, alien_spawns: SpawnRule, evac_zone: Option<Rect4> }`
+   where `Rect4` is four whole numbers (x0, y0, x1, y1).
+2. `MapPlan::standard()` returns exactly the rectangles `gen_map` has
+   written into it today. Read the numbers out of the function; do not
+   round or tidy them.
+3. `gen_map` takes `&MapPlan` and uses it in place of its bare numbers. A
+   plan with no player craft builds none. The order of every call on the
+   map's random generator must not change for `MapPlan::standard()`.
+4. `Battle` keeps the plan. `is_in_evac_zone` reads `plan.evac_zone`.
+   `build_scene` draws the landing craft only when the plan has one.
+5. Everything that starts a battle passes `MapPlan::standard()`.
+
+**Tests to add.**
+- `standard_plan_builds_the_same_map_as_before`: for seeds 1 to 20 on two
+  biomes, compare the tile list against a hash taken before the change.
+- `a_plan_without_a_player_craft_has_no_craft_tiles_and_no_evac_zone`.
+
+**Bench drift:** none. That is the proof. **Self-test:** not at risk.
+
+**Docs.** `CODE_MAP.md`.
+
+---
+
+### W53. The base-interior map and the battle that starts inside
+
+**Lane:** code for the map and rules, eye for the look. **Size:** large.
+**Status:** AFTER W52.
+
+Package 5b. Decided: high infection "brings a battle that starts inside the
+base with no warning"; enemies "step out of the workshop and the stores"
+(MACHINE SHOP and SUPPLY BAY). Cut into three cards when W52 is done:
+
+1. **The builder.** `fn base_interior_plan(base: &Base) -> (MapPlan, Vec<Tile>)`:
+   turn the 6 by 6 grid of modules (`Base.grid`, `Base.facilities` in
+   `main.rs`) into rooms and corridors on the 26 by 26 map, 4 squares a
+   module with shared walls and a doorway where two modules touch. No
+   craft, no evacuation zone.
+2. **Starting it.** `tactical::start` in `actions.rs` already accepts a
+   battle with no site. `launch_selected_site` in `main.rs` insists on a
+   site and a transport; a second entry `start_base_battle` does not.
+   `SiteKind::BaseDefense` exists and is unused.
+3. **The trigger.** `run_daily_scrub_and_infection` in `main.rs` sets the
+   flag `HIGH_INFECTION_RISK` and returns nothing. It returns an event
+   instead, and `daily_tick` starts the battle. Until this exists, high
+   infection is safer than low.
+
+How the squad is chosen (who is in the base that day) is a rule to settle
+with the owner when the card is cut.
+
+---
+
+### W54. Losing the campaign
+
+**Lane:** code. **Status:** ASK Q74.
+
+`game_over` is set in two places in `finish_battle_with_outcome`
+(`main.rs`), both wins. The losing text in `draw_end` can never be shown.
+**Anchors:** `run_monthly_review` (funding falling to nothing; nations
+taking separate terms), `daily_tick`, `apply_post_battle_outcome_to_roster`
+(no soldiers and no money to hire), `draw_end`.
+
+---
+
+### W55. Training Reach
+
+**Lane:** code. **Status:** ASK Q75.
+
+Recruits are made with `psi_skill: 0` in `src/data.rs` and nothing raises
+it, so `resolve_reach` refuses every soldier. The REACH WING
+(`FacilityType::PsiWing`) and the REACH STUDIES topic (`PSI_WING`) have no
+effect. **Anchors:** `daily_tick` in `main.rs` (monthly training); the
+soldier screen in `base.rs` (showing the stat once known).
+
+---
+
+### W56 to W59. Options, controller, music, teaching
+
+**Status:** ASK Q82 to Q84. No anchors yet beyond: `Screen` enum and
+`draw_title` in `src/main.rs`; `src/audio.rs` (every sound is generated;
+`SoundEffects`); `handle_input` in `actions.rs` and the `update` function
+of each screen for controller input; `window_conf` in `main.rs` for full
+screen.
+
+---
+
+### W60. Real battle fire uses the phase 3 fire
+
+**Lane:** eye. **Size:** small. **Status:** READY.
+
+**Why.** The new fire (flame sheets, smoke, embers, merged lamps) only
+appears under `--fx fire`. A real burning tile in a battle still draws the
+old orange box and casts no light.
+
+**Anchors.** `debug_fire_squares` in `src/fx_lights.rs` returns squares
+only when the debug flag is set; `build_battle_fx` in the same file already
+reads live `Tile.pool` and shows how live state is fed in. The old boxes
+are drawn in `build_scene` in `src/tactical/scene.rs` (search for
+`fire` near the per-tile loop).
+
+**Change.** A function `battle_fire_squares(b)` that returns one
+`FireSquare` for every tile with `Tile.fire > 0`, with strength from the
+fire value, joined with the debug squares. Delete the old boxes. Burning
+trees and bushes use the taller flame the brief asked for.
+
+**Judged by.** Three screenshot rounds at night and at noon with a grenade
+fire and a Cinder trail. Frame time measured in a timed run, not under
+`--screenshot`.
+
+**Bench drift:** none (drawing only). **Self-test:** not at risk.
+
+---
+
+### W61. Flares become things soldiers carry and throw
+
+**Lane:** code, then eye. **Status:** ASK Q62 (the sky flare's name, cost
+and numbers), Q63 (whether a lit soldier is easier to spot).
+
+Both flares are drawing only, behind `--fx flare,skyflare`. **Anchors:**
+`hand_flares` and `sky_flare` in `src/tactical/lighting.rs` (they read the
+debug flag); a free land item slot (14 and 15 are free); `resolve_throw`
+in `actions.rs` (a flare is thrown like a grenade); a burn time, counted
+down in `resolve_turn_start`; `unit_in_steadying_light` (it does not count
+flares); the sky flare never burns out today.
+
+---
+
+### W62. The exporter: shared corners and a command line
+
+**Lane:** code. **Size:** medium. **Status:** READY.
+
+**Why.** `source_assets/blender/export_dem.py` writes three separate
+corners for every triangle. With the 60,000 corner limit that allows about
+20,000 triangles for both detail levels together. Only the Cinder fits.
+And the function that exports a real Blender object can only be reached
+from Python, not from the command line.
+
+**Read first.** `source_assets/blender/export_dem.py`:
+`export_blender_object_to_dem`, `main`. `src/model.rs`: the file layout
+(`to_bytes`, `from_bytes`, `validate`), and the test
+`python_export_dem_fixtures_roundtrip_and_emit_in_rust`.
+
+**Files you may write.** `source_assets/blender/export_dem.py`,
+`source_assets/blender/tests/` (fixtures), `src/model.rs` (tests only).
+
+**Change.**
+1. Corners that share a position, a normal, a texture coordinate and a
+   material within a small tolerance are written once and indexed. Hard
+   edges keep separate corners, because their normals differ.
+2. Add to `main`: `--export <object name> --out <file.dem>
+   [--lod1 <object name>] [--scale-id <id from scale_sheet.json>]`, to be
+   run as `flatpak run org.blender.Blender -b <file.blend> --python
+   export_dem.py -- --export ...`.
+3. The exporter prints corners, triangles and bytes written, and fails
+   with a clear message above 60,000 corners.
+4. Per-corner material and tint are written from the object's material
+   slots, using the `gfx::mat` numbers listed in `src/gfx.rs` (`mod mat`).
+5. `--self-check` gains a case: a cube exports as 24 corners and 12
+   triangles, not 36 corners.
+
+**Do not do.** Skeletons, clips and textures: those are W65 and W66.
+
+**Done when.** `python3 -P source_assets/blender/export_dem.py --self-check`
+passes with no Blender. The gate passes. The lead runs one real export of
+the Cinder in background Blender.
+
+**Bench drift:** none. **Self-test:** not at risk.
+
+---
+
+### W63. First model on the battlefield (the Cinder)
+
+**Lane:** eye. **Status:** AFTER W62.
+
+The Cinder is the one creature that fits the limit as it stands. Prove the
+whole path with it before any other model is made smaller. **Anchors:**
+`src/model.rs` (`from_bytes`, `emit_to_geo`,
+`validate_against_scale_sheet`; nothing outside the file calls any of it);
+a new model store on `Game` loaded once at start from `assets/models/`;
+`draw_alien` in `src/tactical/scene.rs`, where kind 10 draws its own cube;
+`MB` in the same file, which the emitted geometry must join. Judged in
+screenshots at the real camera height; frame time measured with 12
+Cinders.
+
+---
+
+### W64. The map is built once, not every frame
+
+**Lane:** eye. **Status:** READY.
+
+`build_scene` rebuilds every vertex of the ground, cliffs and props on the
+processor every frame, and the result is drawn up to six times (the sun's
+shadow, up to four lamp shadows, the scene). Models will not fit in the
+frame until the still parts are kept. **Anchors:** `build_scene` and
+`SceneMeshes` in `scene.rs`; `draw` in `hud.rs` (the pass order);
+`damage_obstacle` in `actions.rs` (the one place the still map changes;
+it must mark the map as changed); `Battle.gfx_ready` (the ground map is
+already kept this way). Measure frame time before and after with
+`--frametime` in a timed run.
+
+---
+
+### W65. Low-detail game models and baked surfaces
+
+**Lane:** eye. **Status:** AFTER W63; ASK Q65 (the Maul's height and its
+dead spike), Q66 (which creatures carry growth).
+
+The Blender creatures are 23,000 to 36,000 triangles. The game needs about
+1,500 to 3,500 each, with the detail baked into pictures. This wave also
+carries the second-pass fixes in
+`source_assets/blender/creatures/VERDICTS.md`. **Anchors:** each
+creature's `build.py`; a new bake script beside `export_dem.py`; the four
+free texture slots in the scene material in `src/gfx.rs` (8 of 12 are used
+today). The design is in Part 4, "Phase 4 Gate".
+
+---
+
+### W66. Bending models: the animation system
+
+**Lane:** eye. **Status:** AFTER W65.
+
+`src/model.rs` can read a skeleton and one clip and bend a model on the
+processor (`evaluate_clip_palette`, `emit_to_geo`). Missing: the exporter
+writing a skeleton and clips; blending between two clips; choosing which
+clip plays when; bending on the graphics card (`pack_palette_rgba32f` is
+ready and unused). Proved on one walking soldier, which needs `H1`.
+
+---
+
+## Part 4. Reference
+
+**The wave cards win.** Where the text below disagrees with a card or with
+Part 2, the card is right and the text below is older. The text below is
+the long-term design the cards are cut from. Its package descriptions say
+what each system is for; Part 2 says how much of it is built.
 
 ## Versions
 
@@ -74,17 +2503,12 @@ frame-time check):
    day/night tied to the clock, real city lights. **Done 2026-11-13.**
 2. Weather, remaining biomes, season and location selection. **Done
    2026-11-13** (see `STATUS.md` for what it covers and its known flaws).
-3. Flashlights, flares, fire. **In progress.** Weapon-mounted flashlights
-   (under the barrel, switching on by themselves in the dark and indoors;
-   `--lights auto|on|off`) and two flares (a thrown hand flare burning
-   red-white across about six squares, and a parachute sky flare lighting
-   most of the site; `--fx flare,skyflare`) are built and committed in
-   drawing code (decided 2026-11-13, tenth session). Still to build in phase 3:
-   fire (`G3`, shared by Cinder fires and the Maul's magma), the taker's
-   sick yellow-green Glow (`G4`, lighting the ground, the pools it leaves,
-   and the people it has hit; distinct from Registrar amber and fire orange,
-   decided 2026-11-13, tenth session), and the overcast, storm, and night
-   skies measured from three Poly Haven sky photographs (`G5`).
+3. Flashlights, flares, fire, the taker's Glow, and measured overcast,
+   storm and night skies. **Done as looks 2026-12-18.** Weapon-mounted
+   flashlights are live in battles. Fire and the flares show only behind
+   the `--fx` debug switch until waves W60 and W61 connect them to real
+   battle state. Glow pools are drawn from real state, but no rule makes a
+   pool until W43.
 4. Soldiers: appearance generator, visible kit and history, wounds, burning.
    The starting soldier wears one plain multinational grey-green kit across
    all biomes: fatigues, plate carrier, cloth-covered helmet, pouches, and
@@ -108,8 +2532,8 @@ frame-time check):
    animals and two machines (the taker and the builder). First-round Blender
    models exist and are accepted for eight kinds (`C01` to `C08`, verdicts in
    `source_assets/blender/creatures/VERDICTS.md`); the taker (`C09`) and the
-   builder (`C10`) come next. The Trestle is dropped from the design; it is
-   still in the code until package 1b. The Cinder is a glowing cube-shaped
+   builder (`C10`) come next. The Trestle is dropped from the design; it was
+   taken out of the spawn lists in package 1b and its slots are reserved. The Cinder is a glowing cube-shaped
    rock that rolls and shows no Registrar marks at all (decided 2026-11-13,
    tenth session). The Maul carries a black square-sided Registrar stake
    spike standing about `1 m` proud on its upper back with a broken ring
@@ -284,8 +2708,8 @@ and `size_chart.py`), before any character or creature was modelled.
   read `source_assets/scale/scale_sheet.json`. There is only one copy.
 - **One settled anchor:** a battlefield square is **`2.0 m` across**, and a
   standing soldier in helmet and boots is **`1.8 m` tall** (decided
-  2026-11-13, tenth session; closes question 26). The code still draws at
-  `1.65 m` until job `K1` lands in Wave 2.
+  2026-11-13, tenth session; closes question 26). Job `K1` landed in Wave 2: the game draws
+  2 m squares. One rule still uses the old size (`RULE_SQUARE_M = 1.65`).
 - **Derived sizes in `scale_sheet.json`:** soldier shoulder width `0.55 m`
   (`0.70 m` with kit), door `1.0 m` wide by `2.1 m` high, low cover `1.0 m`,
   full cover `1.9 m`, ceiling `2.6 m`. Weapon ranges in metres, throw
@@ -407,158 +2831,12 @@ How every graphics phase is run (the user's standing brief):
 - Blender bakes are scripted, tested small first, and each baked file is
   checked. Models are made by us; CC0 Poly Haven surfaces and skies allowed.
 
-#### Phase 1 work order (done 2026-11-13)
-All eleven steps are done; kept as a record of how the port was made.
-Result and leftovers are in `STATUS.md`. File and function names are in `CODE_MAP.md`.
-Phase 2 has since changed three things in this list: weather is now drawn
-in 3D (steps 3 and 7 say 2D), `--weather` has three heavy forms and
-`--site` was added (step 10).
 
-1. `src/main.rs`: add `mod sky; mod gfx;`; give `Game` a `gfx: gfx::Gfx`
-   made with `Gfx::new(1920, 1080)` after the window exists; add debug
-   fields (clock override, cover/storm override, view name, frame-time
-   readout on/off).
-2. `src/tactical.rs`, mesh builder: `MB` keeps its `quad/tri/bx` calls (so
-   the hundreds of call sites survive) but writes lighting-format vertices:
-   real face normal, a current material (`mb.mat = gfx::mat::BUILT` etc.),
-   unlit colour, ambient occlusion in alpha. Two buffers: `lit` (drawn in
-   shadow and scene passes) and `over` (see-through, drawn in overlay
-   passes: smoke, move tiles, selection ring, halo) plus `glow` (fire,
-   embers, enemy hull lights, power-plant core). A colour with alpha < 1
-   routes to `over` automatically. Split into meshes of at most 60,000
-   vertices.
-3. Remove the old lighting: `shade` and `fogged` return the colour
-   unchanged, `bx` stops darkening sides, `cast_shadow` and the unit blob
-   discs are deleted, `sky()` and the grading rectangles in
-   `draw_surface_fx` go (rain/snow/dust streaks stay as 2D for now; phase 2
-   redoes weather).
-4. Ground: fill a 26×26 ground map from `biome_ground` per tile and call
-   `set_ground_map`; add wide apron quads (about 260 m) around the map in a
-   matching colour so the battlefield sits in country instead of floating.
-5. Light: build a `sky::Moment` from `Game.date` (or `--clock`), site
-   latitude/longitude from `MissionSpec`; cover/storm from weather (clear 0,
-   rain cover 1 + wet 1, snow cover 0.8, dust cover 0.3; `--weather`
-   overrides). Underwater: fixed hand-made look (dim blue-green sun from
-   above, heavy haze) through the same passes.
-6. Camera in `make_camera` only: same aim point, about 3.3× further back,
-   field of view about 14°, `z_near`/`z_far` set around the distance.
-   Check mouse picking (`screen_to_tile`) and name tags (`project`) still
-   line up; they use the same function.
-7. `draw()`: shadow_begin → lit meshes → scene_begin → lit meshes →
-   overlay_begin(0) → `over` + tracers → overlay_begin(glow) → `glow` →
-   finish → 2D weather → overlays → HUD.
-8. Build, run `--self-test` (must still pass: drawing only changed), then
-   `--demo tactical --screenshot`.
-9. Globe (`src/globe.rs` + situation map in `Game::draw`): pass
-   `sky::globe_sun_dir(moment)` as the sun instead of the frozen one; add
-   `assets/earth_lights.png` as a texture, lit on the night side with a
-   brightness threshold that falls as the sun gets lower, so big cities
-   come on first.
-10. Debug flags in `main`: `--clock "2027-06-21 8am"`, `--t <seconds to run
-    before the screenshot>`, `--biome <n>`, `--weather <clear|rain|snow|dust>`,
-    `--seed <n>`, `--view <wide|default|tele|low>`, `--frametime`.
-11. Three judged rounds, frame-time check, report; update `STATUS.md`.
-
-Risks seen in advance: per-frame mesh rebuild is drawn twice (shadow and
-scene) so watch frame time; unit and prop boxes have no ambient occlusion,
-so they may look pasted on until contact darkening is added under them;
-the old 44° view showed a horizon, the long lens shows only ground, so the
-apron must look good.
-
-#### Phase 2 record (done 2026-11-13)
-What it delivered. Result, best view and known flaws are in `STATUS.md`.
-
-- Weather drawn in 3D inside the scene (`draw_weather` in
-  `src/tactical.rs`): rain streaks with splashes and puddles, snowfall with
-  blowing drift, dust. Heavy forms: storm, blizzard, duststorm.
-- Rain streaks are drawn as if the shutter were open 1/30 of a second.
-  The art bible asks for 1/100, but shorter streaks look like white specks
-  from this height.
-- Snow lies on ground, roofs, trees and crates; sand has wind ripples. The
-  ground shader (the small program that colours the ground) gets the
-  amounts through one setting called `surf` in `src/gfx.rs`.
-- All seven land biomes in the world map (`assets/earth_data.png`) draw and
-  follow the season: 0 temperate, 1 farmland, 5 mountain, 6 rain forest,
-  7 desert, 9 ice, 11 northern forest.
-- `--site <lat,lon>` picks a real place. The battle screen labels the hour
-  (MIDDAY, EVENING and so on) and, in the tropics, WET SEASON or DRY SEASON.
-- Game rule change: the world-map lookup was 180° of longitude off, so
-  every site got the terrain of the far side of the planet. Fixed in
-  `data::world_index`. Missions everywhere now get the right terrain.
-- Two things to keep: the draw buffer set in `src/main.rs`
-  (`gl_set_drawcall_buffer_capacity(65_535, 400_000)`) must stay at or
-  under 65,535 vertices (corner points) or drawing breaks; and the lens
-  has an exposure offset (`ev_bias` in `gfx::Lens`) that brightens snow
-  scenes.
-- 5.56 ms per frame at 1920×1080. Self-test passes.
-
-Mechanical gaps found during the code read, to schedule inside 1.0:
-- No save or continue.
-- Fog of war is computed but not drawn; enemies show on unseen tiles.
-- The battlefield is a single height layer: no stacked floors, roofs or doors.
-- The generator ignores mission type, craft size and time; every map has the
-  same layout.
-- Fire does not spread and nothing has a flammability value.
-- Only the enemy gets reaction fire.
-
-More gaps found on 2026-11-13. The game systems track below fixes them:
-- A soldier's mission count never goes up, and wounded soldiers never
-  actually rest (package 1).
-- Every win pays the same fixed Spine and Glow and one generic corpse.
-  Nothing is read from the battlefield (package 2).
-- Every enemy kind behaves the same way (packages 1 and 4).
-- There are only two sides. Civilians and wild animals do not exist yet
-  (packages 1c and 4).
-- Soldiers have no working close-quarters attack. A stun baton is in the
-  weapon list, but no rule makes it need a target on the next tile
-  (package 2).
-- The final land mission is still placed on Earth's globe and is won by
-  killing everything (package 8).
-
-Three more, found while planning the third-session decisions:
-- The game writes nothing to disk that belongs to the player. The soldier
-  pool will be its first player file (package 10).
-- A soldier cannot be lost alive. A knocked-out soldier counts as dead,
-  nobody can withdraw, and the enemy never takes anyone. So the Registrar
-  can never "read" a soldier (package 1a-2).
-- There is no map of the inside of a base, so no battle can start there
-  (package 5b).
-
-### Design fan-out, first round (2026-11-13)
-
-The first round of design jobs was run by the lead through the `claude`
-command line, at most four at once, each job writing only in its own
-folder. The lead judged every result by eye. Full notes for the next
-session are in `docs/HANDOFF.md`; the briefs are in `docs/briefs/`.
-
-**Done and accepted:** the scale sheet (S0); flashlights (G1) and flares
-(G2), which are the first two parts of graphics phase 3; first models of
-the Regent, Tender, Lash, Gorger, Kite, Bloat, Maul and Cinder (C01 to
-C08). Verdicts: `source_assets/blender/creatures/VERDICTS.md`.
-
-**Not started, in this order:**
-
-| Job | What | Model | Waits for |
-|---|---|---|---|
-| G3 | Fire | Fable | nothing |
-| G4 | Glow | Fable | G3 |
-| G5 | Night, overcast and storm skies | Fable | G4 |
-| K1 | Two-metre squares: rule code | Opus | G5 (all five touch `src/`, one at a time) |
-| D1 | Documents for the decisions (`ROADMAP`, `CODE_MAP`, `ART_BIBLE`, `NAMES`, `STATUS`, `LORE`, `MECHANICS`) | Sonnet | Done in Wave 1 (2026-12-17) |
-| C09 | The taker | Fable | nothing |
-| C10 | The builder | Fable | nothing |
-| R1 | Ribbons | Fable | nothing |
-| P1 | Fetch the body model | Sonnet | nothing |
-| H1 | Soldier kit | Fable | P1 (loads `mpfb2_cc0/3dobjs/`) |
-| H2 | The head | Fable | P1 |
-| H3 | Portraits | Fable | H2 |
-| R2 | Dress uniform and ribbon board | Fable | H2, H3, R1, P1 |
-| S1 | Size checks of every model | Sonnet | all creatures |
-
-#### What the first round showed (all proposed; to settle with the owner)
+#### What the first design round showed (all proposed; to settle with the owner)
 
 **The model loader is the gate.** The game draws props as plain boxes
-(`draw_prop` in `src/tactical.rs`) and cannot load a Blender model. One
+(`draw_prop` in `src/tactical/scene.rs`). A loader for our model file now
+exists (`src/model.rs`) but the game does not call it yet (waves W62 to W66). One
 script must bake each model's surface into pictures and export it, and the
 engine must load and draw it. Creatures, soldiers and props all wait on
 this. Already planned in phase 4; nothing else in the art can reach the
@@ -608,53 +2886,6 @@ To settle with the owner: which props do something when destroyed, and
 whether wrecks stay on the map as new cover. Both are places where
 players find their own stories.
 
-#### Graphics Phase 3 Light & Shadow Arbitration Design (2026-12-17)
-
-`src/gfx.rs` compiles fixed shader arrays of **`MAX_LAMPS = 24`** moving lamps
-and **`MAX_LAMP_SHADOWS = 4`** `1024×1024` shadow tiles packed inside one
-`2048×2048` `Depth32` texture (`LampShadow`), alongside one `4096×4096`
-`ShadowMap` (sun by day, `SkyLamp` parachute flare at night). Once `G3_fire`
-and `G4_glow` join flashlights and flares, candidate lamps can exceed `24`.
-Arbitration in `tactical::draw` is deterministic:
-
-- **Tuned baselines stay locked:** `FLASH_POOL = 0.07`, `FLARE_LIGHT_UP = 0.8`,
-  `FLARE_COLOUR = (1.0, 0.13, 0.09)`, `FLARE_GROUND = 0.5`,
-  `SKY_SHARE = 1.0 / 40.0`, and `SKY_NIGHT_STOPS = -1.5` (holding night
-  auto-exposure back when a `SkyLamp` casts shadows). Brief lamp strengths
-  divide by `~35` for this camera; emissive core radiances (`30.0` fire base,
-  `3.5` Glow pool surface) stay unscaled.
-- **`G3_fire` (`--fx fire`, `<= 6` merged fire-group point lamps):**
-  - Camera-facing scrolling-noise flame sheets (`30` white-hot base -> yellow ->
-    `6` orange -> dark red tips; `1.5 m` ground flames, `1.5×` height on
-    burning trees/bushes), darkening grey-brown smoke rising `>= 15 m` (lit
-    warm orange near the base and by sky above), rising cooling embers, and
-    matte charcoal scorched ground (`0.05` brightness).
-  - Adjacent burning squares cluster into at most **6** merged fire-group
-    `Lamp::point` lights at `1.2 m` height (`FIRE_LIGHT_UP`), colour
-    `(1.0, 0.55, 0.22)` pushed warm, reach `16.0 m`, strength scaled by cluster
-    tile count (`<= 4` tiles linear, saturating) divided by `35`, `±20%`
-    `3–7 Hz` smooth flicker, and `0.3 m` horizontal wander.
-- **`G4_glow` (`--fx glow`, `<= 8` nearest pool point lamps):**
-  - Sick yellow-green `(0.78, 0.90, 0.12)` (`#c8e61e`) ragged uneven pools
-    (`0.8 m`, `1.6 m`, `2.4 m`) plus `5 m` broken spit streak, surface radiance
-    capped at **`3.5`** so pools read yellow-green instead of clipping white,
-    with slow internal veins, a `10 cm` dark wet rim (`0.3×` ground albedo,
-    `wet = 1`), and a `4 s` `±8%` breathing pulse.
-  - Every pool surface draws in the scene, while point lamps (`GLOW_LIGHT_UP`
-    named constant `0.35 m`, reach `3.5–6.0 m`, strength from `1.2 / 35` at
-    `1 m` outside the rim) are capped to the **8** pools nearest `cam.target`.
-- **24-lamp & 4-shadow-tile priority budget:**
-  1. **Hand flares (`<= 3`):** nearest burning hand flare claims the `round`
-     4-way horizontal shadow slot (`set_lamps_round`, preempting cone shadows;
-     whether fire or Glow ever preempts cone shadows is Q71).
-  2. **Merged fire groups (`<= 6`):** sorted by cluster intensity / focus
-     distance.
-  3. **Glow pools (`<= 8`):** nearest `cam.target`.
-  4. **Weapon flashlights (remaining `7..24` slots):** selected soldier first,
-     then active beams with `1.5 m` previous-frame distance hysteresis so
-     camera panning never pops beams on and off; top `4` nearest cones cast
-     `1024²` shadows whenever no hand flare holds `round`.
-
 #### Phase 4 Gate — Model, Texture & Animation Pipeline Design (2026-12-17)
 
 Nothing from Phases 4 to 9 reaches the battlefield until one deterministic
@@ -694,7 +2925,11 @@ pass** and **65,535 vertices per drawcall buffer** (`MB_MAX = 60_000`):
 
 #### Two-Metre Square & Multi-Square Unit Architecture (`K1` -> Step B Rules)
 
-- **Step A — `K1` Drawing-Only `2.0 m` Squares (Wave 2, zero rule drift):**
+- **Names in this section are older than the code.** `explode` is now a
+  thin wrapper over `resolve_explosion`; `tick_smoke_and_fire` is
+  `tick_fire_and_smoke_tiles`, and burning units are handled in
+  `resolve_turn_start`; `stray_miss_squares` has moved. Find them by name.
+- **Step A — `K1` Drawing-Only `2.0 m` Squares (done in Wave 2, zero rule drift):**
   - Set `pub const TILE: f32 = 2.0;` in `src/tactical.rs` (board becomes
     `52 m × 52 m`; scale `shadow_begin` radius proportionally `34.0 m` -> `42.0 m` (`21.0 * TILE`) so `52 m × 52 m` corners and low-sun shadows stay inside the `4096²` shadow map).
   - Add `pub const RULE_SQUARE_M: f32 = 1.65;` for `stray_miss_squares`
@@ -727,30 +2962,6 @@ pass** and **65,535 vertices per drawcall buffer** (`MB_MAX = 60_000`):
   `on_break: OnBreak` (`None | Burn | Explode` routed through pure
   `resolve_explosion`), hiding swaps behind one shared debris set (`metal`,
   `glass`, `wood`, `masonry`).
-
-#### Swarm Wave Execution Schedule (From Wave 2 Onward)
-
-- **`Neon` Lane (Systems, Rules, Code Hygiene & Checks):** `Cargo.toml`,
-  `src/dice.rs`, `src/data.rs`, `src/base.rs`, `src/dogfight.rs`, simulation
-  rules in `src/tactical.rs`, headless/save/pool/bench modules, `P1`, `S1`.
-- **`Hydrogen` Lane (Graphics, Shaders, Asset Pipeline & Docs):** `src/gfx.rs`,
-  `src/sky.rs`, `examples/lightlab.rs`, `src/model.rs`, tactical drawing/lights,
-  `G3`–`G5`, `C09`, `C10`, `R1`, `H1`–`H3`, `R2`, architecture docs.
-- **`Carbon` Adversarial Review & Verification Gate:** zero compiler warnings
-  across game and `lightlab`, `cargo test --release`, `--self-test
-  /tmp/selftest_result.json` invariance, fixed-order table and privacy audit,
-  and GitHub PR line-level review + fix before merge.
-
-| Wave | `Neon` Lane (Systems / Hygiene / Checks) | `Hydrogen` Lane (Graphics / Blender / Docs) | `Carbon` Gate & Checkpoints |
-|---|---|---|---|
-| **Wave 1** *(done 2026-12-17)* | Codebase audit, `CODE_MAP.md`, `D1` companion docs (`ART_BIBLE.md`, `NAMES.md`, `STATUS.md`, `LORE.md` tail), `MECHANICS.md` & `mechanics.json` sync | `DESIGN_AUDIT.md`, `ROADMAP.md` (Working draft 5), `HANDOFF.md` | Carbon PR #2 review, 6-point fix, and merge to `main` |
-| **Wave 2** *(next)* | 1. Fix 3 compiler warnings (`src/sky.rs` `lightlab` dead-code items, `Cargo.toml` `serde` warning). 2. `K1_two_metre_squares` (`TILE = 2.0`, `RULE_SQUARE_M = 1.65`, `1.80 m` box soldier, `scale_sheet.json` test). 3. Folder job `P1_mpfb_fetch` | 1. `G3_fire` (`--fx fire`, `<= 6` merged fire lamps) & `G4_glow` (`--fx glow`, `<= 8` yellow-green pool lamps + 24-lamp priority arbitration). 2. Parallel folder jobs: `C09_taker`, `C10_builder`, `R1_ribbons` | Zero warnings; `cargo test`; `--self-test /tmp/selftest.json` unchanged; owner screenshot rounds for `K1`, `G3`, `G4` |
-| **Wave 3** | 1. Split `src/tactical.rs` into simulation (`src/tactical.rs`) and rendering (`src/tactical_draw.rs`). 2. Package 0 Slices 2 & 3 (8-dir `reachable`, discrete `resolve_move`, symmetric `OVERWATCH`, pure morale/fear/bond hooks). 3. `S1_size_checks` | 1. `G5_skies` (3 Poly Haven 2k EXRs -> `photo_states.json` -> `src/gfx.rs` with `state_look_hand` fallback). 2. Dependent chain after `P1`: `H1_soldier_kit` & `H2_head` -> `H3_portraits` -> `R2_dress_uniform`. | Zero warnings; self-test check; `check_sizes.py` exit 0; owner check on `H2` slider sheet (Q39) and Phase 3 sky shots |
-| **Wave 4** | Package 0 Slices 4 & 5 (`dt`-free AI, per-creature dispatch, 1-roll Reach, pure `BlastEvent`s + friendly-blast `incidents`, `BattleOutcome`), Decision G child `Dice` streams, `SaveEnvelope` (`IRON MAN MODE`, `FIXED DICE`), `--bench` & `--agent-play` | Phase 4 `.dem` exporter & `src/model.rs` loader, 4-slot baked atlas + `BonePalette` GPU skinning in `src/gfx.rs`, proven on 1 walking `H1` soldier and 1 single-building map-recipe benchmark (`< 12 ms`, `< 60,000` verts) | 1,000-battle `--bench` dice calibration (`|z| <= 3.0`); atomic save/reload & `FIXED DICE` cursor tests; 60 fps model gate |
-| **Wave 5** | Package `1` (`1a`, `1a-2`, `1b` Trestle `RESERVED`, `1c` hooks & `Wild`/`Civilian` sides), Step B `2.0 m` rule migration + multi-square deduplication (after Q64), Package `10a` (`pool.json`, typing, arrival), Package `2` (`SHOTGUN`, `KNIFE`, `SLAG`, loot) | Creature texture pass & `VERDICTS.md` second-pass fixes (after Q65, Q66), Phase 6 weapon/item models, `Screen::Pool` & debrief `ROLL LOG` / Moment-of-the-Battle UI | Multi-square unit tests; pool privacy audit (off in debug modes); bench loot economy check |
-| **Wave 6** | Package `3` (`3a`–`3g` strengths, fears with light-steadying Q70, earned traits, `3f` 11 ribbons + citations + ribbon history + shielding + bonds) & Package `4` (Bloat, Kite, Gorger + radar, Maul + spike, Cinder, Brooder + pools, Lathe) | Package `10b` in-game 3D slider head builder + 6 portrait stages + `R1`/`R2` ribbon board & dress uniform rendering + creature rigs and motions | Bench zero-fire coverage report across all traits, fears, ribbons, and 10 creatures; portrait & motion judging |
-| **Wave 7** | Package `5a`/`5b` (Mess Hall, Scrub Room, Refugee Quarters, hunger/infection, base-interior map, Memorial Wall), Package `6` (Refugees & harnesses), Package `7` (5 signposts & kind-11 human worker item-slot helper), Package `8` (Moon low-gravity finale & Tender curve), Package `10c` | Phase 7 base interiors, Phase 8 `40–80` piece map-recipe kit & 3-state breakables (after Q67), Phase 9 craft, lunar heightmap & dark-side Registrar lighting, Tender merge ending | Full 1,000-campaign `--bench campaign`; `1.0` save freeze; final visual sign-off |
-
 
 ### 2.0 — Our version
 - One merged campaign: land and sea in the same war, balanced by playtest.
@@ -806,7 +3017,8 @@ It does not change the order of the graphics phases. Each package below
 names the graphics phase it fits best with, so the rule and the picture
 for the same thing can be made close together.
 
-The plan comes from a read of the code. As of 2026-12-17, Package 0 step 1 (logged rule dice and unified shot odds) and battle-rules Slice 1 (window-free shooting, cover hits, strays, scenery damage, friendly-fire incidents, and the 50 to 150 percent damage roll) are built and committed on `main`; the remaining slices of Package 0 and Packages 1 to 10 are specified below.
+How much of each package is built is in Part 2 and on the wave cards. The
+package text below says what each system is for and what was decided.
 
 Added after that on 2026-11-13, decided by the user and the lead: **package
 0, the test bench.** It is the first package of the track, before every
@@ -855,18 +3067,17 @@ the open questions" in `LORE.md`). What changed:
   (3.0) can store it later. Package 0 builds the proper save system, so
   from then on the records it writes are a file format that must be
   versioned.
-- A soldier's mission count never goes up today. Traits, portraits and
-  earned traits all need that fixed first. That is why package 1 comes
-  first among the packages that change the rules (package 0 comes before it).
+- A soldier's mission count now goes up (package 1a, built). Traits,
+  portraits and earned traits needed that first.
 - Any new dice roll in the self-test's path changes its result. Each
   package says whether the self-test is safe. Where it is not, the stored
   result is re-made on purpose and compared.
 - New rows go at the end of tables. Nothing is renumbered.
 - Names inside the code stay as they are (for example the fields are still
   called `lattice` and `electrolyte`). Only what the player reads changed.
-- The game writes no player file today. The soldier pool (package 10) is
-  the first. It lives in the player's own data folder, never in the
-  project folder, because the project is published.
+- The soldier pool (package 10a, built) is the game's first player file.
+  It lives in the player's own data folder, never in the project folder,
+  because the project is published. Saves will live beside it.
 - Exact numbers are set with the test bench, then checked by playing, once
   each system exists. Until then every such number is a named value kept in
   one place, so it is easy to find and change. The bench runs thousands of
@@ -905,6 +3116,8 @@ the open questions" in `LORE.md`). What changed:
   5b can wait until just before package 7.
 
 ### Package 0. The test bench (decided 2026-11-13 by the user and the lead)
+
+**Build state (2026-12-24).** Built: dice, shot rules, movement, turn start, Reach, blasts, the battle bench, the roll log, the seed bar. Not built: one shared alien AI (W11, W12), the two extra reports (W14), skill levels (W16), separate dice (W19), campaign state and commands (W20 to W22), saves (W23 to W25), the campaign bench and agent play (W26).
 
 No art needed. First package of the track. Graphics phase 3 may come first
 or run alongside.
@@ -997,8 +3210,8 @@ package 0:
    Three kinds of dice with a roll log (`src/dice.rs`, 7 unit tests), and one
    shot-odds rule (`Battle::shot_odds`, `walk_line`) for the shown and rolled
    number, with height, range and cover (decided in the eighth session, see
-   `LORE.md`). Not built yet: the `ROLL LOG` screen, the `SEED` box on the
-   new-campaign page, saves, `IRON MAN MODE` and `FIXED DICE`.
+   `LORE.md`). The `ROLL LOG` screen and the seed box are built (Wave 5). Not built yet:
+   saves, `IRON MAN MODE` and `FIXED DICE` (waves W23 to W25).
 2. Battle rules, built in window-free slices (`&GameData` + `Battle.dice` -> plain events):
    - **Slice 1: shooting and damage. Built and committed on `main` (2026-11-13,
      19 unit tests in `odds_tests`).** `resolve_shot` returns `Vec<ShotEvent>`
@@ -1046,6 +3259,8 @@ package 0:
    `0%`/`100%` bounds), and (3) Event & Rule Coverage flagging zero-fire rules.
 
 ### Package 1. Groundwork
+
+**Build state (2026-12-24).** Built: records, mission kind and gravity, story flags, lost soldiers, knock-out, WITHDRAW, Trestle removal, creature hooks, wild and civilian sides, home side. Not built: the goal (W17), waking and carrying (W32), the alien side taking a soldier (W40), the "none" soldier pointer (W18), a weapon row per creature (W41 sheet), the `held` status.
 
 No art needed. Can be done alongside graphics phase 3.
 
@@ -1122,6 +3337,8 @@ nothing.
 
 ### Package 2. Shotgun, knife, Slag and real loot
 
+**Build state (2026-12-24).** Built, all four parts. Open: Glow from pools is always zero until the taker exists (W43); weapons and armour are not drawn from stock (W47).
+
 Pairs with graphics phase 6 (weapons, items, materials). Collecting Glow
 from pools pairs with phase 3, where the glowing fluid is drawn.
 
@@ -1164,6 +3381,8 @@ from pools pairs with phase 3, where the glowing fluid is drawn.
   (`MECHANICS.md`) is updated.
 
 ### Package 3. Soldier strengths, fears, earned traits, changing portraits, ribbons
+
+**Build state (2026-12-24).** Built: dealing, storage, the soldier file, six-stage portraits, ribbon bars and history, citation unlocks and the book, the memorial wall, deployments. Not built: any effect in battle of a strength, fear, earned trait or citation; the reveal; bonds; shielding; moment of the battle; footprints. Waves W27 to W37.
 
 Pairs with graphics phase 4 (soldiers). Large. Needs 1a: without it the
 mission count is always zero.
@@ -1360,6 +3579,8 @@ the fifth session (campaign, battle, visual).
 
 ### Package 4. Creature rules
 
+**Build state (2026-12-24).** Built with gaps: Bloat, Kite, Gorger, Maul, Cinder. Not built: the taker (Brooder), the builder (Lathe), civilians on the map. Waves W38 to W46.
+
 Pairs with graphics phase 5 (creatures). The taker's fluid and the
 Cinder's fires pair with phase 3. Large overall. Needs 1c for all.
 
@@ -1441,6 +3662,8 @@ it one row longer.
 
 ### Package 5. Mess Hall, Scrub Room, Refugee Quarters, infection
 
+**Build state (2026-12-24).** Built: the three modules, soldier meals, infection, scrubbing, low-risk sabotage. Not built: refugee meals (W51), the high-risk battle and the base-interior map (W52, W53). Using alien-derived equipment does not raise infection yet; only building it does.
+
 Pairs with graphics phase 7 (base modules and base people). Medium, plus
 one large new part (5b). Needs real loot (2d) for Gorger meat, and 1a so
 that resting really happens. Refugee Quarters is only useful once package
@@ -1505,6 +3728,8 @@ for the look. New. Needs 5a's infection number.
 
 ### Package 6. Freed aliens ("refugees") as soldiers
 
+**Build state (2026-12-24).** Not built. Waves W47 to W51.
+
 Pairs with graphics phases 4 and 5. Large. Needs packages 1, 3 and 5.
 
 - Adds a species to each soldier: human, Regent, Tender or Lash. A species
@@ -1546,6 +3771,8 @@ Pairs with graphics phases 4 and 5. Large. Needs packages 1, 3 and 5.
 - Model: Opus, with Fable for the species sheets.
 
 ### Package 7. Signposts and the human worker
+
+**Build state (2026-12-24).** Not built. The event screen exists and nothing feeds it. Waits on W40, W42 and W53.
 
 Pairs with graphics phase 8 (environment, civilians). Needs all of package
 1: records (1a), ways to lose a soldier (1a-2) and the sides (1c). Needs
@@ -1619,6 +3846,8 @@ and sound. Needs 1a-2.
 
 ### Package 8. The Moon finale
 
+**Build state (2026-12-24).** Built: low gravity for throws and debris only. Not built: everything else. The 8-wins shortcut and the "is dead" win text are still in `finish_battle_with_outcome` and `draw_end` in `src/main.rs`.
+
 Pairs with graphics phase 9 (craft and the final sites). Large. Needs
 package 6 (Tenders), package 7 (goals and scripts) and graphics phase 3
 (dark-side lighting).
@@ -1665,6 +3894,8 @@ Version 3.0. A design note only for now. No code and no graphics pairing.
 - Size: large. Model: Opus for the split, Fable for the design.
 
 ### Package 10. The soldier pool (the user's idea, 2026-11-13)
+
+**Build state (2026-12-24).** 10a built, except the service record (W33). 10b and 10c not built; 10b waits on the head job `H2`.
 
 A page reached from the game's start screen. The player creates soldiers
 there once. Soldiers from the pool are pulled at random into every
@@ -1974,11 +4205,41 @@ in the code:*
     flashlights keep the 4 shadow tiles whenever no flare burns; Phase 3).
 72. Fallen or stunned `kind = 11` human worker item-slot policy (recommended:
     grant no warehouse specimen item, updating `lost_soldiers` / debrief
-    records instead; alternative: allocate free `SURFACE_ITEMS` slots `74` and
-    `75`; Package 7b).
+    records instead; alternative: allocate two free `SURFACE_ITEMS` slots; slot `74` is now
+    SLAG, so the first free pair is `75` and `76`; Package 7b).
 73. Single-square cover tie-break order when one square holds an obstacle, a
     friendly unit, and smoke (recommended: confirm live Slice 1 order
     `obstacle -> friend -> smoke` in `tactical.rs:1076–1083`).
+
+*Added 2026-12-24 with the code audit. None is decided. Each blocks the wave
+named:*
+74. How the campaign is lost. Today it cannot be (wave W54).
+75. How a soldier's Reach skill is trained, and what the REACH WING does.
+    Today every recruit has none and nothing raises it (wave W55).
+76. Whether soldiers draw armour and weapons from the base's stock, and
+    whether the player picks armour by hand. Today both follow the number
+    of missions won (wave W47).
+77. Which missions have civilians, how many, and how much of the civilian
+    design on the ideas list is in for 1.0 (wave W42).
+78. How the alien side knows where the squad is. Today an alien with
+    nobody in sight walks straight to the nearest soldier.
+79. Whether unexplored ground is dimmed, and how (a look; follows W13).
+80. Waking and carrying an unconscious soldier: what it costs, whether the
+    carrier can fire, how a soldier is woken (wave W32).
+81. Things on the ground: whether soldiers can drop, pick up and swap
+    weapons and kit in a battle, and what a dying soldier leaves (wave
+    W45).
+82. The options screen and controller play: what the player can set, and
+    whether the game must be fully playable on a controller for 1.0 (waves
+    W56, W57).
+83. Music: none, generated in code like the sounds, or composed (wave W58).
+84. How a new player is taught the game (wave W59).
+85. Which licence the public repository carries.
+86. BREACHER's "door": the map has gaps in walls and no doors (wave W36,
+    with question 36).
+
+*Questions 87 to 89, left over from the rule-sheet rounds, were settled on
+2026-12-25: the approved lists are in `LORE.md`, "Eleventh session".*
 
 ## Ideas (unsorted; we sort these into versions together)
 

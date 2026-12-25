@@ -1232,6 +1232,131 @@ The owner chose this; nothing was added unasked.*
   soldiers spot the buried Gorger's sign better than others. The numbered
   list is in `ROADMAP.md`, "Still to decide with the user", items 62 to 69.
 
+### Eleventh session (2026-12-24): rule sheets for the machines, strengths and taking a soldier
+
+Three question rounds, held after the code audit. The owner decided the
+rules below. Nothing here is built. Every number is a starting figure, kept
+as a named value, set with the test bench and then checked by playing.
+
+**The taker (Brooder)**
+- **A spit eats armour.** Each spit strips armour points from the soldier
+  it hits, and keeps wearing a little more off on the following turns.
+  Health damage starts only once the armour is gone. Better armour lasts
+  longer by itself; armour already damaged by bullets gives out sooner.
+- **A pool works like a spit.** Stepping into a pool gives one dose of
+  fluid. A soldier still standing in it at the start of a turn takes one
+  more. Armour soaks it the same way.
+
+**The builder (Lathe)**
+- **Building a taker takes 3 turns in a row beside a pool.** Any damage to
+  the builder sets the count back to zero.
+- **It can re-spike a wild Maul.** A builder that reaches a Maul whose
+  control spike was destroyed, and works on it for 2 turns without being
+  hit, drives in a new spike. The Maul returns to the enemy side.
+  - *Story this allows:* free the beast, then race to kill the builder
+    before it takes the beast back.
+
+**Strengths**
+- **RECKLESS, "under fire":** an enemy shot was aimed at this soldier since
+  their own last turn began, hit or miss.
+- **PROTECTIVE:** when a squadmate in sight is hit, the soldier takes one
+  snap shot at the attacker at once, with a bonus, paid from their own time
+  units. If the squadmate goes down, the soldier rolls at the start of
+  their next turn; on a fail they run to the fallen before the player gets
+  control.
+- **When a strength is revealed:** the first time it actually changes an
+  outcome (a panic that did not happen, a return shot, aim that held while
+  wounded). The battle log says what happened and why, and it is written
+  on the soldier's file.
+
+**Earned traits**
+- Good earned traits are permanent. Bad ones, such as shell shock, wear
+  off after a run of missions without a panic (5 to start).
+  - *Story this allows:* a broken soldier who comes back.
+
+**The enemy taking a soldier**
+- **How long a Regent holds a soldier.** A soldier taken by an enemy
+  Regent's Reach stays taken until that Regent is killed, knocked out, or
+  loses sight of them for a whole turn. If the battle ends while they are
+  held, they are lost alive and the Registrar has read them.
+- **When a Regent chooses to take.** It tries to take a soldier whose
+  morale is below half, or who has no squadmate within 4 squares.
+  Otherwise it routs. Keeping the squad together and steady prevents it.
+- **Carried off.** A Tender next to an unconscious soldier can pick them
+  up and walk toward the enemy craft. If it reaches the craft, the soldier
+  is abducted. If the Tender is killed first, the soldier drops, still
+  alive.
+
+**Close attacks**
+- Each creature that fights up close gets its own attack, with a plain
+  name of its own on screen (the creature and the attack, for example a
+  bite or a slam). The full list of names and starting numbers is put to
+  the owner for approval before anything is built.
+
+**Approved lists (2026-12-25).** The owner approved three lists of
+starting figures. All are tuned with the test bench, then checked by
+playing.
+
+*Strengths*
+
+| Strength | Starting rule |
+|---|---|
+| BRAVE | Panic is only tested below 35 morale (others: 50) |
+| COLD | Loses no morale when a squadmate dies. +20 against Reach. Squadmates within 3 squares get back 10 morale a turn, not 15 |
+| EMPATH | -20 against Reach. Loses 15 morale for each civilian death in sight. Telling a copy from a person comes with the human worker |
+| PROTECTIVE | The return snap shot is at +15. If the squadmate falls, the soldier rolls their own morale to hold; on a fail they run to the fallen |
+| RECKLESS | +15 percent time units when an enemy is in sight at the start of the turn. -15 aim while under fire |
+| STEADY | Wounds and lost health never lower aim |
+| SUPERSTITIOUS | +1 aim for each mission with the same weapon, up to +10. Double morale loss when a squadmate dies within 4 squares |
+| LONER | +10 aim with no squadmate within 4 squares. -5 with two or more within 2 squares |
+
+*Earned traits*
+
+| Trait | Starting rule |
+|---|---|
+| IRON NERVE | +15 to the roll to hold when panic is tested |
+| LONE SURVIVOR | +5 aim, always |
+| DEADEYE | +5 on aimed shots |
+| FIELD SURGEON | The trauma kit heals 18, not 12 |
+| BREACH VETERAN | +10 aim at targets within 3 squares |
+| APEX HUNTER | +15 percent damage against the Maul, the Gorger, the taker and the builder |
+| SHELL-SHOCKED | Panic is tested below 65 morale. Wears off after 5 missions without a panic |
+
+*The taker's spit*
+- Range 6 squares.
+- One dose strips 6 armour points from every face over three turns: 3,
+  then 2, then 1. COMBAT UNIFORM gives out after about 2 doses, SPINE
+  CARRIER about 8, SEALED FRAME about 15.
+- Once the armour is gone, the same 3, 2, 1 comes off health.
+
+*NEUTRALISING SPRAY* (a new item and a new research topic of the same
+name)
+- Used on yourself or a soldier beside you, for 10 time units. It clears
+  all fluid from that soldier.
+- A civilian must be sprayed within 2 turns of the spit.
+
+*Loot*
+- BROODER CORE: the cube, one for each taker destroyed.
+- LATHE CORE: the sphere, one for each builder destroyed.
+
+*The builder, in this order of choice*
+1. Re-spike a wild Maul: 2 quiet turns.
+2. Repair a taker or another builder beside it: 20 hit points for each
+   quiet turn. Never itself.
+3. Build a taker: 3 quiet turns beside a pool.
+4. Raise cover: one block of low cover for each quiet turn, on a square
+   beside it, between its side and the nearest soldier it sees. At most 4
+   in a battle.
+
+*Close attacks.* Three land creatures fight up close. The taker loses its
+close attack, because it spits. Sea creatures are untouched.
+
+| Name | Power | Aim | Time cost | Damage kind |
+|---|---|---|---|---|
+| MAUL SLAM | 64 | 90 | 22 percent | Kinetic |
+| GORGER BITE | 85 | 95 | 30 percent | Cut |
+| CINDER BURN | 46, plus its growth | 90 | 22 percent | Heat |
+
 ## Sea campaign: deferred (2026-11-13)
 
 The user's decision: the second (sea) campaign is not designed further

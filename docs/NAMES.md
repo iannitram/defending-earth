@@ -527,6 +527,19 @@ spelling.
 The exact numbers for hunger and infection are left for later. They will be
 set with the test bench, then checked by playing, once the systems exist.
 
+### Machines, loot and close attacks (eleventh session, approved 2026-12-25)
+
+Decided, not yet in the game. Item slots are chosen when each is built.
+
+| Name | What it is |
+|---|---|
+| NEUTRALISING SPRAY | Item, and the research topic that unlocks it. Clears the taker's fluid from a soldier |
+| BROODER CORE | Loot. The cube at the centre of a taker, one for each destroyed |
+| LATHE CORE | Loot. The sphere at the centre of a builder, one for each destroyed |
+| MAUL SLAM | The Maul's close attack. Replaces `NATURAL WEAPON` for the Maul |
+| GORGER BITE | The Gorger's close attack. Replaces `NATURAL WEAPON` for the Gorger |
+| CINDER BURN | The Cinder's close attack. Replaces `NATURAL WEAPON` for the Cinder |
+
 ### Changes to names already in the tables above
 
 - **Trestle** (land kind 8) was removed from land spawn pools in Package 1b
