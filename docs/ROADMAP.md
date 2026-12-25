@@ -271,7 +271,7 @@ they touch different files; the card's "Files you may write" says which.
 | W10 | Enemy craft hit by their accuracy | code | small | DONE 2026-12-25 |
 | W11 | One alien AI: delete the bench's copy | code | medium | DONE 2026-12-25 |
 | W12 | The alien turn resolves at once; the picture paces it | code | medium | DONE 2026-12-25 |
-| W13 | Unseen enemies are not drawn and cannot be targeted | code | small | READY |
+| W13 | Unseen enemies are not drawn and cannot be targeted | code | small | DONE 2026-12-25 |
 | W14 | Bench reports: shown against rolled, and event coverage | code | medium | READY |
 | W15 | Automatic build and test on every push | code | small | READY |
 | W16 | Three scripted skill levels in the bench | code | medium | AFTER W11 |

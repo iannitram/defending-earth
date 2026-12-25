@@ -397,7 +397,7 @@ pub struct Battle {
     pub reaction_shots: u32,
     /// The resolved enemy turn still being shown, or `None`. While it is `Some`, `units` and `tiles`
     /// hold what the player has seen so far, not the final result (see `AiPlayback`).
-    pub pending_reaction: Option<Box<actions::AiPlayback>>,
+    pub pending_ai: Option<Box<actions::AiPlayback>>,
     pub lmb_press: f32,
     pub rmb_press: f32,
     pub input_armed: bool,
@@ -1460,7 +1460,7 @@ impl Battle {
             turn: 1, hover: (0, 0), cam_yaw: 0.72, cam_zoom: 0.80, cam_pan: Vec2::ZERO,
             effects: Vec::new(), log: Vec::new(), mission: spec.clone(), underwater: spec.underwater,
             biome: spec.biome, weather, weather_desc, sun_dir, sun_col, ambient, fog_col, time: 0.0, alien_timer: 0.0, alien_step: 0, end_timer: 0.0,
-            shots_fired: 0, hits: 0, reaction_shots: 0, pending_reaction: None, lmb_press: -10.0, rmb_press: -10.0, input_armed: false, hud_health: false, hud_ammo: false, hud_objective: false,
+            shots_fired: 0, hits: 0, reaction_shots: 0, pending_ai: None, lmb_press: -10.0, rmb_press: -10.0, input_armed: false, hud_health: false, hud_ammo: false, hud_objective: false,
             selftest: false, target_alien: None, show_help: false, last_click: 0.0,
             move_tiles: Vec::new(), screen_flash: 0.0, victory_applied: false,
             end_turn_clicked: false, fire_clicked: false, reload_clicked: false,
@@ -1647,9 +1647,36 @@ impl Battle {
         })
     }
 
+    /// May the player see this unit on screen and aim at it? Always for the player's own side (a unit
+    /// taken by Reach counts as the side it is on now); anyone else only on a square the squad sees.
+    /// Judged on the square the unit is drawn on, which is its rule square except during a walk.
+    pub fn unit_seen_by_player(&self, unit_idx: usize) -> bool {
+        let u = &self.units[unit_idx];
+        let (ux, uy) = u.draw_xy();
+        let (x, y) = (ux.round() as i32, uy.round() as i32);
+        u.side == Side::Player || (in_bounds(x, y) && self.tiles[tile_idx(x, y)].visible)
+    }
+
+    /// The living unit on this square, if the player may know about it. For the mouse and the HUD.
+    pub(super) fn seen_unit_at(&self, x: i32, y: i32) -> Option<usize> {
+        self.unit_at(x, y).filter(|&i| self.unit_seen_by_player(i))
+    }
+
+    /// Runs a route search as the player knows the field: squares holding unseen units look empty.
+    /// The walk itself (`resolve_move`) still stops short of whoever is really there.
+    pub(super) fn plan_as_player<T>(&mut self, plan: impl FnOnce(&Battle) -> T) -> T {
+        let unseen: Vec<usize> = (0..self.units.len()).filter(|&i| self.units[i].alive && !self.unit_seen_by_player(i)).collect();
+        for &i in &unseen { self.units[i].alive = false; }
+        let out = plan(self);
+        for &i in &unseen { self.units[i].alive = true; }
+        out
+    }
+
+    /// Marks the squares the squad sees. A soldier sees from the square they are drawn on, so while a
+    /// walk is being shown the view opens up step by step. No rule reads `Tile.visible`.
     pub(crate) fn compute_visibility(&mut self) {
         for t in self.tiles.iter_mut() { t.visible = false; }
-        let players: Vec<(f32, f32)> = self.units.iter().filter(|u| u.side == Side::Player && u.alive).map(|u| (u.x, u.y)).collect();
+        let players: Vec<(f32, f32)> = self.units.iter().filter(|u| u.side == Side::Player && u.draw_alive()).map(|u| u.draw_xy()).collect();
         for (px, py) in players {
             let cx = px.round() as i32; let cy = py.round() as i32;
             for dy in -12..=12 {
@@ -2631,17 +2658,17 @@ impl Battle {
                     let (ux, uy) = self.units[unit].draw_xy();
                     let h = tile_at(self, ux.round() as i32, uy.round() as i32).h;
                     let p = world_pos(ux, uy, h) + vec3(0.0, 1.35, 0.0);
-                    self.effects.push(Effect::Text { p, text: format!("BLEED -{}", damage), color: ui::RED, t: 0.0, life: 0.8 });
+                    self.push_unit_effect(unit, Effect::Text { p, text: format!("BLEED -{}", damage), color: ui::RED, t: 0.0, life: 0.8 });
                 }
                 TurnEvent::FireBurned { unit, at, damage, .. } => {
                     let (ux, uy) = self.units[unit].draw_xy();
                     let p = world_pos(ux, uy, tile_at(self, at.0, at.1).h) + vec3(0.0, 1.2, 0.0);
-                    self.effects.push(Effect::Text { p, text: format!("BURN -{}", damage), color: Color::new(1.0, 0.45, 0.1, 1.0), t: 0.0, life: 0.8 });
+                    self.push_unit_effect(unit, Effect::Text { p, text: format!("BURN -{}", damage), color: Color::new(1.0, 0.45, 0.1, 1.0), t: 0.0, life: 0.8 });
                 }
                 TurnEvent::Choked { unit, at, stun_added, knocked_out, .. } => {
                     let (ux, uy) = self.units[unit].draw_xy();
                     let p = world_pos(ux, uy, tile_at(self, at.0, at.1).h) + vec3(0.0, 1.28, 0.0);
-                    self.effects.push(Effect::Text {
+                    self.push_unit_effect(unit, Effect::Text {
                         p,
                         text: format!("CHOKE +{}", stun_added),
                         color: Color::new(0.76, 0.86, 0.25, 1.0),
@@ -2694,7 +2721,8 @@ impl Battle {
         if let Some(u) = self.units.get(self.selected) {
             if u.alive && u.side == Side::Player && u.path.is_empty() {
                 let start = (u.x.round() as i32, u.y.round() as i32);
-                self.move_tiles = self.reachable(start, u.tu);
+                let tu = u.tu;
+                self.move_tiles = self.plan_as_player(|b| b.reachable(start, tu));
             }
         }
     }
@@ -2920,7 +2948,7 @@ mod odds_tests {
             turn: 1, hover: (0, 0), cam_yaw: 0.0, cam_zoom: 1.0, cam_pan: Vec2::ZERO, effects: Vec::new(), log: Vec::new(),
             mission, underwater: false, biome: 0, weather: 0, weather_desc: String::new(), sun_dir: Vec3::Y, sun_col: Color::new(1.0, 1.0, 1.0, 1.0),
             ambient: 0.3, fog_col: Color::new(1.0, 1.0, 1.0, 1.0), time: 0.0, alien_timer: 0.0, alien_step: 0, end_timer: 0.0, shots_fired: 0, hits: 0,
-            reaction_shots: 0, pending_reaction: None, lmb_press: 0.0, rmb_press: 0.0, input_armed: false, hud_health: false,
+            reaction_shots: 0, pending_ai: None, lmb_press: 0.0, rmb_press: 0.0, input_armed: false, hud_health: false,
             hud_ammo: false, hud_objective: false, selftest: false, target_alien: None, show_help: false, last_click: 0.0,
             move_tiles: Vec::new(), screen_flash: 0.0, victory_applied: false, end_turn_clicked: false, fire_clicked: false,
             reload_clicked: false, kneel_clicked: false, grenade_clicked: false, smoke_clicked: false, medkit_clicked: false, melee_clicked: false,
@@ -3141,6 +3169,7 @@ mod odds_tests {
                 b.units[0].tu = tu;
                 b.selected = 0;
                 b.phase = Phase::Player;
+                b.compute_visibility(); // an unseen alien would not block a square on screen
                 b.refresh_move_tiles();
                 assert_eq!(b.move_tiles.len(), reach.len());
             }
@@ -5498,7 +5527,7 @@ mod odds_tests {
         let mut shown = 0;
         while b.show_next_ai_frame().is_some() { shown += 1; }
         assert_eq!(shown, steps);
-        assert!(b.pending_reaction.is_none());
+        assert!(b.pending_ai.is_none());
         assert_eq!(b.dice.log().len(), rolls, "showing the turn rolls nothing");
         assert_eq!(state_of(&b), state_of(&plain), "the last frame is the true result");
         assert_eq!(b.reaction_shots, plain.reaction_shots);
@@ -5558,5 +5587,99 @@ mod odds_tests {
         assert_eq!(b.alive_players(), 0);
         b.check_end();
         assert_eq!(b.phase, Phase::Defeat);
+    }
+
+    // ---- Unseen enemies (W13) ----
+
+    /// A soldier at (4, 12), an alien in the open at (8, 12), and one behind a cliff at (12, 16).
+    fn half_hidden_battle(data: &GameData) -> Battle {
+        let mut b = open_battle(31, vec![
+            unit(Side::Player, 4, 12, rifle(data)),
+            unit(Side::Alien, 8, 12, 30),
+            unit(Side::Alien, 12, 16, 30),
+        ]);
+        for y in 14..TH { b.tiles[tile_idx(10, y)].h = 3; }
+        for x in 10..TW { b.tiles[tile_idx(x, 14)].h = 3; }
+        b.compute_visibility();
+        b
+    }
+
+    #[test]
+    pub(super) fn unseen_alien_is_not_seen_by_player_and_seen_one_is() {
+        let data = GameData::load();
+        let mut b = half_hidden_battle(&data);
+        assert!(b.unit_seen_by_player(0) && b.unit_seen_by_player(1) && !b.unit_seen_by_player(2));
+        assert_eq!(b.unit_at(12, 16), Some(2));
+        assert_eq!(b.seen_unit_at(12, 16), None, "the mouse finds empty ground");
+        assert_eq!(b.seen_unit_at(8, 12), Some(1));
+        // The same rule for civilians; a unit on our side is always seen, whatever it was born as.
+        b.units[2].side = Side::Civilian;
+        assert!(!b.unit_seen_by_player(2));
+        b.units[2].side = Side::Player;
+        assert!(b.unit_seen_by_player(2));
+        b.units[2].side = Side::Alien;
+        // A walking alien is judged on the square it is drawn on, not the one it ends on.
+        b.units[1].x = 12.0;
+        b.units[1].y = 17.0;
+        b.units[1].vis_pos = Some((8.4, 12.0));
+        assert!(b.unit_seen_by_player(1));
+        b.units[1].vis_pos = None;
+        assert!(!b.unit_seen_by_player(1));
+    }
+
+    #[test]
+    pub(super) fn an_unseen_unit_does_not_change_the_offered_moves() {
+        let data = GameData::load();
+        let mut b = half_hidden_battle(&data);
+        // Smoke hides an alien on a square the soldier could walk to.
+        b.units[2].x = 4.0;
+        b.units[2].y = 15.0;
+        b.tiles[tile_idx(4, 13)].smoke = 15;
+        b.tiles[tile_idx(4, 14)].smoke = 15;
+        b.compute_visibility();
+        assert!(!b.unit_seen_by_player(2));
+        b.refresh_move_tiles();
+        assert!(b.move_tiles.contains(&(4, 15)), "a gap in the blue squares would give it away");
+        assert!(!b.move_tiles.contains(&(8, 12)), "a seen unit still blocks its square");
+        assert!(b.units[2].alive, "planning leaves the units as they were");
+        // The rules still know: nobody walks onto it.
+        let tu = b.units[0].tu;
+        let path = b.plan_as_player(|b| b.path_to((4, 12), (4, 15), tu));
+        assert_eq!(path.last(), Some(&(4, 15)));
+        let _ = b.resolve_move(&data, 0, &path);
+        assert_ne!(b.square_of(0), (4, 15));
+    }
+
+    #[test]
+    pub(super) fn a_tracer_does_not_point_at_an_unseen_unit() {
+        let data = GameData::load();
+        let b = half_hidden_battle(&data);
+        let on_seen = |p: Vec3| b.tiles[tile_idx((p.x / TILE).round() as i32, (p.z / TILE).round() as i32)].visible;
+        let (soldier, open, hidden) = (b.chest_pos(0), b.chest_pos(1), b.chest_pos(2));
+        assert_eq!(b.seen_tracer(open, soldier, 1, Some(0)), Some((open, soldier)));
+        let (a, z) = b.seen_tracer(hidden, soldier, 2, Some(0)).expect("the last stretch shows");
+        assert!(on_seen(a) && z == soldier);
+        let (a, z) = b.seen_tracer(open, hidden, 1, Some(2)).expect("the first stretch shows");
+        assert!(a == open && on_seen(z));
+        assert_eq!(b.seen_tracer(hidden, hidden + vec3(TILE, 0.0, 0.0), 2, None), None);
+    }
+
+    #[test]
+    pub(super) fn sight_opens_up_as_the_walk_is_shown() {
+        let data = GameData::load();
+        let mut b = half_hidden_battle(&data);
+        // Walking east past the end of a wall brings the alien behind it into view.
+        b.units[1].x = 8.0;
+        b.units[1].y = 16.0;
+        for x in 0..7 { b.tiles[tile_idx(x, 14)].h = 3; }
+        b.compute_visibility();
+        assert!(!b.unit_seen_by_player(1));
+        let _ = b.start_move(&data, 0, &[(5, 12), (6, 12), (7, 12), (8, 12)]);
+        assert_eq!(b.square_of(0), (8, 12));
+        assert!(!b.unit_seen_by_player(1), "not before the soldier is shown getting there");
+        b.units[0].path.clear();
+        b.units[0].vis_pos = None;
+        b.compute_visibility();
+        assert!(b.unit_seen_by_player(1));
     }
 }

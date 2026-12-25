@@ -102,9 +102,7 @@ pub fn draw(g: &mut Game) {
     // -------- target readout: the shot the current mode would take
     if b.phase == Phase::Player {
         // Unseen aliens (in fog) must not be revealed by the readout.
-        let hovered = b.unit_at(b.hover.0, b.hover.1)
-            .filter(|&t| !b.units[t].status.buried
-                && tile_at(&b, b.units[t].x.round() as i32, b.units[t].y.round() as i32).visible);
+        let hovered = b.seen_unit_at(b.hover.0, b.hover.1).filter(|&t| !b.units[t].status.buried);
         if let Some(ti) = hovered {
             if b.units[ti].is_player_hostile() {
                 let (mx, my) = mouse_position();
@@ -224,10 +222,8 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
             let mi = m.idx();
             let wa = g.data.item(wdef.game, wdef.item).acc[mi] as i32;
             let cost = g.data.item(wdef.game, wdef.item).tu[mi];
-            let target = b.unit_at(b.hover.0, b.hover.1)
-                .filter(|&t| b.units[t].is_player_hostile()
-                    && !b.units[t].status.buried
-                    && tile_at(b, b.units[t].x.round() as i32, b.units[t].y.round() as i32).visible);
+            let target = b.seen_unit_at(b.hover.0, b.hover.1)
+                .filter(|&t| b.units[t].is_player_hostile() && !b.units[t].status.buried);
             // No target, no number: only the real shot_odds figure is ever shown.
             let chance = match target {
                 Some(t) if wa > 0 => {
@@ -393,6 +389,8 @@ pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
     draw_rectangle(modal.x, modal.y + 40.0, modal.w, 1.0, CYAN_DIM);
 
     let Some(u) = b.units.get(b.selected).cloned() else { return; };
+    // Outside the player's turn the panel can be read, but none of its actions work.
+    let can_act = b.phase == Phase::Player;
 
     g.ui.bold(modal.x + 16.0, modal.y + 26.0, 13.0, CYAN, "TACTICAL INVENTORY & EQUIPMENT PAPERDOLL // TIME UNIT COSTS");
     let close_btn = Rect::new(modal.x + modal.w - 110.0, modal.y + 8.0, 96.0, 26.0);
@@ -446,7 +444,7 @@ pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
     g.ui.bold(rh_r.x + 8.0, rh_r.y + 16.0, 9.5, CYAN, "RIGHT HAND [PRIMARY]");
     g.ui.bold(rh_r.x + 8.0, rh_r.y + 32.0, 11.0, TEXT, wdef.name);
     g.ui.text(rh_r.x + 8.0, rh_r.y + 46.0, 8.5, DIM, &format!("AMMO: {}/{}  //  DMG: {}", u.ammo, g.data.clip_size(&wdef), g.data.weapon_damage(&wdef)));
-    if button(&g.ui, Rect::new(rh_r.x + 8.0, rh_r.y + 51.0, 86.0, 17.0), "RELOAD (-15 TU)", Btn::Normal, u.tu >= 15.0 && u.spare > 0 && u.ammo < g.data.clip_size(&wdef)) {
+    if button(&g.ui, Rect::new(rh_r.x + 8.0, rh_r.y + 51.0, 86.0, 17.0), "RELOAD (-15 TU)", Btn::Normal, can_act && u.tu >= 15.0 && u.spare > 0 && u.ammo < g.data.clip_size(&wdef)) {
         b.units[b.selected].tu -= 15.0;
         let clip = g.data.clip_size(&wdef);
         let need = clip - b.units[b.selected].ammo;
@@ -455,7 +453,7 @@ pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
         g.audio.play_reload();
         b.log("RELOADED FROM SPARE MAG.", CYAN);
     }
-    if button(&g.ui, Rect::new(rh_r.x + 98.0, rh_r.y + 51.0, 90.0, 17.0), "TO PACK (-12 TU)", Btn::Ghost, u.tu >= 12.0) {
+    if button(&g.ui, Rect::new(rh_r.x + 98.0, rh_r.y + 51.0, 90.0, 17.0), "TO PACK (-12 TU)", Btn::Ghost, can_act && u.tu >= 12.0) {
         b.units[b.selected].tu -= 12.0;
         g.audio.play_equip();
         b.log("STOWED WEAPON TO BACKPACK.", DIM);
@@ -469,7 +467,7 @@ pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
     g.ui.bold(lh_r.x + 8.0, lh_r.y + 32.0, 10.5, if u.grenades > 0 || u.smoke_grenades > 0 { AMBER } else { DIM }, offhand_item);
     g.ui.text(lh_r.x + 8.0, lh_r.y + 46.0, 8.5, DIM, "QUICK DRAW / UTILITY");
     if u.grenades > 0 {
-        if button(&g.ui, Rect::new(lh_r.x + 8.0, lh_r.y + 51.0, 88.0, 17.0), "PRIME (-14 TU)", Btn::Normal, u.tu >= 14.0) {
+        if button(&g.ui, Rect::new(lh_r.x + 8.0, lh_r.y + 51.0, 88.0, 17.0), "PRIME (-14 TU)", Btn::Normal, can_act && u.tu >= 14.0) {
             b.units[b.selected].tu -= 14.0;
             g.audio.play_equip();
             b.log("FRAG GRENADE FUSE SET [0 TURNS].", AMBER);
@@ -484,7 +482,7 @@ pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
     let has_mag1 = u.spare > 0;
     let mag1_str = format!("{} CLIP (2kg)", wdef.short);
     g.ui.text(r_sh.x + 8.0, r_sh.y + 28.0, 9.5, TEXT, if has_mag1 { &mag1_str } else { "EMPTY" });
-    if button(&g.ui, Rect::new(r_sh.x + 104.0, r_sh.y + 12.0, 84.0, 22.0), "DRAW (-3 TU)", Btn::Ghost, u.tu >= 3.0 && has_mag1) {
+    if button(&g.ui, Rect::new(r_sh.x + 104.0, r_sh.y + 12.0, 84.0, 22.0), "DRAW (-3 TU)", Btn::Ghost, can_act && u.tu >= 3.0 && has_mag1) {
         b.units[b.selected].tu -= 3.0;
         g.audio.play_equip();
         b.log("DRAWN MAG FROM SHOULDER HARNESS.", CYAN);
@@ -496,7 +494,7 @@ pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
     let has_mag2 = u.spare > 1;
     let mag2_str = format!("{} CLIP (2kg)", wdef.short);
     g.ui.text(l_sh.x + 8.0, l_sh.y + 28.0, 9.5, TEXT, if has_mag2 { &mag2_str } else { "EMPTY" });
-    if button(&g.ui, Rect::new(l_sh.x + 104.0, l_sh.y + 12.0, 84.0, 22.0), "DRAW (-3 TU)", Btn::Ghost, u.tu >= 3.0 && has_mag2) {
+    if button(&g.ui, Rect::new(l_sh.x + 104.0, l_sh.y + 12.0, 84.0, 22.0), "DRAW (-3 TU)", Btn::Ghost, can_act && u.tu >= 3.0 && has_mag2) {
         b.units[b.selected].tu -= 3.0;
         g.audio.play_equip();
         b.log("DRAWN MAG FROM SHOULDER HARNESS.", CYAN);
@@ -517,7 +515,7 @@ pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
         panel(br, Color { a: 0.6, ..PANEL }, if *has_item { CYAN_DIM } else { Color { a: 0.25, ..DIM } });
         g.ui.bold(br.x + 6.0, br.y + 14.0, 8.5, CYAN, slabel);
         g.ui.text(br.x + 6.0, br.y + 28.0, 8.0, if *has_item { TEXT } else { DIM }, sitem);
-        if button(&g.ui, Rect::new(br.x + 6.0, br.y + 32.0, br.w - 12.0, 16.0), "TAKE (-4 TU)", Btn::Ghost, *has_item && u.tu >= 4.0) {
+        if button(&g.ui, Rect::new(br.x + 6.0, br.y + 32.0, br.w - 12.0, 16.0), "TAKE (-4 TU)", Btn::Ghost, can_act && *has_item && u.tu >= 4.0) {
             b.units[b.selected].tu -= 4.0;
             g.audio.play_equip();
             b.log("DRAWN FROM BELT HARNESS.", CYAN);
@@ -564,7 +562,7 @@ pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
         panel(bpr, Color { a: 0.65, ..PANEL_2 }, if *bphas { CYAN_DIM } else { Color { a: 0.25, ..DIM } });
         g.ui.bold(bpr.x + 6.0, bpr.y + 14.0, 8.5, CYAN, bplabel);
         g.ui.text(bpr.x + 6.0, bpr.y + 28.0, 8.5, if *bphas { TEXT } else { DIM }, bpitem);
-        if button(&g.ui, Rect::new(bpr.x + bpr.w - 74.0, bpr.y + 24.0, 68.0, 18.0), "EQUIP (-8 TU)", Btn::Ghost, *bphas && u.tu >= 8.0) {
+        if button(&g.ui, Rect::new(bpr.x + bpr.w - 74.0, bpr.y + 24.0, 68.0, 18.0), "EQUIP (-8 TU)", Btn::Ghost, can_act && *bphas && u.tu >= 8.0) {
             b.units[b.selected].tu -= 8.0;
             g.audio.play_equip();
             b.log("RETRIEVED ITEM FROM BACKPACK.", CYAN);
@@ -580,7 +578,7 @@ pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
     let med_btn_w = (right_w - 16.0) / 3.0;
 
     // Heal wound
-    let heal_ok = has_med && u.tu >= 10.0 && (u.wounds > 0 || u.hp < u.max_hp);
+    let heal_ok = can_act && has_med && u.tu >= 10.0 && (u.wounds > 0 || u.hp < u.max_hp);
     if button(&g.ui, Rect::new(right_x, med_y + 20.0, med_btn_w, 36.0), "TREAT WOUND\n-10 TU", Btn::Primary, heal_ok) {
         b.units[b.selected].tu -= 10.0;
         if b.units[b.selected].wounds > 0 { b.units[b.selected].wounds -= 1; }
@@ -590,7 +588,7 @@ pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
     }
 
     // Adrenaline
-    let stim_ok = has_med && u.tu >= 10.0;
+    let stim_ok = can_act && has_med && u.tu >= 10.0;
     if button(&g.ui, Rect::new(right_x + med_btn_w + 8.0, med_y + 20.0, med_btn_w, 36.0), "ADRENALINE\n-10 TU", Btn::Normal, stim_ok) {
         b.units[b.selected].tu = (b.units[b.selected].tu + 15.0).min(b.units[b.selected].max_tu);
         b.units[b.selected].stun = (b.units[b.selected].stun - 20).max(0);
@@ -599,7 +597,7 @@ pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
     }
 
     // Pain killer
-    let pain_ok = has_med && u.tu >= 10.0 && u.morale < 100;
+    let pain_ok = can_act && has_med && u.tu >= 10.0 && u.morale < 100;
     if button(&g.ui, Rect::new(right_x + (med_btn_w + 8.0) * 2.0, med_y + 20.0, med_btn_w, 36.0), "ANALGESIC\n-10 TU", Btn::Normal, pain_ok) {
         b.units[b.selected].tu -= 10.0;
         b.units[b.selected].morale = (b.units[b.selected].morale + 25).min(100);
@@ -612,14 +610,14 @@ pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
     draw_rectangle(right_x, ord_y - 6.0, right_w, 1.0, Color { a: 0.35, ..CYAN_DIM });
     g.ui.bold(right_x, ord_y + 12.0, 11.0, AMBER, "ORDNANCE ARMING & DETONATION FUSES (14 TU)");
 
-    let prime_he_ok = u.grenades > 0 && u.tu >= 14.0;
+    let prime_he_ok = can_act && u.grenades > 0 && u.tu >= 14.0;
     if button(&g.ui, Rect::new(right_x, ord_y + 20.0, (right_w - 8.0) * 0.5, 30.0), "SET FUSE (0 TURNS)", Btn::Amber, prime_he_ok) {
         b.units[b.selected].tu -= 14.0;
         g.audio.play_equip();
         b.log("FRAG GRENADE SET TO IMPACT.", AMBER);
     }
 
-    let prime_smk_ok = u.smoke_grenades > 0 && u.tu >= 14.0;
+    let prime_smk_ok = can_act && u.smoke_grenades > 0 && u.tu >= 14.0;
     if button(&g.ui, Rect::new(right_x + (right_w - 8.0) * 0.5 + 8.0, ord_y + 20.0, (right_w - 8.0) * 0.5, 30.0), "PRIME SMOKE (0 TURNS)", Btn::Normal, prime_smk_ok) {
         b.units[b.selected].tu -= 14.0;
         g.audio.play_equip();
@@ -673,7 +671,7 @@ pub(super) fn draw_tactical_psi(g: &mut Game, b: &mut Battle) {
     draw_rectangle_lines(px + 12.0, list_y, pw - 24.0, list_h, 1.0, Color { a: 0.3, ..CYAN_DIM });
 
     let hostiles: Vec<usize> = b.units.iter().enumerate()
-        .filter(|(_, u)| u.is_player_hostile() && u.alive && !u.status.buried)
+        .filter(|&(i, u)| u.is_player_hostile() && u.alive && !u.status.buried && b.unit_seen_by_player(i))
         .map(|(i, _)| i).collect();
 
     let mut row_y = list_y + 8.0;

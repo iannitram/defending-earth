@@ -1897,7 +1897,7 @@ mod tests {
             shots_fired: 0,
             hits: 0,
             reaction_shots: 0,
-            pending_reaction: None,
+            pending_ai: None,
             lmb_press: 0.0,
             rmb_press: 0.0,
             input_armed: false,

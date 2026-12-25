@@ -68,7 +68,7 @@ struct AiFrame {
     after: BattleView,
 }
 
-/// The enemy turn being played back (`Battle::pending_reaction` holds it).
+/// The enemy turn being played back (`Battle::pending_ai` holds it).
 ///
 /// `resolve_alien_side` runs every rule of the enemy turn at once and keeps a copy of the battle after
 /// each step. It then puts `Battle::units` and `Battle::tiles` back to the start of the turn, and each
@@ -624,20 +624,28 @@ impl Battle {
                         Struck::Nothing => self.square_point(end, 1.05),
                     };
                     let tc = wd.tracer;
-                    self.effects.push(Effect::Tracer { a, b, color: Color::new(tc[0], tc[1], tc[2], 1.0), t: 0.0, life: 0.11 });
-                    self.effects.push(Effect::Flash { p: a, t: 0.0, life: 0.09, color: Color::new(1.0, 0.85, 0.45, 1.0), size: 0.7 });
+                    let end_unit = match struck {
+                        Struck::Unit(u) => Some(u),
+                        Struck::Nothing if outcome == RoundOutcome::NoStray => Some(target),
+                        _ => None,
+                    };
+                    let line = self.seen_tracer(a, b, shooter, end_unit);
+                    if let Some((a, b)) = line {
+                        self.effects.push(Effect::Tracer { a, b, color: Color::new(tc[0], tc[1], tc[2], 1.0), t: 0.0, life: 0.11 });
+                    }
+                    self.push_unit_effect(shooter, Effect::Flash { p: a, t: 0.0, life: 0.09, color: Color::new(1.0, 0.85, 0.45, 1.0), size: 0.7 });
                     self.units[shooter].muzzle = 0.09;
                     self.screen_flash = 0.55;
-                    if !matches!(struck, Struck::Unit(_)) {
+                    if let (Some((_, b)), false) = (line, matches!(struck, Struck::Unit(_))) {
                         self.effects.push(Effect::Text { p: b + vec3(0.0, 0.25, 0.0), text: "MISS".into(), color: ui::DIM, t: 0.0, life: 0.7 });
                     }
                 }
                 ShotEvent::UnitHit { unit, by, damage, .. } => {
                     self.units[unit].hit_flash = 0.25;
                     if damage > 0 {
-                        self.effects.push(Effect::Text { p: self.chest_pos(unit), text: format!("-{}", damage), color: ui::RED, t: 0.0, life: 0.8 });
+                        self.push_unit_effect(unit, Effect::Text { p: self.chest_pos(unit), text: format!("-{}", damage), color: ui::RED, t: 0.0, life: 0.8 });
                     } else if !self.underwater && self.units.get(by).map(|s| s.is_alien_species() && s.alien_kind == 1).unwrap_or(false) {
-                        self.effects.push(Effect::Text { p: self.chest_pos(unit), text: "DAZED!".into(), color: AMBER, t: 0.0, life: 0.9 });
+                        self.push_unit_effect(unit, Effect::Text { p: self.chest_pos(unit), text: "DAZED!".into(), color: AMBER, t: 0.0, life: 0.9 });
                     }
                 }
                 ShotEvent::SceneryHit { x, y, change, .. } => match change {
@@ -679,25 +687,51 @@ impl Battle {
                         }
                     }
                 }
-                ShotEvent::BloatBurst { at, .. } => {
+                ShotEvent::BloatBurst { unit, at, .. } => {
                     let p = self.square_point(at, 0.7);
-                    self.effects.push(Effect::Flash { p, t: 0.0, life: 0.55, color: Color::new(0.72, 0.85, 0.24, 0.9), size: 3.4 });
+                    self.push_unit_effect(unit, Effect::Flash { p, t: 0.0, life: 0.55, color: Color::new(0.72, 0.85, 0.24, 0.9), size: 3.4 });
                     self.log("BLOAT RUPTURES INTO A CHOKING CLOUD!", AMBER);
                 }
                 ShotEvent::SpikeBroken { unit } => {
                     let p = self.chest_pos(unit);
-                    self.effects.push(Effect::Text { p, text: "SPIKE SHATTERED!".into(), color: AMBER, t: 0.0, life: 1.2 });
+                    self.push_unit_effect(unit, Effect::Text { p, text: "SPIKE SHATTERED!".into(), color: AMBER, t: 0.0, life: 1.2 });
                     self.log("MAUL CONTROL SPIKE SHATTERED — CREATURE RAMPAGES WILD!", AMBER);
                 }
-                ShotEvent::CinderSpawned { at, .. } => {
+                ShotEvent::CinderSpawned { cinder, at, .. } => {
                     let p = self.square_point(at, 0.6);
-                    self.effects.push(Effect::Flash { p, t: 0.0, life: 0.55, color: Color::new(1.0, 0.45, 0.12, 1.0), size: 2.0 });
+                    self.push_unit_effect(cinder, Effect::Flash { p, t: 0.0, life: 0.55, color: Color::new(1.0, 0.45, 0.12, 1.0), size: 2.0 });
                     self.log("A GLOWING CINDER ROLLS FREE OF THE SLAIN MAUL!", AMBER);
                 }
                 ShotEvent::PassRoll { .. } | ShotEvent::FriendlyMorale { .. } => {}
             }
         }
         if let Some(s) = shooter_fired { self.units[s].shot_flash = 0.10; }
+    }
+
+    /// Adds an effect that stands on a unit, unless the player cannot see that unit.
+    pub(super) fn push_unit_effect(&mut self, unit: usize, e: Effect) {
+        if self.unit_seen_by_player(unit) { self.effects.push(e); }
+    }
+
+    /// The part of a tracer from `a` to `b` that does not point at an unseen unit: an end that stands on
+    /// one (`shooter`, or `end_unit` if a unit is at `b`) is cut back to the nearest square the squad
+    /// sees. A round that lands on a seen unit always shows at least its last stretch.
+    pub(super) fn seen_tracer(&self, a: Vec3, b: Vec3, shooter: usize, end_unit: Option<usize>) -> Option<(Vec3, Vec3)> {
+        const SAMPLES: i32 = 64;
+        let at = |k: i32| a + (b - a) * (k as f32 / SAMPLES as f32);
+        let seen = |k: &i32| {
+            let p = at(*k);
+            let (x, y) = ((p.x / TILE).round() as i32, (p.z / TILE).round() as i32);
+            in_bounds(x, y) && self.tiles[tile_idx(x, y)].visible
+        };
+        let end_seen = end_unit.map(|u| self.unit_seen_by_player(u));
+        let first = if self.unit_seen_by_player(shooter) { Some(0) } else { (0..=SAMPLES).find(seen) };
+        let last = if end_seen == Some(false) { (0..=SAMPLES).rev().find(seen) } else { Some(SAMPLES) };
+        match (first, last) {
+            (Some(i), Some(j)) if i < j => Some((at(i), at(j))),
+            _ if end_seen == Some(true) => Some((b + (a - b).clamp_length_max(TILE), b)),
+            _ => None,
+        }
     }
 
     /// A point above the middle of a square, `lift` metres over its ground.
@@ -1023,8 +1057,8 @@ impl Battle {
                         CYAN,
                     );
                     let p = self.chest_pos(target);
-                    self.effects.push(Effect::Flash { p, t: 0.0, life: 0.45, color: CYAN, size: 1.6 });
-                    self.effects.push(Effect::Text { p, text: "READ".into(), color: CYAN, t: 0.0, life: 1.0 });
+                    self.push_unit_effect(target, Effect::Flash { p, t: 0.0, life: 0.45, color: CYAN, size: 1.6 });
+                    self.push_unit_effect(target, Effect::Text { p, text: "READ".into(), color: CYAN, t: 0.0, life: 1.0 });
                 }
                 ReachEvent::Rout { user, target, succeeded, morale_drain, panic, .. } => {
                     self.refresh_move_tiles();
@@ -1033,8 +1067,8 @@ impl Battle {
                     let tname = self.units[target].name.clone();
                     let by_player = self.units.get(user).map(|u| u.side == Side::Player).unwrap_or(true);
                     if succeeded {
-                        self.effects.push(Effect::Flash { p, t: 0.0, life: 0.55, color: AMBER, size: 1.9 });
-                        self.effects.push(Effect::Text { p, text: format!("REACH MORALE -{}", morale_drain), color: AMBER, t: 0.0, life: 1.2 });
+                        self.push_unit_effect(target, Effect::Flash { p, t: 0.0, life: 0.55, color: AMBER, size: 1.9 });
+                        self.push_unit_effect(target, Effect::Text { p, text: format!("REACH MORALE -{}", morale_drain), color: AMBER, t: 0.0, life: 1.2 });
                         if by_player {
                             self.log(format!("REACH ROUT: {} BREAKS (-{})", tname, morale_drain), AMBER);
                         } else {
@@ -1044,7 +1078,7 @@ impl Battle {
                             self.play_turn_events(g, &[TurnEvent::Panicked { unit: target, kind }]);
                         }
                     } else {
-                        self.effects.push(Effect::Text { p, text: "RESISTED".into(), color: DIM, t: 0.0, life: 0.8 });
+                        self.push_unit_effect(target, Effect::Text { p, text: "RESISTED".into(), color: DIM, t: 0.0, life: 0.8 });
                         self.log(format!("REACH ROUT SHRUGGED OFF BY {}.", tname), DIM);
                     }
                 }
@@ -1054,11 +1088,11 @@ impl Battle {
                     let p = self.chest_pos(target);
                     let tname = self.units[target].name.clone();
                     if succeeded {
-                        self.effects.push(Effect::Flash { p, t: 0.0, life: 0.8, color: Color::new(0.85, 0.25, 1.0, 1.0), size: 2.4 });
-                        self.effects.push(Effect::Text { p, text: "TAKEN!".into(), color: CYAN, t: 0.0, life: 1.5 });
+                        self.push_unit_effect(target, Effect::Flash { p, t: 0.0, life: 0.8, color: Color::new(0.85, 0.25, 1.0, 1.0), size: 2.4 });
+                        self.push_unit_effect(target, Effect::Text { p, text: "TAKEN!".into(), color: CYAN, t: 0.0, life: 1.5 });
                         self.log(format!("REACH TAKE: {} IS OURS FOR NOW.", tname), CYAN);
                     } else {
-                        self.effects.push(Effect::Text { p, text: "TAKE FAILED".into(), color: ui::RED, t: 0.0, life: 0.8 });
+                        self.push_unit_effect(target, Effect::Text { p, text: "TAKE FAILED".into(), color: ui::RED, t: 0.0, life: 0.8 });
                         self.log(format!("REACH TAKE FAILED ON {}.", tname), ui::RED);
                     }
                 }
@@ -1482,7 +1516,7 @@ impl Battle {
                 ExplosionEvent::UnitHit { unit, damage, stun, .. } => {
                     if *stun {
                         let (ux, uy) = (self.units[*unit].x, self.units[*unit].y);
-                        self.effects.push(Effect::Text {
+                        self.push_unit_effect(*unit, Effect::Text {
                             p: vec3(ux * TILE, tile_at(self, ux.round() as i32, uy.round() as i32).h as f32 * 0.62 + 1.2, uy * TILE),
                             text: format!("STUN +{}", damage),
                             color: CYAN,
@@ -1492,7 +1526,7 @@ impl Battle {
                     } else {
                         self.units[*unit].hit_flash = 0.15;
                         if *damage > 0 {
-                            self.effects.push(Effect::Text {
+                            self.push_unit_effect(*unit, Effect::Text {
                                 p: self.chest_pos(*unit),
                                 text: format!("-{}", damage),
                                 color: ui::RED,
@@ -1820,13 +1854,15 @@ impl Battle {
                     }
                     let a = self.muzzle_pos(*shooter);
                     let b = world_pos(impact.0 as f32, impact.1 as f32, tile_at(self, impact.0, impact.1).h) + vec3(0.0, 0.25, 0.0);
-                    self.effects.push(Effect::Tracer {
-                        a,
-                        b,
-                        color: Color::new(wd.tracer[0], wd.tracer[1], wd.tracer[2], 1.0),
-                        t: 0.0,
-                        life: 0.12,
-                    });
+                    if let Some((a, b)) = self.seen_tracer(a, b, *shooter, None) {
+                        self.effects.push(Effect::Tracer {
+                            a,
+                            b,
+                            color: Color::new(wd.tracer[0], wd.tracer[1], wd.tracer[2], 1.0),
+                            t: 0.0,
+                            life: 0.12,
+                        });
+                    }
                     self.units[*shooter].muzzle = 0.09;
                     self.units[*shooter].shot_flash = 0.10;
                     self.play_explosion(g, explosion);
@@ -2325,7 +2361,7 @@ impl Battle {
         if !out.corpses_eaten.is_empty() && unit_idx < self.units.len() {
             let p = self.chest_pos(unit_idx);
             let ename = self.units[unit_idx].name.clone();
-            self.effects.push(Effect::Text { p, text: "DEVOURS CORPSE!".into(), color: AMBER, t: 0.0, life: 1.0 });
+            self.push_unit_effect(unit_idx, Effect::Text { p, text: "DEVOURS CORPSE!".into(), color: AMBER, t: 0.0, life: 1.0 });
             self.log(format!("{} DEVOURS A FALLEN BODY!", ename), AMBER);
         }
         if !out.shots.is_empty() {
@@ -2539,15 +2575,15 @@ impl Battle {
         self.log = log;
         self.show_view(before);
         self.alien_timer = 0.0;
-        self.pending_reaction = Some(Box::new(AiPlayback { frames }));
+        self.pending_ai = Some(Box::new(AiPlayback { frames }));
     }
 
     /// Window-free: puts the next resolved step's result on screen and returns the step, so its events
     /// can be played. `None` when the enemy turn is over; the battle then holds its true final state.
     pub(super) fn show_next_ai_frame(&mut self) -> Option<AiStep> {
-        let frame = self.pending_reaction.as_mut()?.frames.pop_front()?;
+        let frame = self.pending_ai.as_mut()?.frames.pop_front()?;
         self.show_view(frame.after);
-        if frame.step.is_none() { self.pending_reaction = None; }
+        if frame.step.is_none() { self.pending_ai = None; }
         frame.step
     }
 
@@ -2555,11 +2591,11 @@ impl Battle {
     /// only decides when the next step is shown.
     pub(super) fn update_ai(&mut self, g: &mut Game, dt: f32) {
         if self.phase != Phase::Alien { return; }
-        if self.pending_reaction.is_none() { self.resolve_alien_side(&g.data); }
+        if self.pending_ai.is_none() { self.resolve_alien_side(&g.data); }
         self.alien_timer += dt;
         let any_path = self.units.iter().any(|u| matches!(u.side, Side::Alien | Side::Wild) && !u.path.is_empty());
         if any_path { return; }
-        let wait = self.pending_reaction.as_ref().and_then(|p| p.frames.front()).map_or(0.0, |f| f.wait);
+        let wait = self.pending_ai.as_ref().and_then(|p| p.frames.front()).map_or(0.0, |f| f.wait);
         if self.alien_timer < wait { return; }
         self.alien_timer = 0.0;
         self.flush_move_visuals(g);
@@ -2748,6 +2784,8 @@ impl Battle {
             u.vis_facing = Some(facing_angle(first.0 as f32 - start_xy.0, first.1 as f32 - start_xy.1));
             u.path = steps;
             u.vis_reactions = reactions;
+            // The rules already see from the end of the walk; the picture sees from its start.
+            if self.units[idx].side == Side::Player { self.compute_visibility(); }
         }
         self.refresh_move_tiles();
     }
@@ -2758,12 +2796,10 @@ impl Battle {
             Some(u) if u.alive => ((u.x.round() as i32, u.y.round() as i32), u.tu),
             _ => return,
         };
-        let path = self.path_to(from, (gx, gy), tu);
-        if path.is_empty() {
-            self.log("NO ROUTE WITH THE TU REMAINING.", DIM);
-            return;
-        }
-        self.start_move(&g.data, idx, &path);
+        let path = self.plan_as_player(|b| b.path_to(from, (gx, gy), tu));
+        let walked = !path.is_empty()
+            && self.start_move(&g.data, idx, &path).iter().any(|e| matches!(e, MoveEvent::Step { .. }));
+        if !walked { self.log("NO ROUTE WITH THE TU REMAINING.", DIM); }
     }
 
     /// Completes any pending move visual animations and plays unplayed reaction-fire effects before
@@ -2780,6 +2816,7 @@ impl Battle {
                 for (sq, reactor, sev) in pending {
                     // Temporarily place mover's visual pos at `sq` and aim reactor's visual facing at `sq`.
                     self.units[i].vis_pos = Some((sq.0 as f32, sq.1 as f32));
+                    if self.units[i].side == Side::Player { self.compute_visibility(); }
                     let prev_rfacing = self.units[reactor].vis_facing;
                     let (rx, ry) = self.units[reactor].draw_xy();
                     self.units[reactor].vis_facing = Some(facing_angle(sq.0 as f32 - rx, sq.1 as f32 - ry));
@@ -2792,6 +2829,7 @@ impl Battle {
             }
         }
         if any_flushed {
+            self.compute_visibility();
             self.refresh_move_tiles();
             self.check_end();
         }
@@ -2826,6 +2864,7 @@ impl Battle {
                     self.units[i].vis_facing = Some(facing_angle(dx, dy));
                 }
                 self.units[i].path.remove(0);
+                if self.units[i].side == Side::Player { self.compute_visibility(); }
                 // Play any reaction shots that triggered on entering `(tx, ty)`.
                 let mut k = 0;
                 let mut pending_here = Vec::new();
@@ -2969,7 +3008,7 @@ impl Battle {
         }
         if self.phase == Phase::Player && is_key_pressed(KeyCode::F) {
             self.withdraw_armed = false;
-            if let Some(ti) = self.unit_at(self.hover.0, self.hover.1) {
+            if let Some(ti) = self.seen_unit_at(self.hover.0, self.hover.1) {
                 if self.units[ti].is_player_hostile() && !self.units[ti].status.buried {
                     let sel = self.selected;
                     self.melee(g, sel, ti);
@@ -2990,7 +3029,7 @@ impl Battle {
         if is_mouse_button_released(MouseButton::Left) {
             if self.time - self.lmb_press < 0.4 {
                 self.withdraw_armed = false;
-                let hit = self.unit_at(self.hover.0, self.hover.1);
+                let hit = self.seen_unit_at(self.hover.0, self.hover.1);
                 if let Some(i) = hit {
                     if self.units[i].side == Side::Player { self.selected = i; self.refresh_move_tiles(); }
                 } else if self.phase == Phase::Player {
@@ -3003,7 +3042,7 @@ impl Battle {
         if is_mouse_button_released(MouseButton::Right) {
             if self.time - self.rmb_press < 0.4 {
                 self.withdraw_armed = false;
-                if let Some(ti) = self.unit_at(self.hover.0, self.hover.1) {
+                if let Some(ti) = self.seen_unit_at(self.hover.0, self.hover.1) {
                     if self.units[ti].is_player_hostile() && !self.units[ti].status.buried && self.phase == Phase::Player {
                         let sel = self.selected;
                         if sel < self.units.len() && g.data.weapons[self.units[sel].weapon].cat == Cat::Melee {
@@ -3035,7 +3074,7 @@ impl Battle {
             self.withdraw_armed = false;
             self.fire_clicked = false;
             g.audio.play_click();
-            if let Some(ti) = self.unit_at(self.hover.0, self.hover.1) {
+            if let Some(ti) = self.seen_unit_at(self.hover.0, self.hover.1) {
                 if self.units[ti].is_player_hostile() && !self.units[ti].status.buried && self.phase == Phase::Player {
                     let sel = self.selected;
                     if sel < self.units.len() && g.data.weapons[self.units[sel].weapon].cat == Cat::Melee {
@@ -3052,7 +3091,7 @@ impl Battle {
             self.melee_clicked = false;
             g.audio.play_click();
             if self.phase == Phase::Player {
-                if let Some(ti) = self.unit_at(self.hover.0, self.hover.1) {
+                if let Some(ti) = self.seen_unit_at(self.hover.0, self.hover.1) {
                     if self.units[ti].is_player_hostile() && !self.units[ti].status.buried {
                         let sel = self.selected;
                         self.melee(g, sel, ti);

@@ -494,7 +494,10 @@ pub(super) fn build_scene(b: &Battle, g: &Game, cam: &Camera3D) -> SceneMeshes {
     mb.mat = gfx::mat::HULL;
     draw_landing_craft(&mut mb, b, sun, ambient, cam_pos, fog);
     mb.mat = gfx::mat::BUILT;
-    for u in &b.units {
+    // Reference pictures (`--demo`, `--screenshot`) show every unit; play shows what the squad sees.
+    let show_all = g.demo || g.screenshot.is_some();
+    for (ui, u) in b.units.iter().enumerate() {
+        if !show_all && !b.unit_seen_by_player(ui) { continue; }
         if !u.draw_alive() && u.status.consumed { continue; }
         if u.draw_alive() && u.status.buried { continue; }
         let (ux, uy) = u.draw_xy();
@@ -519,6 +522,7 @@ pub(super) fn build_scene(b: &Battle, g: &Game, cam: &Camera3D) -> SceneMeshes {
         }
     }
     for (ui, u) in b.units.iter().enumerate() {
+        if !show_all && !b.unit_seen_by_player(ui) { continue; }
         let (ux, uy) = u.draw_xy();
         let tx = ux.round() as i32; let ty = uy.round() as i32;
         let t = tile_at(b, tx, ty);
@@ -1387,7 +1391,7 @@ pub(super) fn draw_unit_overlays(g: &mut Game, b: &Battle, cam: &Camera3D) {
         let (ux, uy) = u.draw_xy();
         let tx = ux.round() as i32; let ty = uy.round() as i32;
         let t = tile_at(b, tx, ty);
-        if !t.visible && u.side != Side::Player { continue; }
+        if !b.unit_seen_by_player(i) { continue; }
         let p = world_pos(ux, uy, t.h) + vec3(0.0, 2.0 * if u.is_alien_species() { 1.15 } else { 1.0 }, 0.0);
         if let Some(sp) = project(cam, p) {
             let w = 44.0;

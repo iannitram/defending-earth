@@ -396,6 +396,7 @@ Each turn:
 
 Sight: about 12 tiles. Trees, high walls, craft hulls and ground 2 or more
 levels higher block it. Combined cloud density (`smoke + choke`) adds light cover (`−10`) on any positive square and blocks sight and line of fire once the sum along the line reaches `18`.
+Enemies, wild creatures and civilians are shown, and can be targeted, only on squares the squad sees; a soldier sent onto an unseen unit's square stops short of it.
 
 ## 13. Enemy behaviour
 
