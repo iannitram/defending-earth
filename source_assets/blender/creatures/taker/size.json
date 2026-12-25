@@ -1,0 +1,11 @@
+{
+  "name": "taker",
+  "width_m": 1.03,
+  "depth_m": 1.183,
+  "height_m": 0.88,
+  "footprint_squares": [
+    1,
+    1
+  ],
+  "triangles": 4500
+}
