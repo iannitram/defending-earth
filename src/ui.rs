@@ -690,3 +690,91 @@ pub fn draw_ribbon_bar(x: f32, y: f32, w: f32, h: f32, kind: RibbonKind, level: 
         draw_circle(cx - stud_r * 0.25, cy - stud_r * 0.25, (stud_r * 0.35).max(0.6), Color { r: 0.72, g: 0.70, b: 0.64, a: 0.55 });
     }
 }
+
+
+/// Canonical `35:10` ribbon bar height-over-width ratio (`10.0 / 35.0`).
+pub const RIBBON_ASPECT_H_OVER_W: f32 = 10.0 / 35.0;
+
+/// Returns the dull-metal stud horizontal positions in millimetres (`0.0..=35.0`) for `level`.
+pub fn ribbon_stud_positions(level: u8) -> &'static [f32] {
+    match level {
+        0 | 1 => &[],
+        2 => &[17.5],
+        3 => &[14.5, 20.5],
+        _ => &[11.5, 17.5, 23.5],
+    }
+}
+
+/// Draws the Shared design system gold keyboard/controller focus ring (`FOCUS_RING`) around `r`.
+pub fn draw_focus_ring(r: Rect) {
+    let ring = crate::design_tokens::focus_ring_rect(r);
+    draw_rectangle_lines(
+        ring.x,
+        ring.y,
+        ring.w,
+        ring.h,
+        crate::design_tokens::FOCUS_RING_STROKE,
+        crate::design_tokens::FOCUS_RING,
+    );
+}
+
+/// Renders a standard UI button and overlays a Shared design system focus ring when `focused`.
+pub fn button_focused(
+    ui: &Ui,
+    r: Rect,
+    label: &str,
+    kind: Btn,
+    enabled: bool,
+    focused: bool,
+    activate_key: bool,
+) -> bool {
+    let clicked = button(ui, r, label, kind, enabled);
+    if focused {
+        draw_focus_ring(r);
+    }
+    (clicked || (focused && enabled && activate_key)) && enabled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::{PortraitWear, portrait_stage_for_missions};
+
+    #[test]
+    fn all_eleven_ribbons_and_five_cloth_and_metal_levels_validate() {
+        assert_eq!(RibbonKind::ALL.len(), 11);
+        assert!((RIBBON_ASPECT_H_OVER_W - (10.0 / 35.0)).abs() < 1e-6);
+        for &kind in &RibbonKind::ALL {
+            let (base, stripes) = ribbon_cloth_spec(kind);
+            assert!((base.a - 1.0).abs() < 1e-6);
+            assert!(!stripes.is_empty());
+            for &(_, start_mm, width_mm) in stripes {
+                assert!(start_mm >= 0.0 && width_mm > 0.0 && start_mm + width_mm <= 35.001);
+            }
+        }
+        assert_eq!(ribbon_stud_positions(0).len(), 0);
+        assert_eq!(ribbon_stud_positions(1).len(), 0);
+        assert_eq!(ribbon_stud_positions(2).len(), 1);
+        assert_eq!(ribbon_stud_positions(3).len(), 2);
+        assert_eq!(ribbon_stud_positions(4).len(), 3);
+        assert_eq!(ribbon_stud_positions(5).len(), 3);
+    }
+
+    #[test]
+    fn six_stage_portrait_wear_progression_and_labels() {
+        let expected = [
+            (0, 0, "NEW"),
+            (1, 1, "BLOODED"),
+            (4, 2, "SEASONED"),
+            (7, 3, "WORN"),
+            (12, 4, "HARD"),
+            (18, 5, "THE STARE"),
+        ];
+        for (missions, stage, label) in expected {
+            let st = portrait_stage_for_missions(missions);
+            assert_eq!(st, stage);
+            let pw = PortraitWear { stage: st, ..Default::default() };
+            assert_eq!(pw.stage_label(), label);
+        }
+    }
+}
