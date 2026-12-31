@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "id": "defending-earth",
+  "name": "Defending Earth",
+  "saves": {},
+  "saves_from": "launcher",
+  "include": [
+    "pool.json",
+    "citations.json",
+    "saves/*.json"
+  ],
+  "exclude": [
+    "**/*.tmp*",
+    "**/*.bak",
+    "conflict_backups/**"
+  ],
+  "strict_scope": false
+}
