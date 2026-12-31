@@ -1,7 +1,7 @@
 # Rules for every job (read all of this first)
 
 You are one run in a larger piece of work on the game Defending Earth
-(Rust, macroquad). The project folder is `/home/deck/dev/Defending Earth`.
+(Rust, macroquad). The project folder is `<repo-root>`.
 A lead has already made every design decision. You carry the brief out.
 
 - **Do not ask questions.** Nobody is there to answer. If the brief does not
@@ -44,7 +44,7 @@ End with a short plain report, in this order:
 - Blender is the Flatpak build, version 5.3. There is no `blender` command.
   Run it only like this, from the project folder:
   `flatpak run org.blender.Blender -b --python <script.py> -- <arguments>`
-  It can read and write anywhere under `/home/deck`.
+  It can read and write anywhere under `$HOME`.
 - The Python API may differ from what you remember. When a call fails, look
   it up by introspection inside Blender (`dir()`, `bl_rna.properties`),
   do not guess twice.
@@ -141,7 +141,7 @@ too even or too bright; anything that looks like a face.
 - **Starting Blender.** The Flatpak starts in its own folder and cannot
   read `/tmp`. Always give the script's full path, and keep every file
   you need inside your own folder in the project:
-  `flatpak run org.blender.Blender -b --python "/home/deck/dev/Defending Earth/<your folder>/<script>.py"`.
+  `flatpak run org.blender.Blender -b --python "<repo-root>/<your folder>/<script>.py"`.
   Delete any `__pycache__` folder Blender leaves behind.
 - **The helper library exists and is finished:**
   `source_assets/scale/scale_lib.py`. Read its `README.md` first and use

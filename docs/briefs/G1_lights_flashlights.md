@@ -1,7 +1,7 @@
 # Rules for every job (read all of this first)
 
 You are one run in a larger piece of work on the game Defending Earth
-(Rust, macroquad). The project folder is `/home/deck/dev/Defending Earth`.
+(Rust, macroquad). The project folder is `<repo-root>`.
 A lead has already made every design decision. You carry the brief out.
 
 - **Do not ask questions.** Nobody is there to answer. If the brief does not
