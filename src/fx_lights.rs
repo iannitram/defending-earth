@@ -183,8 +183,6 @@ pub const GLOW_STREAK_LIGHT_SHARE: f32 = 0.45;
 
 const FX_BUF_MAX: usize = 60_000;
 
-/// Previous frame's active flashlight unit bitmask, used only for 1.5 m panning hysteresis.
-
 /// One burning map square (ground fire or burning tree/bush).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FireSquare {
@@ -471,7 +469,7 @@ pub fn debug_fire_squares(b: &Battle, dbg_fx: u8) -> Vec<FireSquare> {
                 continue;
             }
             let d2 = (x - px) * (x - px) + (y - py) * (y - py);
-            if best_outside.map_or(true, |(bd, _, _, _)| d2 < bd) {
+            if best_outside.is_none_or(|(bd, _, _, _)| d2 < bd) {
                 best_outside = Some((d2, x, y, th));
             }
         }
@@ -601,6 +599,7 @@ fn flame_heat_radiance(heat: f32) -> Vec3 {
     }
 }
 
+#[allow(clippy::large_enum_variant, clippy::type_complexity)]
 enum FirePrim {
     /// 3-column x 7-row ragged flame ribbon sheet (`21` verts, `24` tris).
     Ribbon {
@@ -985,7 +984,7 @@ pub fn debug_glow_layout(b: &Battle, dbg_fx: u8) -> (Vec<GlowPool>, Option<GlowS
                 let dist_cost = (x - tx) * (x - tx) + (y - ty) * (y - ty);
                 let penalty = if flat_neighbours { 0 } else { 25 };
                 let score = dist_cost + penalty;
-                if best.map_or(true, |(bs, _, _)| score < bs) {
+                if best.is_none_or(|(bs, _, _)| score < bs) {
                     best = Some((score, x, y));
                 }
             }
@@ -1305,15 +1304,71 @@ fn emit_glow_meshes(
 // ============================================================================
 
 fn valid_lamp(l: &gfx::Lamp) -> bool {
-    l.strength > 0.0 && l.reach > 0.0
+    l.pos.is_finite()
+        && l.dir.is_finite()
+        && l.strength.is_finite()
+        && l.reach.is_finite()
+        && l.strength > 0.0
+        && l.reach > 0.0
 }
 
-/// Arbitrates all candidate moving lamps into `<= gfx::MAX_LAMPS` (`24`) in strict priority order:
-/// 1. Hand flares (nearest burning hand flare to `focus` retains `round: Option<usize>`).
-/// 2. Merged fire-group lamps (`<= 6`, nearest `focus`).
-/// 3. Glow pool/streak lamps (`<= 8`, nearest `focus`).
-/// 4. Flashlight cones fill remaining slots up to `24` (selected soldier first, `1.5 m` hysteresis,
-///    deterministic `unit_idx` tie-breaking).
+/// Settled `Q71` hand-flare candidate carrying deterministic `(tile_x, tile_y)` and `entity_id`
+/// tie-breakers for claiming the 4-way round horizontal shadow budget.
+#[derive(Clone, Copy, Debug)]
+pub struct HandFlareCandidate {
+    pub lamp: gfx::Lamp,
+    pub tile_coords: (i32, i32),
+    pub entity_id: u32,
+}
+
+/// Settled `Q71` moving-lamp & shadow arbitration (`<= 24` lamps):
+/// 1. Burning hand flares sorted by `(distance_squared(focus), tile_x, tile_y, entity_id)`;
+///    the winning (nearest) point hand flare (`outer <= 0.0`) claims `round = Some(idx)`.
+/// 2. Merged fire-group lamps (`<= 6`) — strictly unshadowed point lamps (never claim `round`).
+/// 3. Glow pool/streak lamps (`<= 8`) — strictly unshadowed point lamps (never claim `round`).
+/// 4. Flashlight cones fill remaining slots up to `24` (retaining all 4 cone shadow tiles when `round` is `None`).
+pub fn arbitrate_lamps_q71(
+    focus: Vec3,
+    hand_flares: &[HandFlareCandidate],
+    fire_lamps: &[gfx::Lamp],
+    glow_lamps: &[gfx::Lamp],
+    flashlights: &[FlashlightCandidate],
+) -> ArbitratedLamps {
+    let safe_focus = if focus.is_finite() { focus } else { Vec3::ZERO };
+    let mut lamps = Vec::with_capacity(gfx::MAX_LAMPS);
+    let mut round = None;
+
+    // 1. Hand flares (highest priority; nearest point flare claims 4-way round shadows).
+    let mut flare_ix: Vec<usize> = (0..hand_flares.len())
+        .filter(|&i| valid_lamp(&hand_flares[i].lamp))
+        .collect();
+    flare_ix.sort_by(|&a, &b| {
+        let ca = &hand_flares[a];
+        let cb = &hand_flares[b];
+        ca.lamp
+            .pos
+            .distance_squared(safe_focus)
+            .total_cmp(&cb.lamp.pos.distance_squared(safe_focus))
+            .then_with(|| ca.tile_coords.0.cmp(&cb.tile_coords.0))
+            .then_with(|| ca.tile_coords.1.cmp(&cb.tile_coords.1))
+            .then_with(|| ca.entity_id.cmp(&cb.entity_id))
+            .then_with(|| a.cmp(&b))
+    });
+    for i in flare_ix {
+        if lamps.len() >= gfx::MAX_LAMPS {
+            break;
+        }
+        let l = hand_flares[i].lamp;
+        if round.is_none() && l.outer <= 0.0 {
+            round = Some(lamps.len());
+        }
+        lamps.push(l);
+    }
+
+    arbitrate_remaining_lamps(safe_focus, lamps, round, fire_lamps, glow_lamps, flashlights)
+}
+
+/// Arbitrates all candidate moving lamps into `<= gfx::MAX_LAMPS` (`24`) in strict priority order.
 pub fn arbitrate_lamps(
     focus: Vec3,
     hand_flares: &[gfx::Lamp],
@@ -1321,28 +1376,29 @@ pub fn arbitrate_lamps(
     glow_lamps: &[gfx::Lamp],
     flashlights: &[FlashlightCandidate],
 ) -> ArbitratedLamps {
-    let mut lamps = Vec::with_capacity(gfx::MAX_LAMPS);
-    let mut round = None;
+    let cands: Vec<HandFlareCandidate> = hand_flares
+        .iter()
+        .enumerate()
+        .map(|(i, &lamp)| HandFlareCandidate {
+            lamp,
+            tile_coords: (
+                (lamp.pos.x / TILE).round() as i32,
+                (lamp.pos.z / TILE).round() as i32,
+            ),
+            entity_id: i as u32,
+        })
+        .collect();
+    arbitrate_lamps_q71(focus, &cands, fire_lamps, glow_lamps, flashlights)
+}
 
-    // 1. Hand flares (highest priority; nearest point flare claims 4-way round shadows).
-    let mut flare_ix: Vec<usize> = (0..hand_flares.len()).filter(|&i| valid_lamp(&hand_flares[i])).collect();
-    flare_ix.sort_by(|&a, &b| {
-        hand_flares[a]
-            .pos
-            .distance_squared(focus)
-            .total_cmp(&hand_flares[b].pos.distance_squared(focus))
-            .then_with(|| a.cmp(&b))
-    });
-    for i in flare_ix {
-        if lamps.len() >= gfx::MAX_LAMPS {
-            break;
-        }
-        let l = hand_flares[i];
-        if round.is_none() && l.outer <= 0.0 {
-            round = Some(lamps.len());
-        }
-        lamps.push(l);
-    }
+fn arbitrate_remaining_lamps(
+    focus: Vec3,
+    mut lamps: Vec<gfx::Lamp>,
+    round: Option<usize>,
+    fire_lamps: &[gfx::Lamp],
+    glow_lamps: &[gfx::Lamp],
+    flashlights: &[FlashlightCandidate],
+) -> ArbitratedLamps {
 
     // 2. Merged fire-group lamps (<= 6, nearest focus).
     let mut fire_ix: Vec<usize> = (0..fire_lamps.len()).filter(|&i| valid_lamp(&fire_lamps[i])).collect();
@@ -1423,7 +1479,8 @@ pub fn build_battle_fx(
     hand_lamps: &[gfx::Lamp],
 ) -> FxSceneOutput {
     let has_live_pools = !b.underwater && b.tiles.iter().any(|t| t.pool > 0);
-    if b.underwater || (g.dbg_fx & (FX_FIRE | FX_GLOW) == 0 && !has_live_pools) {
+    let has_live_fire = !b.underwater && b.tiles.iter().any(|t| t.fire > 0);
+    if b.underwater || (g.dbg_fx & (FX_FIRE | FX_GLOW) == 0 && !has_live_pools && !has_live_fire) {
         return FxSceneOutput {
             lit: Vec::new(),
             glow_fx: Vec::new(),
@@ -1476,7 +1533,23 @@ pub fn build_battle_fx(
     } ;
 
     // G3_fire scorch, flames, darkening smoke, embers, and merged lamps.
-    let fire_squares = debug_fire_squares(b, g.dbg_fx);
+    let mut fire_squares = debug_fire_squares(b, g.dbg_fx);
+    if has_live_fire {
+        for y in 0..TH {
+            for x in 0..TW {
+                let idx = (y * TW + x) as usize;
+                if b.tiles[idx].fire > 0 && !fire_squares.iter().any(|fs| fs.x == x && fs.y == y) {
+                    fire_squares.push(FireSquare {
+                        x,
+                        y,
+                        base_y: b.tiles[idx].h as f32 * 0.62,
+                        tree_h: tree_height_at(b, x, y),
+                        seed: hash2_i32(x, y, 0xF12E_117E),
+                    });
+                }
+            }
+        }
+    }
     let (fire_lamps, fire_depth2) = if fire_squares.is_empty() {
         (Vec::new(), None)
     } else {
@@ -1535,6 +1608,33 @@ pub fn arbitrate_battle_lamps(
         })
         .collect();
     let res = arbitrate_lamps(focus, hand_flares, fire_lamps, glow_lamps, &cands);
+    b.active_flash_mask = res.active_flash_mask;
+    (res.lamps, res.round)
+}
+
+/// Settled `Q71` battle-frame lamp arbitration accepting full `HandFlareCandidate` metadata.
+pub fn arbitrate_battle_lamps_q71(
+    b: &mut Battle,
+    focus: Vec3,
+    flashlight_lamps: &[(usize, gfx::Lamp)],
+    hand_flares: &[HandFlareCandidate],
+    fire_lamps: &[gfx::Lamp],
+    glow_lamps: &[gfx::Lamp],
+) -> (Vec<gfx::Lamp>, Option<usize>) {
+    if b.lamp_dark == 0 {
+        b.active_flash_mask = 0;
+    }
+    let prev = b.active_flash_mask;
+    let cands: Vec<FlashlightCandidate> = flashlight_lamps
+        .iter()
+        .map(|&(unit_idx, lamp)| FlashlightCandidate {
+            lamp,
+            unit_idx,
+            selected: unit_idx == b.selected,
+            was_active: unit_idx < 64 && (prev & (1u64 << unit_idx)) != 0,
+        })
+        .collect();
+    let res = arbitrate_lamps_q71(focus, hand_flares, fire_lamps, glow_lamps, &cands);
     b.active_flash_mask = res.active_flash_mask;
     (res.lamps, res.round)
 }
@@ -1938,6 +2038,8 @@ mod tests {
             incidents: Vec::new(),
             withdrawn: false,
             withdraw_armed: false,
+            active_hand_flares: Vec::new(),
+            active_sky_flare_turns: 0,
         }
     }
 
@@ -1996,4 +2098,44 @@ mod tests {
         let res_fresh_battle = arbitrate_lamps(focus, &flares, &fires, &glows, &cands_a);
         assert_ne!(res_fresh_battle.active_flash_mask & (1u64 << 8), 0);
     }
+
+    #[test]
+    fn q71_nearest_hand_flare_claims_round_and_tie_breaks_by_tile_and_entity_id() {
+        let focus = vec3(10.0, 0.0, 10.0);
+        let c_hi = HandFlareCandidate {
+            lamp: gfx::Lamp::point(vec3(14.0, 0.4, 10.0), vec3(1.0, 0.3, 0.2), 2.0, 14.0),
+            tile_coords: (7, 5),
+            entity_id: 42,
+        };
+        let c_lo = HandFlareCandidate {
+            lamp: gfx::Lamp::point(vec3(14.0, 0.4, 10.0), vec3(0.9, 0.4, 0.2), 2.0, 14.0),
+            tile_coords: (7, 5),
+            entity_id: 7,
+        };
+        let r1 = arbitrate_lamps_q71(focus, &[c_hi, c_lo], &[], &[], &[]);
+        let r2 = arbitrate_lamps_q71(focus, &[c_lo, c_hi], &[], &[], &[]);
+        assert_eq!(r1.round, Some(0));
+        assert_eq!(r2.round, Some(0));
+        assert_eq!(r1.lamps[0].colour, c_lo.lamp.colour);
+        assert_eq!(r2.lamps[0].colour, c_lo.lamp.colour);
+    }
+
+    #[test]
+    fn q71_fire_and_glow_never_claim_round_and_nan_lamps_are_filtered() {
+        let fire: Vec<gfx::Lamp> = (0..6)
+            .map(|i| gfx::Lamp::point(vec3(i as f32 * 2.0, 1.0, 0.0), vec3(1.0, 0.5, 0.2), 1.5, 16.0))
+            .collect();
+        let glow: Vec<gfx::Lamp> = (0..8)
+            .map(|i| gfx::Lamp::point(vec3(i as f32 * 2.0, 0.3, 4.0), vec3(0.7, 0.9, 0.1), 0.9, 6.0))
+            .collect();
+        let nan_flare = HandFlareCandidate {
+            lamp: gfx::Lamp::point(vec3(f32::NAN, 0.4, 0.0), vec3(1.0, 0.2, 0.1), 2.0, 14.0),
+            tile_coords: (0, 0),
+            entity_id: 1,
+        };
+        let arb = arbitrate_lamps_q71(Vec3::ZERO, &[nan_flare], &fire, &glow, &[]);
+        assert_eq!(arb.round, None, "fire and glow point lamps must remain strictly unshadowed");
+        assert_eq!(arb.lamps.len(), 14);
+    }
 }
+

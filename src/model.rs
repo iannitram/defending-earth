@@ -174,7 +174,7 @@ fn decode_fixed_ascii(slice: &[u8]) -> Result<String, DemError> {
     if !text.iter().all(|&b| (0x20..=0x7E).contains(&b)) {
         return Err(DemError::InvalidAsciiText);
     }
-    Ok(String::from_utf8(text.to_vec()).map_err(|_| DemError::InvalidAsciiText)?)
+    String::from_utf8(text.to_vec()).map_err(|_| DemError::InvalidAsciiText)
 }
 
 struct ByteReader<'a> {
@@ -319,7 +319,7 @@ impl DemModel {
         if self.indices.len() > DEM_MAX_INDICES {
             return Err(DemError::TooManyIndices(self.indices.len() as u32));
         }
-        if self.indices.len() % 3 != 0 {
+        if !self.indices.len().is_multiple_of(3) {
             return Err(DemError::IndicesNotTriangles(self.indices.len()));
         }
         for &idx in &self.indices {
@@ -544,7 +544,7 @@ impl DemModel {
         if (index_count as usize) > DEM_MAX_INDICES {
             return Err(DemError::TooManyIndices(index_count));
         }
-        if (index_count as usize) % 3 != 0 {
+        if !(index_count as usize).is_multiple_of(3) {
             return Err(DemError::IndicesNotTriangles(index_count as usize));
         }
         if (bone_count as usize) > DEM_MAX_BONES {
@@ -695,7 +695,7 @@ impl DemModel {
         let sub = if use_lod1 { self.lod1 } else { self.lod0 };
         let start = sub.first_index as usize;
         let count = sub.index_count as usize;
-        if count % 3 != 0 {
+        if !count.is_multiple_of(3) {
             return Err(DemError::InvalidLodRange);
         }
         let end = start.checked_add(count).ok_or(DemError::InvalidLodRange)?;
@@ -739,7 +739,7 @@ impl DemModel {
 
         let mut glow_remap = vec![u16::MAX; vtotal];
         let mut unique_glow: Vec<usize> = Vec::new();
-        for tri in slice.chunks_exact(3) {
+        for tri in slice.as_chunks::<3>().0 {
             let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
             if vertex_emissive_gain(i0) > 0
                 || vertex_emissive_gain(i1) > 0
@@ -896,7 +896,7 @@ impl DemModel {
                     normal: vec4(wn.x, wn.y, wn.z, crate::gfx::mat::EMISSIVE),
                 });
             }
-            for tri in slice.chunks_exact(3) {
+            for tri in slice.as_chunks::<3>().0 {
                 let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
                 if vertex_emissive_gain(i0) > 0
                     || vertex_emissive_gain(i1) > 0
@@ -1013,6 +1013,138 @@ impl DemModel {
 
         Ok(())
     }
+
+    /// Validates skinned vertex integrity, bone DAG ordering, and finite 3x4 animation frames.
+    pub fn validate_skinning_weights(&self) -> Result<(), String> {
+        if self.bones.len() > DEM_MAX_BONES {
+            return Err(format!(
+                "bone count {} exceeds DEM_MAX_BONES ({DEM_MAX_BONES})",
+                self.bones.len()
+            ));
+        }
+        for (idx, bone) in self.bones.iter().enumerate() {
+            let p = i32::from(bone.parent);
+            if p < -1 || p >= idx as i32 {
+                return Err(format!(
+                    "bone {idx} has invalid parent index {p} (expected -1 or < {idx})"
+                ));
+            }
+            if !bone.rest_matrix.iter().flatten().all(|v| v.is_finite()) {
+                return Err(format!("bone {idx} rest_matrix contains non-finite float"));
+            }
+        }
+        for (ci, clip) in self.clips.iter().enumerate() {
+            for (fi, mat) in clip.bone_frames.iter().enumerate() {
+                if !mat.iter().flatten().all(|v| v.is_finite()) {
+                    return Err(format!(
+                        "clip {ci} ('{}') bone_frame {fi} contains non-finite float",
+                        clip.name
+                    ));
+                }
+            }
+        }
+        if let DemVertices::Skinned(verts) = &self.vertices {
+            let bone_count = self.bones.len();
+            if bone_count == 0 {
+                return Err("skinned model has 0 bones".to_string());
+            }
+            for (vi, sv) in verts.iter().enumerate() {
+                if !sv.base.pos.iter().all(|c| c.is_finite()) {
+                    return Err(format!("skinned vertex {vi} has non-finite position"));
+                }
+                let mut sum: u16 = 0;
+                for lane in 0..4 {
+                    let w = sv.weights[lane];
+                    let j = usize::from(sv.joints[lane]);
+                    if w > 0 && j >= bone_count {
+                        return Err(format!(
+                            "skinned vertex {vi} lane {lane} references bone {j} >= bone_count {bone_count}"
+                        ));
+                    }
+                    sum += u16::from(w);
+                }
+                if !(252..=256).contains(&sum) {
+                    return Err(format!(
+                        "skinned vertex {vi} weight sum {sum} outside allowed range 252..=256"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Validates `self.footprint` against `self.aabb_min` / `self.aabb_max` on the `2.0 m`
+    /// tactical square grid, `DEM_MAX_VERTS` (`60,000`), and `LOD1 <= LOD0` triangle budget.
+    pub fn validate_two_metre_footprint(&self, max_overhang_m: f32) -> Result<(), String> {
+        let [w, d] = self.footprint;
+        if w == 0 || d == 0 {
+            return Err(format!(
+                "footprint [{w}, {d}] must have both dimensions >= 1"
+            ));
+        }
+        if !max_overhang_m.is_finite() || max_overhang_m < 0.0 {
+            return Err(format!("invalid max_overhang_m: {max_overhang_m}"));
+        }
+        for axis in 0..3 {
+            if !self.aabb_min[axis].is_finite()
+                || !self.aabb_max[axis].is_finite()
+                || self.aabb_min[axis] > self.aabb_max[axis]
+            {
+                return Err(format!("invalid AABB along axis {axis}"));
+            }
+        }
+        if !crate::breakable::aabb_fits_footprint_2m(
+            self.aabb_min,
+            self.aabb_max,
+            w,
+            d,
+            max_overhang_m,
+        ) {
+            return Err(format!(
+                "AABB {:?}..{:?} exceeds {w}x{d} 2.0m footprint + {max_overhang_m:.3}m overhang",
+                self.aabb_min, self.aabb_max
+            ));
+        }
+        if self.vertices.len() > DEM_MAX_VERTS {
+            return Err(format!(
+                "vertex count {} exceeds DEM_MAX_VERTS ({DEM_MAX_VERTS})",
+                self.vertices.len()
+            ));
+        }
+        if self.lod1.index_count > 0 && self.lod1.index_count > self.lod0.index_count {
+            return Err(format!(
+                "LOD1 index_count ({}) exceeds LOD0 index_count ({})",
+                self.lod1.index_count, self.lod0.index_count
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Validates a 3-state breakable `DEM1` asset trio (`Intact -> Damaged -> Destroyed`).
+pub fn validate_breakable_trio(
+    intact: &DemModel,
+    damaged: &DemModel,
+    destroyed: &DemModel,
+) -> Result<(), String> {
+    intact.validate_two_metre_footprint(0.25)?;
+    damaged.validate_two_metre_footprint(0.25)?;
+    destroyed.validate_two_metre_footprint(0.35)?;
+    if intact.footprint != damaged.footprint || intact.footprint != destroyed.footprint {
+        return Err(format!(
+            "breakable trio footprints mismatch: intact={:?}, damaged={:?}, destroyed={:?}",
+            intact.footprint, damaged.footprint, destroyed.footprint
+        ));
+    }
+    let h_intact = intact.aabb_max[1] - intact.aabb_min[1];
+    let h_damaged = damaged.aabb_max[1] - damaged.aabb_min[1];
+    let h_destroyed = destroyed.aabb_max[1] - destroyed.aabb_min[1];
+    if h_damaged > h_intact + 0.05 || h_destroyed > h_damaged + 0.05 {
+        return Err(format!(
+            "breakable trio heights must be non-increasing (intact={h_intact:.3}, damaged={h_damaged:.3}, destroyed={h_destroyed:.3})"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1352,4 +1484,45 @@ mod tests {
         assert_eq!(tris_lod0, 12);
         assert!(!glow.v.is_empty());
     }
+
+    #[test]
+    fn validate_skinning_footprint_and_breakable_trio_checks() {
+        let mut intact = sample_static_quad();
+        intact.footprint = [1, 1];
+        intact.aabb_min = [-0.9, 0.0, -0.9];
+        intact.aabb_max = [0.9, 2.4, 0.9];
+        assert!(intact.validate_two_metre_footprint(0.1).is_ok());
+
+        let mut damaged = intact.clone();
+        damaged.aabb_max[1] = 1.4;
+        let mut destroyed = intact.clone();
+        destroyed.aabb_max[1] = 0.45;
+        assert!(validate_breakable_trio(&intact, &damaged, &destroyed).is_ok());
+
+        let mut taller_wreck = destroyed.clone();
+        taller_wreck.aabb_max[1] = 2.0;
+        assert!(validate_breakable_trio(&intact, &damaged, &taller_wreck).is_err());
+
+        let mut skinned = sample_static_quad();
+        skinned.bones = vec![
+            DemBone { parent: -1, rest_matrix: IDENTITY_3X4 },
+            DemBone { parent: 0, rest_matrix: IDENTITY_3X4 },
+        ];
+        let base_v = match &skinned.vertices {
+            DemVertices::Static(v) => v[0],
+            DemVertices::Skinned(v) => v[0].base,
+        };
+        skinned.vertices = DemVertices::Skinned(vec![DemSkinnedVertex {
+            base: base_v,
+            joints: [0, 1, 0, 0],
+            weights: [200, 55, 0, 0],
+        }]);
+        assert!(skinned.validate_skinning_weights().is_ok());
+
+        if let DemVertices::Skinned(ref mut vs) = skinned.vertices {
+            vs[0].weights = [0, 0, 0, 0];
+        }
+        assert!(skinned.validate_skinning_weights().is_err());
+    }
 }
+
