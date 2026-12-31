@@ -5,7 +5,9 @@
     clippy::doc_overindented_list_items,
     clippy::manual_clamp,
     clippy::needless_range_loop,
-    clippy::needless_update
+    clippy::needless_update,
+    clippy::collapsible_if,
+    clippy::needless_borrow
 )]
 use macroquad::prelude::*;
 use std::env;
@@ -1723,7 +1725,7 @@ impl Game {
                         self.log("EMPEROR TRANSPORT SUB DELIVERED TO WET DOCK.", AMBER);
                     }
                     other => {
-                        let item_name = bp_def.map(|bp.name| bp.name).unwrap_or(other);
+                        let item_name = bp_def.map(|bp| bp.name).unwrap_or(other);
                         b.add_item(item_name, 1);
                         self.log(format!("{} TRANSFERRED TO ARMORY STORES.", item_name), ui::GREEN);
                     }
