@@ -1,0 +1,144 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version string (e.g. 1.0.0-rc.1)"
+        required: false
+        default: "1.0.0-rc.1"
+        type: string
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    name: Build & Test (PR)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Install Linux audio/display build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev \
+            libudev-dev \
+            libx11-dev \
+            libxi-dev \
+            libgl1-mesa-dev \
+            libdbus-1-dev \
+            pkg-config \
+            xvfb
+
+      - name: Run Clippy
+        run: cargo clippy --lib --bins --tests -- -D warnings
+
+      - name: Run unit and integration tests
+        run: cargo test --all-targets
+
+      - name: Syntax check releasecheck.py
+        run: python3 -P -m py_compile scripts/releasecheck.py
+
+  release-matrix:
+    name: Package & Verify (${{ matrix.os }})
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux
+            binary: target/release/defending_earth
+          - os: windows-latest
+            platform: windows
+            binary: target/release/defending_earth.exe
+          - os: macos-latest
+            platform: macos
+            binary: target/release/defending_earth
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ inputs.version }}" ]]; then
+            VER="${{ inputs.version }}"
+          elif [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="1.0.0-rc.1"
+          fi
+          echo "version=${VER}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev \
+            libudev-dev \
+            libx11-dev \
+            libxi-dev \
+            libgl1-mesa-dev \
+            libdbus-1-dev \
+            pkg-config \
+            xvfb \
+            zip
+
+      - name: Run unit and integration tests
+        run: cargo test --all-targets
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package Linux (AppDir / AppImage + zip)
+        if: matrix.platform == 'linux'
+        run: bash scripts/package_linux.sh "${{ steps.version.outputs.version }}"
+
+      - name: Package Windows (portable zip)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: ./scripts/package_windows.ps1 -Version "${{ steps.version.outputs.version }}"
+
+      - name: Package macOS (.app bundle zip)
+        if: matrix.platform == 'macos'
+        run: bash scripts/package_macos.sh "${{ steps.version.outputs.version }}"
+
+      - name: Run clean-folder releasecheck
+        shell: bash
+        run: |
+          EXTRA=""
+          if [[ "${{ matrix.platform }}" == "linux" ]]; then
+            EXTRA="--with-selftest"
+          fi
+          python3 -P scripts/releasecheck.py \
+            --binary "${{ matrix.binary }}" \
+            --repo-root . \
+            ${EXTRA}
+
+      - name: Upload packaged archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: DefendingEarth-${{ steps.version.outputs.version }}-${{ matrix.platform }}
+          path: |
+            dist/*.zip
+            dist/*.AppImage
