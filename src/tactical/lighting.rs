@@ -1,3 +1,4 @@
+#![allow(clippy::approx_constant)]
 use super::*;
 
 /// Average ground colour of the battlefield, for the country around it.
@@ -148,7 +149,7 @@ pub(super) fn air_map(b: &Battle) -> Vec<u8> {
 /// the light as dim as a clear sky is at that point.
 pub(super) fn is_dark(b: &Battle, g: &Game, light: &gfx::Light) -> bool {
     if b.underwater { return false; }
-    let (year, day) = g.dbg_clock.map(|c| (c.year, c.day)).unwrap_or((g.date.year, g.date.day as i32));
+    let (year, day) = g.dbg_clock.map(|c| (c.year, c.day)).unwrap_or((g.date.year, g.date.day));
     let m = sky::Moment::new(year, b.mission.month as i32 + 1, day.clamp(1, 28), b.mission.minute_of_day as f32);
     if m.sun_at(b.mission.lat, b.mission.lon).elevation.to_degrees() < FLASH_SUN_DEG { return true; }
     let morning = m.solar_minute(b.mission.lon) < 720.0;
@@ -316,17 +317,37 @@ pub(super) fn flicker_noise(t: f32, hz: f32, seed: u32) -> f32 {
     a + (hashf(i as u32 + 1, seed) - a) * u
 }
 
-/// A hand flare burning on the ground: where it lies, and a number of its own.
-pub(super) struct HandFlare { pub(super) pos: Vec3, pub(super) seed: u32 }
+/// A hand flare burning on the ground: where it lies, its grid square, deterministic entity ID, and flicker seed.
+pub(super) struct HandFlare {
+    pub(super) pos: Vec3,
+    pub(super) tile: (i32, i32),
+    pub(super) entity_id: u32,
+    pub(super) seed: u32,
+}
 
 /// A sky flare: where it hangs now, the point its parachute is at, and how
 /// long it has burned (seconds).
 pub(super) struct SkyFlare { pub(super) pos: Vec3, pub(super) chute: Vec3, pub(super) age: f32 }
 
-/// The hand flares burning this frame. Only the debug one for now.
+/// The hand flares burning this frame: rule-active `b.active_hand_flares` plus `--fx flare`.
 pub(super) fn hand_flares(b: &Battle, g: &Game) -> Vec<HandFlare> {
     let mut out = Vec::new();
-    if b.underwater || g.dbg_fx & FX_FLARE == 0 { return out; }
+    if b.underwater {
+        return out;
+    }
+    for (idx, &(fx, fy, turns)) in b.active_hand_flares.iter().enumerate() {
+        if turns > 0 && in_bounds(fx, fy) {
+            out.push(HandFlare {
+                pos: world_pos(fx as f32, fy as f32, b.tiles[tile_idx(fx, fy)].h),
+                tile: (fx, fy),
+                entity_id: (idx as u32).saturating_add(1),
+                seed: hash2(fx, fy, 0xF1A2_E001).max(1),
+            });
+        }
+    }
+    if g.dbg_fx & FX_FLARE == 0 {
+        return out;
+    }
     let (cx, cy) = (TW / 2, TH / 2);
     let tx = cx + (FLARE_DEBUG_YAW.sin() * FLARE_DEBUG_SQUARES).round() as i32;
     let ty = cy + (FLARE_DEBUG_YAW.cos() * FLARE_DEBUG_SQUARES).round() as i32;
@@ -335,10 +356,15 @@ pub(super) fn hand_flares(b: &Battle, g: &Game) -> Vec<HandFlare> {
     for y in 0..TH { for x in 0..TW {
         if b.tiles[tile_idx(x, y)].obstacle != 0 { continue; }
         let d = (x - tx) * (x - tx) + (y - ty) * (y - ty);
-        if best.map_or(true, |(bd, _, _)| d < bd) { best = Some((d, x, y)); }
+        if best.is_none_or(|(bd, _, _)| d < bd) { best = Some((d, x, y)); }
     }}
     if let Some((_, x, y)) = best {
-        out.push(HandFlare { pos: world_pos(x as f32, y as f32, b.tiles[tile_idx(x, y)].h), seed: 7 });
+        out.push(HandFlare {
+            pos: world_pos(x as f32, y as f32, b.tiles[tile_idx(x, y)].h),
+            tile: (x, y),
+            entity_id: u32::MAX,
+            seed: 7,
+        });
     }
     out
 }
@@ -370,11 +396,22 @@ pub(super) fn hand_flare_lamps(b: &Battle, flares: &[HandFlare]) -> Vec<gfx::Lam
     }).collect()
 }
 
-/// The sky flare hanging over this battlefield, if there is one. Only the
-/// debug one for now: over the middle of the map and `SKY_DEBUG_H` up when
-/// the battle starts, then sinking, swinging and drifting like any other.
+/// Converts this frame's burning hand flares into `Q71` candidates with `(tile_x, tile_y, entity_id)`.
+pub(super) fn hand_flare_candidates(b: &Battle, flares: &[HandFlare]) -> Vec<crate::fx_lights::HandFlareCandidate> {
+    hand_flare_lamps(b, flares)
+        .into_iter()
+        .zip(flares.iter())
+        .map(|(lamp, f)| crate::fx_lights::HandFlareCandidate {
+            lamp,
+            tile_coords: f.tile,
+            entity_id: f.entity_id,
+        })
+        .collect()
+}
+
+/// The sky flare hanging over this battlefield, if there is one (`b.active_sky_flare_turns > 0` or `--fx skyflare`).
 pub(super) fn sky_flare(b: &Battle, g: &Game) -> Option<SkyFlare> {
-    if b.underwater || g.dbg_fx & FX_SKYFLARE == 0 { return None; }
+    if b.underwater || (b.active_sky_flare_turns == 0 && g.dbg_fx & FX_SKYFLARE == 0) { return None; }
     let age0 = (SKY_START_H - SKY_DEBUG_H) / SKY_SINK;
     let age = age0 + b.time;
     let (cx, cy) = (TW / 2, TH / 2);
@@ -417,7 +454,7 @@ pub(super) fn sky_flare_lamp(f: &SkyFlare, sun_down: bool) -> gfx::SkyLamp {
 /// Is the sun below the horizon on this battlefield?
 pub(super) fn sun_is_down(b: &Battle, g: &Game) -> bool {
     if b.underwater { return false; }
-    let (year, day) = g.dbg_clock.map(|c| (c.year, c.day)).unwrap_or((g.date.year, g.date.day as i32));
+    let (year, day) = g.dbg_clock.map(|c| (c.year, c.day)).unwrap_or((g.date.year, g.date.day));
     let m = sky::Moment::new(year, b.mission.month as i32 + 1, day.clamp(1, 28), b.mission.minute_of_day as f32);
     m.sun_at(b.mission.lat, b.mission.lon).elevation < 0.0
 }
@@ -577,7 +614,7 @@ pub(super) fn scene_light(b: &Battle, g: &Game) -> gfx::Light {
         };
         return gfx::Light::new(vec3(-0.16, 0.95, 0.10).normalize(), look, vec3(0.03, 0.12, 0.13));
     }
-    let (year, day) = g.dbg_clock.map(|c| (c.year, c.day)).unwrap_or((g.date.year, g.date.day as i32));
+    let (year, day) = g.dbg_clock.map(|c| (c.year, c.day)).unwrap_or((g.date.year, g.date.day));
     let m = sky::Moment::new(year, b.mission.month as i32 + 1, day.clamp(1, 28), b.mission.minute_of_day as f32);
     let heavy = weather_heavy(b);
     // cloud cover, storm, wetness and the haze the weather itself adds
@@ -602,7 +639,7 @@ pub(super) fn scene_light(b: &Battle, g: &Game) -> gfx::Light {
         let lum = |v: Vec3| v.x * 0.2126 + v.y * 0.7152 + v.z * 0.0722;
         look.zenith = look.zenith.lerp(tint * lum(look.zenith) * 1.1, k);
         look.horizon = look.horizon.lerp(tint * lum(look.horizon) * 1.1, k);
-        look.sun = look.sun * Vec3::ONE.lerp(tint * 0.8, k);
+        look.sun *= Vec3::ONE.lerp(tint * 0.8, k);
         look.diffusion = look.diffusion.max(k * 0.6);
     }
     if b.weather == 1 && heavy {
@@ -618,3 +655,4 @@ pub(super) fn scene_light(b: &Battle, g: &Game) -> gfx::Light {
     l.time = b.time;
     l
 }
+

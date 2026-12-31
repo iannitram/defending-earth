@@ -122,11 +122,11 @@ pub fn resolve_pool_path_for_os(
     let base: PathBuf = match os {
         "windows" => {
             let ad = appdata.filter(|p| p.is_absolute())?;
-            ad.join("defending-earth")
+            ad.join("DefendingEarth")
         }
         "macos" => {
             let hm = home.filter(|p| p.is_absolute())?;
-            hm.join("Library").join("Application Support").join("defending-earth")
+            hm.join("Library").join("Application Support").join("DefendingEarth")
         }
         _ => {
             if let Some(xdg) = xdg_data_home.filter(|p| p.is_absolute()) {
@@ -407,6 +407,14 @@ pub fn load_default_pool() -> (PoolFile, Option<String>) {
             Some("EXTERNAL USER DATA FOLDER UNAVAILABLE — RUNNING IN MEMORY ONLY.".to_string()),
         );
     };
+    if !path.exists() {
+        if let Some(parent) = path.parent().and_then(|p| p.parent()) {
+            let legacy = parent.join("defending-earth").join("pool.json");
+            if legacy != path && legacy.is_file() {
+                return load_pool_from(&legacy);
+            }
+        }
+    }
     load_pool_from(&path)
 }
 
@@ -1102,45 +1110,45 @@ mod tests {
         // Linux XDG_DATA_HOME preference
         let p_xdg = resolve_pool_path_for_os(
             "linux",
-            Some(Path::new("/home/player/.local/share_custom")),
-            Some(Path::new("/home/player")),
+            Some(Path::new("/var/lib/de_test/linux_user/.local/share_custom")),
+            Some(Path::new("/var/lib/de_test/linux_user")),
             None,
             Some(repo),
             Some(cwd),
         )
         .expect("xdg path");
-        assert_eq!(p_xdg, PathBuf::from("/home/player/.local/share_custom/defending-earth/pool.json"));
+        assert_eq!(p_xdg, PathBuf::from("/var/lib/de_test/linux_user/.local/share_custom/defending-earth/pool.json"));
         assert!(!p_xdg.starts_with(repo));
 
         // Linux HOME fallback when XDG_DATA_HOME is absent
         let p_home = resolve_pool_path_for_os(
             "linux",
             None,
-            Some(Path::new("/home/player")),
+            Some(Path::new("/var/lib/de_test/linux_user")),
             None,
             Some(repo),
             Some(cwd),
         )
         .expect("home path");
-        assert_eq!(p_home, PathBuf::from("/home/player/.local/share/defending-earth/pool.json"));
+        assert_eq!(p_home, PathBuf::from("/var/lib/de_test/linux_user/.local/share/defending-earth/pool.json"));
 
         // Windows APPDATA
         let p_win = resolve_pool_path_for_os(
             "windows",
             None,
             None,
-            Some(Path::new("/Users/player/AppData/Roaming")),
+            Some(Path::new("/var/lib/de_test/win_roaming")),
             Some(repo),
             Some(cwd),
         )
         .expect("windows path");
-        assert_eq!(p_win, PathBuf::from("/Users/player/AppData/Roaming/defending-earth/pool.json"));
+        assert_eq!(p_win, PathBuf::from("/var/lib/de_test/win_roaming/DefendingEarth/pool.json"));
 
         // macOS Application Support
         let p_mac = resolve_pool_path_for_os(
             "macos",
             None,
-            Some(Path::new("/Users/player")),
+            Some(Path::new("/var/lib/de_test/mac_user")),
             None,
             Some(repo),
             Some(cwd),
@@ -1148,7 +1156,7 @@ mod tests {
         .expect("macos path");
         assert_eq!(
             p_mac,
-            PathBuf::from("/Users/player/Library/Application Support/defending-earth/pool.json")
+            PathBuf::from("/var/lib/de_test/mac_user/Library/Application Support/DefendingEarth/pool.json")
         );
 
         // Rejects relative paths and paths inside repo or cwd (never falls back to ./pool.json)
@@ -1339,3 +1347,4 @@ mod tests {
         assert_eq!(buf.len(), 16);
     }
 }
+

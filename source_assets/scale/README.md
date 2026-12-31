@@ -31,7 +31,7 @@ full path of the script. A path that starts at the project folder does not
 work, because the Flatpak starts in its own folder.
 
 ```bash
-cd "/home/deck/dev/Defending Earth"
+cd "<repo-root>"
 flatpak run org.blender.Blender -b --python "$PWD/source_assets/scale/size_chart.py"
 ```
 
@@ -39,14 +39,14 @@ That writes all four pictures (about 45 seconds). To draw only some, name
 them after `--`: `chart`, `soldier`, `ground`. Add `--out <folder>` to
 write somewhere else.
 
-The Flatpak cannot read `/tmp`. Keep scratch files under `/home/deck`.
+The Flatpak cannot read `/tmp`. Keep scratch files under `$HOME`.
 
 ## Using the helper in a model script
 
 ```python
 import sys
 sys.dont_write_bytecode = True   # leaves no __pycache__ folder in the project
-sys.path.insert(0, "/home/deck/dev/Defending Earth/source_assets/scale")
+sys.path.insert(0, "<repo-root>/source_assets/scale")
 import scale_lib as sl
 
 sl.reset_scene()                       # empty scene, standard render settings
@@ -56,7 +56,7 @@ sl.day_light()
 # ... build or load the model, collect its objects in a list `parts` ...
 sl.footprint_outline(*maul["footprint"])
 sl.cam_aerial(parts)
-sl.render("/home/deck/.../renders/04_aerial.png")
+sl.render("$HOME/.../renders/04_aerial.png")
 ```
 
 ### What each call does

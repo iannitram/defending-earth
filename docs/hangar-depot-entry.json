@@ -1,0 +1,56 @@
+{
+  "name": "defending-earth",
+  "display_name": "Defending Earth",
+  "repo": "https://github.com/iannitram/defending-earth",
+  "branch": "main",
+  "kind": "own",
+  "replaces": null,
+  "fork": "https://github.com/iannitram/defending-earth",
+  "upstream": null,
+  "license": "All Rights Reserved (Original Code & Assets; CC0 Third-Party Textures Credited in CREDITS.md)",
+  "default_for": null,
+  "icon": "defending-earth",
+  "about": "Turn-based squad tactics and global defense campaign across Earth and the lunar far side.",
+  "platforms": [
+    "linux",
+    "windows",
+    "mac"
+  ],
+  "package": "io.github.iannitram.defending-earth",
+  "stability": {
+    "golden_task": "--self-test",
+    "windows": "1.0-rc",
+    "mac": "1.0-rc",
+    "linux": "1.0-rc",
+    "android": null,
+    "ios": null
+  },
+  "upstream_latest": null,
+  "installers": {
+    "linux": {
+      "asset_appimage": "DefendingEarth-{version}-linux-x86_64.AppImage",
+      "asset_zip": "DefendingEarth-{version}-linux-x86_64.zip",
+      "entrypoint": "defending_earth"
+    },
+    "windows": {
+      "asset_zip": "DefendingEarth-{version}-windows-x86_64.zip",
+      "entrypoint": "DefendingEarth/defending_earth.exe"
+    },
+    "mac": {
+      "asset_zip": "DefendingEarth-{version}-macos.zip",
+      "app_bundle": "DefendingEarth.app",
+      "entrypoint": "DefendingEarth.app/Contents/MacOS/defending_earth"
+    }
+  },
+  "original_release_date": "2026-12-30",
+  "game_description": "Command Joint Task Force HEARTH in deterministic turn-based tactical engagements and global base defense from first landfall to the far-side lunar vote finale. Saves, citations, and the persistent Soldier Pool live strictly in OS user-data directories with optional cross-machine save-relay sync.",
+  "save_games": [
+    "defending-earth"
+  ],
+  "save_paths": {
+    "linux": "$XDG_DATA_HOME/defending-earth",
+    "linux_fallback": "$HOME/.local/share/defending-earth",
+    "windows": "%APPDATA%\\DefendingEarth",
+    "mac": "$HOME/Library/Application Support/DefendingEarth"
+  }
+}

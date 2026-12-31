@@ -291,7 +291,7 @@ pub fn draw_seed_bar(g: &mut Game) {
     let gap = 36.0;
     let card_y = 50.0 + 66.0;
 
-    let bar_w = (card_w * 2.0 + gap).min(780.0).max(520.0);
+    let bar_w = (card_w * 2.0 + gap).clamp(520.0, 780.0);
     let bar_h = 46.0;
     let bar_x = (w - bar_w) * 0.5;
     let bar_y = (card_y + card_h + 18.0).min(h - 100.0);
@@ -724,6 +724,28 @@ pub fn draw_debrief_roll_log(g: &mut Game) {
     g.ui.text(mr.x + mr.w - kw - 24.0, fy, 9.5, DIM, keys_help);
 }
 
+/// Formats the settled `Q72` post-mission debrief worker summary line (`None` when zero workers were involved).
+pub fn format_worker_debrief_banner(workers_stunned: u32, workers_killed: u32) -> Option<String> {
+    if workers_stunned == 0 && workers_killed == 0 {
+        return None;
+    }
+    Some(format!(
+        "HUMAN WORKERS ENCOUNTERED: {workers_stunned} STUNNED / RECOVERED   •   {workers_killed} FALLEN   (NO SPECIMEN SALVAGE)"
+    ))
+}
+
+/// Draws the `Q72` human worker tally banner inside `Game::draw_debrief` when workers were encountered.
+pub fn draw_worker_debrief_banner(ui: &crate::ui::Ui, x: f32, y: f32, max_w: f32, workers_stunned: u32, workers_killed: u32) -> f32 {
+    let Some(banner) = format_worker_debrief_banner(workers_stunned, workers_killed) else {
+        return 0.0;
+    };
+    let r = Rect::new(x, y, max_w, 24.0);
+    draw_rectangle(r.x, r.y, r.w, r.h, crate::design_tokens::INFO_SURFACE);
+    draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, crate::design_tokens::INFO_BORDER);
+    ui.bold(r.x + 10.0, r.y + 16.0, 9.5, crate::design_tokens::INFO_INK, &ui.fit(9.5, &banner, r.w - 20.0, true));
+    28.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -877,5 +899,14 @@ mod tests {
         let s_cli = ui.prepare_campaign_select(Some(4242), 303);
         assert_eq!(s_cli, 4242);
         assert_eq!(ui.take_campaign_seed(Some(4242), || 0), 4242);
+    }
+
+    #[test]
+    fn worker_debrief_banner_formats_only_when_workers_present() {
+        assert_eq!(format_worker_debrief_banner(0, 0), None);
+        let b = format_worker_debrief_banner(2, 1).expect("banner");
+        assert!(b.contains("2 STUNNED"));
+        assert!(b.contains("1 FALLEN"));
+        assert!(b.contains("NO SPECIMEN SALVAGE"));
     }
 }

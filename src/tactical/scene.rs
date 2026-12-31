@@ -1,3 +1,4 @@
+#![allow(clippy::approx_constant, clippy::too_many_arguments)]
 use super::*;
 
 #[derive(Default)]
@@ -626,7 +627,16 @@ pub(super) fn draw_prop(mb: &mut MB, b: &Battle, kind: u8, base: Vec3, x: i32, y
     let r2 = ((hs >> 8) & 255) as f32 / 255.0;
     let r3 = ((hs >> 16) & 255) as f32 / 255.0;
     let yaw = r1 * 6.283;
-    let sc = 0.85 + r2 * 0.35;
+    let tile_hp = tile_at(b, x, y).obstacle_hp;
+    let dmg_scale = if tile_hp > 0
+        && crate::breakable::breakable_state_for_hp(kind, tile_hp)
+            == crate::breakable::BreakableState::Damaged
+    {
+        0.74
+    } else {
+        1.0
+    };
+    let sc = (0.85 + r2 * 0.35) * dmg_scale;
     let biome = if b.underwater { 0 } else { b.biome };
     let d = dress(biome);
     mb.mat = gfx::mat::BUILT;
@@ -1256,6 +1266,30 @@ pub(super) fn draw_alien(mb: &mut MB, b: &Battle, g: &Game, u: &Unit, base: Vec3
     };
     let yaw = u.draw_facing();
     let apply = |c: Color| shade(c, vec3(0.0, 1.0, 0.0), sun, ambient);
+    if !b.underwater && u.status.buried {
+        // Buried Gorger surface heave / disturbed-earth telltale mound
+        let heave = (b.time * 2.4 + u.anim_phase).sin() * 0.03 + 0.11;
+        let dirt = apply(Color::new(0.42, 0.34, 0.24, 1.0));
+        mb.bx(base + vec3(0.0, heave * 0.5, 0.0), vec3(1.10, heave, 1.10), yaw, dirt, 1.05);
+        mb.bx(base + vec3(0.18, heave * 0.9, -0.14), vec3(0.46, heave * 0.8, 0.44), yaw + 0.6, dirt, 1.12);
+        return;
+    }
+    if !b.underwater && u.alien_kind == ALIEN_KIND_HUMAN_WORKER {
+        // Human Worker (Package 7b / Q72): weathered civilian work-gear silhouette with subtle temple implant pip
+        let spec = crate::creatures_vis::human_worker_visual_spec();
+        let h_scale = (spec.height_m / 1.78).clamp(0.85, 1.15);
+        for side in [-1.0f32, 1.0] {
+            mb.bx(base + vec3(side * 0.16 * h_scale, 0.42 * h_scale, 0.0), vec3(0.18 * h_scale, 0.80 * h_scale, 0.18 * h_scale), yaw, apply(Color::new(0.26, 0.28, 0.31, 1.0)), 1.08);
+        }
+        mb.bx(base + vec3(0.0, 1.06 * h_scale, 0.0), vec3(0.50 * h_scale, 0.62 * h_scale, 0.28 * h_scale), yaw, apply(body), 1.15);
+        mb.bx(base + vec3(0.0, 1.54 * h_scale, 0.0), vec3(0.28 * h_scale, 0.30 * h_scale, 0.28 * h_scale), yaw, apply(accent), 1.22);
+        for side in [-1.0f32, 1.0] {
+            mb.bx(base + vec3(side * 0.34 * h_scale, 1.04 * h_scale, 0.04), vec3(0.13 * h_scale, 0.56 * h_scale, 0.13 * h_scale), yaw, apply(body), 1.10);
+        }
+        let pip = Color::new(spec.emissive_rgb[0], spec.emissive_rgb[1], spec.emissive_rgb[2], 1.0);
+        mb.bx(base + vec3(0.15 * h_scale, 1.58 * h_scale, 0.08 * h_scale), vec3(0.04, 0.04, 0.04), yaw, pip, 2.0);
+        return;
+    }
     if !b.underwater && u.alien_kind == 10 {
         // Cinder: wild glowing molten stone cube with zero Registrar hardware
         let roll_yaw = yaw + if !u.path.is_empty() { u.anim_phase * 1.5 } else { 0.0 };

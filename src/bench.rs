@@ -145,6 +145,7 @@ pub struct BenchReport {
     pub gorger_meat_recovered: i32,
     pub glow_pools_collected: u32,
     pub total_logged_rolls: usize,
+    pub report_digest_hex: String,
     pub battles: Vec<SingleBattleSummary>,
 }
 
@@ -245,10 +246,111 @@ pub fn parse_bench_args(args: &[String]) -> Result<Option<BenchConfig>, String> 
     Ok(Some(cfg))
 }
 
+/// Parses `--bench-campaigns [N]` CLI invocations (`--seed <S>`, `--bench-out <PATH>`).
+pub fn parse_campaign_bench_args(
+    args: &[String],
+) -> Result<Option<crate::campaign_bench::CampaignBenchConfig>, String> {
+    if !args.iter().skip(1).any(|a| a == "--bench-campaigns") {
+        return Ok(None);
+    }
+    let mut cfg = crate::campaign_bench::CampaignBenchConfig::default();
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--bench-campaigns" => {
+                if let Some(next) = args.get(i + 1) {
+                    if !next.starts_with("--") {
+                        let n = next.parse::<usize>().map_err(|_| {
+                            format!("--bench-campaigns expects a positive integer, got '{next}'")
+                        })?;
+                        if n == 0 {
+                            return Err("--bench-campaigns count must be at least 1".to_string());
+                        }
+                        cfg.campaigns = n;
+                        i += 2;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+            "--seed" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err("--seed requires a numeric seed value".to_string());
+                };
+                cfg.seed = parse_seed_input(val)
+                    .ok_or_else(|| format!("--seed cannot parse '{val}'"))?;
+                i += 2;
+            }
+            "--bench-out" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err("--bench-out requires an output JSON file path".to_string());
+                };
+                if val.is_empty() || val.starts_with("--") {
+                    return Err("--bench-out requires an output JSON file path".to_string());
+                }
+                cfg.out_path = Some(val.clone());
+                i += 2;
+            }
+            other if other.starts_with("--bench") => {
+                return Err(format!("unknown campaign bench flag '{other}'"));
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    Ok(Some(cfg))
+}
+
+fn fnv1a64_hex(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
 /// Entry hook called at the top of `fn main()` before `macroquad::Window::from_config`.
-/// Returns `Some(exit_code)` if `--bench` handled the invocation, or `None` for normal windowed launch.
+/// Returns `Some(exit_code)` if `--bench` or `--bench-campaigns` handled the invocation, or `None` for normal windowed launch.
 pub fn try_run_cli_from_env() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
+    match parse_campaign_bench_args(&args) {
+        Ok(None) => {}
+        Err(err) => {
+            eprintln!("defending-earth --bench-campaigns: {err}");
+            return Some(2);
+        }
+        Ok(Some(cfg)) => {
+            let report = crate::campaign_bench::run_campaign_bench(&cfg);
+            print!("{}", crate::campaign_bench::format_campaign_bench_report(&report));
+            if let Some(out_path) = &cfg.out_path {
+                let json = crate::campaign_bench::campaign_bench_report_to_json(&report);
+                let p = Path::new(out_path);
+                if let Some(parent) = p.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        if let Err(e) = std::fs::create_dir_all(parent) {
+                            eprintln!(
+                                "defending-earth --bench-campaigns: cannot create '{}': {}",
+                                parent.display(),
+                                e
+                            );
+                            return Some(1);
+                        }
+                    }
+                }
+                if let Err(e) = std::fs::write(p, json) {
+                    eprintln!(
+                        "defending-earth --bench-campaigns: cannot write '{}': {}",
+                        p.display(),
+                        e
+                    );
+                    return Some(1);
+                }
+            }
+            return Some(if report.all_gates_passed { 0 } else { 1 });
+        }
+    }
     match parse_bench_args(&args) {
         Ok(None) => None,
         Err(err) => {
@@ -503,7 +605,7 @@ fn build_bench_setup(
         lat,
         lon,
         underwater,
-        raid: tier >= 4 && battle_number % 3 == 0,
+        raid: tier >= 4 && battle_number.is_multiple_of(3),
         biome,
         aliens,
         tier,
@@ -649,11 +751,10 @@ fn step_hearth_turn_headless(b: &mut Battle, data: &GameData, counter: &mut Roun
             // 2. Reload empty magazine when spare clips remain.
             let w_idx = b.units[i].weapon;
             let wd = data.weapons[w_idx].clone();
-            if !wd.infinite && b.units[i].ammo <= 0 {
-                if b.resolve_reload(data, i) {
+            if !wd.infinite && b.units[i].ammo <= 0
+                && b.resolve_reload(data, i) {
                     continue;
                 }
-            }
 
             // 2b. Use HANDHELD RADAR / SONAR when a buried contact lurks within scan radius.
             if !tried_scan && b.units[i].has_scanner && b.units[i].tu >= (RADAR_SCAN_TU + 16) as f32 {
@@ -708,8 +809,8 @@ fn step_hearth_turn_headless(b: &mut Battle, data: &GameData, counter: &mut Roun
                 }
 
                 // 3c. Heavy launcher ground shot when clear of friendly troops.
-                if wd.cat == Cat::Launcher && (wd.infinite || b.units[i].ammo > 0) {
-                    if !friendly_near_tile(b, Side::Player, tx, ty, 4.5)
+                if wd.cat == Cat::Launcher && (wd.infinite || b.units[i].ammo > 0)
+                    && !friendly_near_tile(b, Side::Player, tx, ty, 4.5)
                         && !friend_on_ray(b, i, tx, ty)
                     {
                         let aimed_ok = mode_tu_cost(data, b, i, ShotMode::Aimed)
@@ -727,7 +828,6 @@ fn step_hearth_turn_headless(b: &mut Battle, data: &GameData, counter: &mut Roun
                             continue;
                         }
                     }
-                }
 
                 // 3d. Frag grenade against clustered enemies or cover-heavy positions when safe.
                 let clustered = b
@@ -1468,7 +1568,7 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
         0.0
     };
 
-    BenchReport {
+    let mut report = BenchReport {
         seed: cfg.seed,
         underwater: cfg.underwater,
         tier: cfg.tier,
@@ -1510,8 +1610,12 @@ pub fn run_bench_with_data(data: &GameData, cfg: &BenchConfig) -> BenchReport {
         gorger_meat_recovered,
         glow_pools_collected,
         total_logged_rolls,
+        report_digest_hex: String::new(),
         battles,
-    }
+    };
+    let canonical_json = bench_report_to_json(&report);
+    report.report_digest_hex = fnv1a64_hex(canonical_json.as_bytes());
+    report
 }
 
 /// Formats `report` as a plain-English human-readable summary table for terminal output.
@@ -1940,5 +2044,26 @@ mod tests {
         assert_eq!(hearth_unconscious, 2);
         assert!(post.kia + hearth_unconscious <= 8, "KIA must never double-count stun-unconscious soldiers");
         assert_eq!(post.kia + post.lost_alive.len() as u32, 8);
+    }
+
+    #[test]
+    fn parse_campaign_bench_args_parses_counts_seed_and_out_path() {
+        let none = parse_campaign_bench_args(&["defending_earth".into(), "--bench".into(), "4".into()]).unwrap();
+        assert!(none.is_none());
+
+        let cfg = parse_campaign_bench_args(&[
+            "defending_earth".into(),
+            "--bench-campaigns".into(),
+            "25".into(),
+            "--seed".into(),
+            "2027".into(),
+            "--bench-out".into(),
+            "out.json".into(),
+        ])
+        .unwrap()
+        .expect("campaign bench config");
+        assert_eq!(cfg.campaigns, 25);
+        assert_eq!(cfg.seed, 2027);
+        assert_eq!(cfg.out_path.as_deref(), Some("out.json"));
     }
 }

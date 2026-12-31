@@ -1,3 +1,9 @@
+#![allow(
+    clippy::doc_overindented_list_items,
+    clippy::doc_lazy_continuation,
+    clippy::needless_range_loop,
+    clippy::needless_borrows_for_generic_args
+)]
 //! Lighting test bed: a stand-in site lit by the real pipeline.
 //!   cargo run --release --example lightlab -- --clock "2026-06-21 4:45pm" --screenshot out.png
 //! Flags: --clock, --lat, --lon, --cover 0..1, --storm 0..1, --wet 0..1,

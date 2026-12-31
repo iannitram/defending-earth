@@ -18,15 +18,28 @@ pub fn draw(g: &mut Game) {
     // flares, fire and Glow (drawing only): arbitrated into <= 24 moving lamps;
     // the burning hand flare nearest cam.target casts shadows all round
     let hands = hand_flares(&b, g);
-    let hand_lamps = hand_flare_lamps(&b, &hands);
+    let hand_candidates = hand_flare_candidates(&b, &hands);
+    let hand_lamps: Vec<gfx::Lamp> = hand_candidates.iter().map(|c| c.lamp).collect();
     let sky_lamp = sky_flare(&b, g).map(|f| sky_flare_lamp(&f, sun_is_down(&b, g)));
     let flare_meshes = flare_fx(&b, g, &cam, &light);
     let fx_extra = crate::fx_lights::build_battle_fx(&b, g, &cam, &light, sky_lamp, &hand_lamps);
-    let (lamps, round) = if g.dbg_fx == 0 && fx_extra.glow_lamps.is_empty() && flash_pairs.len() <= gfx::MAX_LAMPS {
+    let (lamps, round) = if g.dbg_fx == 0
+        && hand_candidates.is_empty()
+        && fx_extra.fire_lamps.is_empty()
+        && fx_extra.glow_lamps.is_empty()
+        && flash_pairs.len() <= gfx::MAX_LAMPS
+    {
         if b.lamp_dark == 0 { b.active_flash_mask = 0; }
         (flash_pairs.into_iter().map(|(_, l)| l).collect(), None)
     } else {
-        crate::fx_lights::arbitrate_battle_lamps(&mut b, cam.target, &flash_pairs, &hand_lamps, &fx_extra.fire_lamps, &fx_extra.glow_lamps)
+        crate::fx_lights::arbitrate_battle_lamps_q71(
+            &mut b,
+            cam.target,
+            &flash_pairs,
+            &hand_candidates,
+            &fx_extra.fire_lamps,
+            &fx_extra.glow_lamps,
+        )
     };
     let mut sm = build_scene(&b, g, &cam);
     if !fx_extra.lit.is_empty() {
@@ -88,7 +101,7 @@ pub fn draw(g: &mut Game) {
     draw_selection_ring(&b);
     gfx.overlay_begin(&light, 20.0 * glow_k);
     draw_effects_3d(&b);
-    let lens = gfx::Lens { ev_bias: light.snow * 0.5 + if sky_lamp.map_or(false, |l| l.shadows) { SKY_NIGHT_STOPS } else { 0.0 }, adapt_secs: if g.screenshot.is_some() { 0.0 } else { 1.5 }, vignette_stops: 0.25, ..Default::default() };
+    let lens = gfx::Lens { ev_bias: light.snow * 0.5 + if sky_lamp.is_some_and(|l| l.shadows) { SKY_NIGHT_STOPS } else { 0.0 }, adapt_secs: if g.screenshot.is_some() { 0.0 } else { 1.5 }, vignette_stops: 0.25, ..Default::default() };
     gfx.finish(get_frame_time(), &lens);
     g.gfx = Some(gfx);
     draw_effects(&b, &cam, &g.ui);
@@ -468,13 +481,12 @@ pub(super) fn draw_tactical_inventory(g: &mut Game, b: &mut Battle) {
     let offhand_item = if u.grenades > 0 { "FRAG GRENADE [READY]" } else if u.smoke_grenades > 0 { "SMOKE CANISTER" } else { "EMPTY (FREE HAND)" };
     g.ui.bold(lh_r.x + 8.0, lh_r.y + 32.0, 10.5, if u.grenades > 0 || u.smoke_grenades > 0 { AMBER } else { DIM }, offhand_item);
     g.ui.text(lh_r.x + 8.0, lh_r.y + 46.0, 8.5, DIM, "QUICK DRAW / UTILITY");
-    if u.grenades > 0 {
-        if button(&g.ui, Rect::new(lh_r.x + 8.0, lh_r.y + 51.0, 88.0, 17.0), "PRIME (-14 TU)", Btn::Normal, u.tu >= 14.0) {
+    if u.grenades > 0
+        && button(&g.ui, Rect::new(lh_r.x + 8.0, lh_r.y + 51.0, 88.0, 17.0), "PRIME (-14 TU)", Btn::Normal, u.tu >= 14.0) {
             b.units[b.selected].tu -= 14.0;
             g.audio.play_equip();
             b.log("FRAG GRENADE FUSE SET [0 TURNS].", AMBER);
         }
-    }
 
     // Shoulders
     let sh_y = grid_y + 102.0;

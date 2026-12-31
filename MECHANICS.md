@@ -132,6 +132,7 @@ One roll per round (`0..=99` on `Battle.dice`, `round_outcome`):
   each). Landing in an obstacle's share strikes that rock, block, or crystal;
   landing in a friendly unit's share hits that friend; landing in smoke passes
   through as an ordinary stray.
+  * **Settled `1.0` single-square cover tie-break (`Q73`):** When one square along `walk_line` contains more than one cover source, its share inside `[percent, p0)` is ordered strictly **`obstacle -> friend -> smoke`** (`things[0]` rock/block/crystal, `things[1]` living unburied friendly unit, `things[2]` smoke/choke cloud).
 * `roll ≥ p0` (or smoke share): **stray shot** (`fly_stray`). Walks from the
   shooter through the scattered aim point out to the weapon's comfortable range
   (never hitting shooter or intended target): full blockers and ground two
@@ -308,6 +309,10 @@ Leadership is set by the highest rank alive on the side:
 * Panic check: if morale is below 50 and `rand(100) ≤ 100 − morale × 2`, roll
   `rand(3)`: 0 the unit freezes; 1 or 2 it panics and loses its TU; 3 it goes
   berserk (TU to 0, morale +20).
+* **Settled `1.0` fear-of-the-dark & light steadying (`Q70`):** On surface night/storm missions when sky luminance falls below the `FLASH_SUN_DEG` threshold, a soldier with `Fear::Dark` suffers a turn-start fear-of-the-dark morale loss (`FEAR_DARK_MORALE_LOSS = 8`), modified by tiered light steadying (`evaluate_light_steadying`):
+  * **Full suppression (`0%` loss / `0` morale lost):** daylight above `FLASH_SUN_DEG`, an active **sky flare**, or standing within `7` squares (`14 m`) with clear LOS of a burning **hand flare**.
+  * **Half suppression (`50%` loss / `4` morale lost):** standing in a living HEARTH teammate's active weapon **flashlight** cone (`<= 32 m`) or close spill (`<= 2 m`) with LOS, OR within `6` squares (`12 m`) with LOS of a **burning fire tile** *provided* the unit does **not** fear fire (`unit_fear != Some(Fear::Fire) && !fears_fire`). Units that fear fire receive `0%` steadying reduction from firelight.
+  * **Unsteadied darkness (`100%` loss / `8` morale lost):** outside all steadying light (revealing `fear_seen = true` post-battle).
 
 ## 10. Reach
 
@@ -397,6 +402,8 @@ Each turn:
 Sight: about 12 tiles. Trees, high walls, craft hulls and ground 2 or more
 levels higher block it. Combined cloud density (`smoke + choke`) adds light cover (`−10`) on any positive square and blocks sight and line of fire once the sum along the line reaches `18`.
 
+**Settled `1.0` dynamic lamp & shadow arbitration (`Q71`):** Out of `24` moving lamps (`gfx::MAX_LAMPS`) and `4` `1024×1024` shadow tiles, the **nearest burning hand flare** (tie-broken deterministically by `(distance_squared, tile_x, tile_y, entity_id)`) claims the **4-way horizontal round shadow budget** (`round = Some(idx)`). Merged **fire-group lamps (`<= 6`)** and **Glow pool lamps (`<= 8`)** remain **strictly unshadowed point lamps** (`round = None` when no hand flare burns), leaving all `4` shadow tiles to weapon flashlight cones whenever no hand flare is burning.
+
 ## 13. Enemy behaviour
 
 `src/tactical.rs` `CreatureStatus`, `apply_creature_turn_hook`, `is_spotted_by_kite`, `resolve_bloat_burst`, `spawn_cinders_from_maul`; `src/tactical/actions.rs` `resolve_creature_ai_step`, `resolve_wild_unit_step`, `resolve_eat_corpse`, `resolve_maul_magma_blast`, `update_ai`.
@@ -458,6 +465,8 @@ Which kinds appear depends on how far the campaign has gone
 (`src/main.rs` `roll_alien`). Cinder is in no spawn pool yet.
 
 The land table keeps fixed kind indices `0..=10`: land kind `8` (`Trestle`) is removed from `roll_alien` spawn pools and kept only as a reserved row (along with `SURFACE_ITEMS` slots `58` and `69`) so no fixed index shifts. Maul, Kite, Lash, Bloat, Cinder, and Gorger run their Package 4b Slice 1 tactical rules (section 13); Brooder and Lathe await Package 4b Slice 2. See section 26.
+
+**Settled `1.0` `kind = 11` Human Worker casualty & debrief routing (`Q72`):** Surface `kind = 11` (`Human Worker`, `Package 7b`) represents early unarmed clingers and late armed civilian-disguised batches. Fallen or stunned `kind = 11` human workers grant **no warehouse specimen item (`None`)** in either `corpse_item_name` or `captive_item_name` (preventing fixed-order `SURFACE_ITEMS` slot collisions with `61 LIVE TENDER` and `72 SPINE`, and yielding zero organic Spine salvage), routing instead to `lost_soldiers` (`worker_stunned_recovery`) and post-mission debrief worker tallies (`workers_stunned`, `workers_killed`).
 
 ## 15. Weapons
 
