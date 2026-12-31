@@ -27,7 +27,7 @@ impl Rng {
     }
     /// Percentage roll: true with the given chance out of 100.
     pub fn chance(&mut self, percent: i32) -> bool {
-        self.rand(100) < percent.max(0).min(100)
+        self.rand(100) < percent.clamp(0, 100)
     }
     pub fn pct(&mut self) -> i32 { self.rand(100) }
     pub fn unit(&mut self) -> f32 { self.next_u32() as f32 / 32768.0 }
@@ -636,7 +636,7 @@ impl Fear {
 /// Deals one `Strength` and one `Fear` from an isolated generator seeded by `(campaign_seed, soldier_id)`.
 /// On land (`!underwater`), deals only from the 4 land fears; under water (`underwater`), deals from all 6.
 pub fn deal_soldier_traits(campaign_seed: u64, soldier_id: usize, underwater: bool) -> (Strength, Fear) {
-    let mut rng = isolated_soldier_rng(campaign_seed, soldier_id as u64, 0x3A_72A1_75);
+    let mut rng = isolated_soldier_rng(campaign_seed, soldier_id as u64, 0x3A72_A175);
     let strength = *rng.pick(&Strength::ALL);
     let fear = if underwater {
         *rng.pick(&Fear::ALL)
@@ -988,6 +988,15 @@ pub fn portrait_stage_for_missions(missions: u32) -> u8 {
 }
 
 impl PortraitWear {
+    pub const STAGE_NAMES: [&'static str; 6] = [
+        "NEW",
+        "BLOODED",
+        "SEASONED",
+        "WORN",
+        "HARD",
+        "THE STARE",
+    ];
+
     pub fn from_soldier(s: &Soldier) -> Self {
         Self {
             stage: portrait_stage_for_missions(s.missions),
@@ -1322,6 +1331,9 @@ pub struct LostSoldier {
     pub history: SoldierHistory,
     pub kind: LostKind,
     pub mission_name: String,
+    /// Settled `Q72`: `Some(true)` if encountered as a `kind = 11` human worker and stunned/recovered;
+    /// `Some(false)` if killed while operating as a worker; `None` while fate remains unresolved.
+    pub worker_stunned_recovery: Option<bool>,
 }
 
 impl LostSoldier {
@@ -1337,6 +1349,7 @@ impl LostSoldier {
             history: s.history.clone(),
             kind,
             mission_name: mission_name.into(),
+            worker_stunned_recovery: None,
         }
     }
 }
@@ -1452,6 +1465,12 @@ impl Date {
     }
     pub fn hhmm(&self) -> String { format!("{:02}:{:02}", self.minute / 60, self.minute % 60) }
     pub fn pretty(&self) -> String { format!("{} {:02} {}", self.month.name(), self.day, self.year) }
+}
+
+impl Default for Date {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 fn next_month(m: Month) -> Month { match m { Month::Jan=>Month::Feb, Month::Feb=>Month::Mar, Month::Mar=>Month::Apr, Month::Apr=>Month::May, Month::May=>Month::Jun, Month::Jun=>Month::Jul, Month::Jul=>Month::Aug, Month::Aug=>Month::Sep, Month::Sep=>Month::Oct, Month::Oct=>Month::Nov, Month::Nov=>Month::Dec, Month::Dec=>Month::Jan } }
 
