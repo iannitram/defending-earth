@@ -1,11 +1,20 @@
 [package]
 name = "defending_earth"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 edition = "2021"
+
+[lib]
+name = "defending_earth"
+path = "src/lib.rs"
+
+[[bin]]
+name = "defending_earth"
+path = "src/main.rs"
 
 [dependencies]
 macroquad = "0.4"
 serde_json = "1"
+save-relay = { git = "https://github.com/iannitram/save-relay", rev = "e570b46b8facd1b0caed4c88680732a6dee8c99a", default-features = false, features = ["http", "keyring", "hub"] }
 
 [profile.dev]
 opt-level = 1
