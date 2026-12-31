@@ -46,6 +46,9 @@ DISPLAY=:0 ./target/release/defending_earth                      # play
 DISPLAY=:0 ./target/release/defending_earth --self-test out.json # scripted battle, must pass
 DISPLAY=:0 ./target/release/defending_earth --demo tactical --screenshot shots/x.png
 DISPLAY=:0 ./target/release/defending_earth --ai-test            # headless-ish AI run, prints counters
+./target/release/defending_earth --bench 20 --seed 2027          # window-free tactical bench
+./target/release/defending_earth --bench-campaigns 1000 --seed 2027 # window-free 1,000-campaign calibration
+python3 -P scripts/releasecheck.py --binary ./target/release/defending_earth --repo-root .
 cargo build --release --example lightlab
 DISPLAY=:0 ./target/release/examples/lightlab --view tele --clock "2026-06-21 8am" --frames 40 --screenshot out.png
 ```
@@ -147,6 +150,14 @@ Defending Earth/
 | `fx_lights.rs` | 1935 | Phase 3 battle effects and moving-lamp arbitration (drawing only): named tuning constants block at the top; job `G3_fire` (`--fx fire`, `FX_FIRE = 4`: scorched charcoal ground, scrolling-noise camera-facing flame sheets, darkening layered grey-brown smoke rising 17.5 m, cooling embers, and `<= 6` merged fire-group point lamps); job `G4_glow` (`--fx glow`, `FX_GLOW = 8`: sick yellow-green `(0.78, 0.90, 0.12)` ragged pools at 3.5 radiance with drifting 4.2 veins, 4 s `±8%` breathing swell, 10 cm dark wet soil rims, rain sheen, 5 m broken spit streak, and `<= 8` nearest Glow point lamps); `arbitrate_lamps` (deterministic `<= 24` priority cap: hand flares with `round` 4-way shadows → fire groups `<= 6` → Glow lamps `<= 8` → flashlights with selected-soldier claim and 1.5 m panning hysteresis); unit `tests`. |
 | `examples/lightlab.rs` | 203 | The lighting test scene (`TW`/`TILE`/`STEP` 13–15, `conf` 17, `Site` 25, `build` 30, `main` 131). Builds its own test site and drives `gfx.rs` and `sky.rs` directly. |
 | `sky.rs` | 417 | Sun/moon position from date, time, place (`day_of_year` 18, `days_since_2000` 30, `Moment` 46, `SkyPos` 151); `SkyState` (185) and `clear_sky_blend` (237); `parse_clock` (269), `clock_text` (310), `globe_sun_dir` (324); unit `tests` (331–417). |
+| `lib.rs` | 3830 | Library crate root exposing headless simulation, tactical, persistence, relay, design-token, and calibration modules alongside thin `main.rs` (`3` lines). |
+| `breakable.rs` | 367 | Pure window-free 3-state breakable prop lifecycle (`Intact -> Damaged -> Destroyed`), `OnBreak` triggers, and `2.0 m` tactical square footprint helpers. |
+| `creatures_vis.rs` | 271 | Pure window-free visual specifications, scale-sheet IDs, and pose/clip bindings for the `10` active surface creatures (`0..=7, 9, 10`) alongside `kind = 11` human workers. |
+| `saves.rs` | 840 | Versioned, checksummed `DE1S` v1 `SaveEnvelope` persistence with atomic `IRON MAN MODE` single-slot + `.bak` recovery, roll-preserving `FIXED DICE`, external OS user-data path resolution (`$XDG_DATA_HOME/defending-earth` / `~/.local/share/defending-earth`, `%APPDATA%\DefendingEarth`, `~/Library/Application Support/DefendingEarth`), and `BookOfCitations`. |
+| `campaign_bench.rs` | 1309 | Window-free `--bench-campaigns 1000` full-campaign calibration harness exercising strategic base, hunger/infection/scrubbing, freed Tenders, lunar vote finale, and 5 balance gates. |
+| `relay.rs` | 1001 | `iannitram/save-relay` `v1.0.0-rc.5` (`http,keyring,hub`) `SaveRelaySession` controller handling pull-on-boot, active-device open-elsewhere lock, pre-choice `conflict_backups/` snapshot + two-card conflict modal, push-on-save/clean-exit, and hard headless guard disabling relay calls under `--demo`, `--self-test`, `--bench*`, `--ai-test`, and `--screenshot`. |
+| `design_tokens.rs` | 544 | Shared design system dark-theme palette, WCAG contrast helpers, `12h` human clock formatter, relay modals, and focus-ring layout helpers across `1280x800` (16:10) and `1920x1080` / `4K` (16:9). |
+| `tests/soak_1_0.rs` | 439 | `1.0` RC end-to-end deterministic soak and integration test suite (`8` tests covering `FIXED DICE`, `IRON MAN MODE`, `Q70–Q73`, `save-relay` headless guard, Shared design system tokens, breakables, and OS user-data isolation). |
 
 ### tactical.rs in detail
 
