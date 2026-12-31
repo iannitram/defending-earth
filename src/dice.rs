@@ -2,11 +2,16 @@
 //! every draw is logged. The generator inside is private, so no rule roll can
 //! skip the log. Visual effects and building things (maps, faces, names) do
 //! not use `Dice` directly: effects use their own unlogged `Rng`, and builders
-//! get a child generator from `Dice::generator`.
+//! get a child generator from `Dice::generator` or `Dice::child_stream`.
+
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+
 use crate::data::Rng;
 
 /// One logged rule roll.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Roll {
     /// Who acted: a unit, a craft, a base, or "campaign".
     pub who: String,
@@ -18,6 +23,106 @@ pub struct Roll {
     pub roll: i32,
     /// For a percent check, whether it passed. None for other rolls.
     pub passed: Option<bool>,
+}
+
+/// Serializable owned roll record for `DiceSnapshot`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoggedRollRecord {
+    pub who: String,
+    pub what: String,
+    pub odds: Option<i32>,
+    pub roll: i32,
+    pub passed: Option<bool>,
+}
+
+/// Cursor state for a deterministic named child stream (`FIXED DICE` mid-session save/reload).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChildStreamCursor {
+    pub state: u32,
+    pub draws: u64,
+}
+
+/// Exact serializable state of a `Dice` stream and its named child cursors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiceSnapshot {
+    pub root_seed: u64,
+    pub rng_state: u32,
+    pub draw_count: u64,
+    pub child_streams: BTreeMap<String, ChildStreamCursor>,
+}
+
+impl DiceSnapshot {
+    pub fn to_json(&self) -> Value {
+        let mut children = serde_json::Map::new();
+        for (name, cur) in &self.child_streams {
+            children.insert(
+                name.clone(),
+                json!({
+                    "state": cur.state,
+                    "draws": cur.draws,
+                }),
+            );
+        }
+        json!({
+            "root_seed": self.root_seed.to_string(),
+            "rng_state": self.rng_state,
+            "draw_count": self.draw_count,
+            "child_streams": Value::Object(children),
+        })
+    }
+
+    pub fn from_json(v: &Value) -> Result<Self, String> {
+        let obj = v
+            .as_object()
+            .ok_or_else(|| "DiceSnapshot must be a JSON object".to_string())?;
+        let root_seed = match obj.get("root_seed") {
+            Some(Value::String(s)) => s
+                .parse::<u64>()
+                .map_err(|e| format!("invalid DiceSnapshot root_seed '{s}': {e}"))?,
+            Some(Value::Number(n)) => n
+                .as_u64()
+                .ok_or_else(|| "invalid numeric DiceSnapshot root_seed".to_string())?,
+            _ => return Err("missing DiceSnapshot root_seed".to_string()),
+        };
+        let rng_state_u64 = obj
+            .get("rng_state")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "missing DiceSnapshot rng_state".to_string())?;
+        let rng_state = u32::try_from(rng_state_u64)
+            .map_err(|_| format!("DiceSnapshot rng_state out of u32 range: {rng_state_u64}"))?;
+        let draw_count = obj
+            .get("draw_count")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "missing DiceSnapshot draw_count".to_string())?;
+        let mut child_streams = BTreeMap::new();
+        if let Some(cs_val) = obj.get("child_streams") {
+            let cs_obj = cs_val
+                .as_object()
+                .ok_or_else(|| "DiceSnapshot child_streams must be an object".to_string())?;
+            for (k, cv) in cs_obj {
+                let cobj = cv
+                    .as_object()
+                    .ok_or_else(|| format!("child_stream '{k}' must be an object"))?;
+                let st_u64 = cobj
+                    .get("state")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| format!("child_stream '{k}' missing state"))?;
+                let st = u32::try_from(st_u64)
+                    .map_err(|_| format!("child_stream '{k}' state out of u32 range"))?;
+                let dr = cobj
+                    .get("draws")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| format!("child_stream '{k}' missing draws"))?;
+                child_streams.insert(k.clone(), ChildStreamCursor { state: st, draws: dr });
+            }
+        }
+        Ok(Self {
+            root_seed,
+            rng_state,
+            draw_count,
+            child_streams,
+        })
+    }
 }
 
 /// One splitmix64 step. Turns any number into a well-spread 64-bit number.
@@ -34,14 +139,32 @@ fn seed32(seed: u64) -> u64 {
     ((z ^ (z >> 32)) as u32) as u64
 }
 
+fn hash_stream_label(root_seed: u64, stream_id: &str) -> u32 {
+    let mut h: u64 = 0xCBF2_9CE4_8422_2325 ^ mix64(root_seed);
+    for &b in stream_id.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    seed32(h) as u32
+}
+
 pub struct Dice {
+    root_seed: u64,
     rng: Rng,
+    draw_count: u64,
+    child_streams: BTreeMap<String, ChildStreamCursor>,
     log: Vec<Roll>,
 }
 
 impl Dice {
     pub fn from_seed(seed: u64) -> Self {
-        Self { rng: Rng::new(seed32(seed)), log: Vec::new() }
+        Self {
+            root_seed: seed,
+            rng: Rng::new(seed32(seed)),
+            draw_count: 0,
+            child_streams: BTreeMap::new(),
+            log: Vec::new(),
+        }
     }
 
     /// A battle's own dice, from the campaign seed and the battle's number
@@ -52,7 +175,13 @@ impl Dice {
     }
 
     fn push(&mut self, who: &str, what: &'static str, odds: Option<i32>, roll: i32, passed: Option<bool>) {
-        self.log.push(Roll { who: who.to_string(), what, odds, roll, passed });
+        self.log.push(Roll {
+            who: who.to_string(),
+            what,
+            odds,
+            roll,
+            passed,
+        });
     }
 
     /// Percent check. Rolls 0..=99 and passes when roll < odds. So odds 100
@@ -64,6 +193,7 @@ impl Dice {
     /// Same as `check`, but also returns the roll (the shot code needs it to size a miss).
     pub fn check_roll(&mut self, who: &str, what: &'static str, odds: i32) -> (bool, i32) {
         let roll = self.rng.rand(99);
+        self.draw_count = self.draw_count.saturating_add(1);
         let passed = roll < odds;
         self.push(who, what, Some(odds), roll, Some(passed));
         (passed, roll)
@@ -72,6 +202,7 @@ impl Dice {
     /// Logged uniform integer in lo..=hi. If hi <= lo it returns lo (still logged).
     pub fn range(&mut self, who: &str, what: &'static str, lo: i32, hi: i32) -> i32 {
         let v = self.rng.range(lo, hi);
+        self.draw_count = self.draw_count.saturating_add(1);
         self.push(who, what, None, v, None);
         v
     }
@@ -80,6 +211,7 @@ impl Dice {
     pub fn index(&mut self, who: &str, what: &'static str, len: usize) -> usize {
         assert!(len > 0, "Dice::index needs len > 0");
         let v = self.rng.rand(len as i32 - 1);
+        self.draw_count = self.draw_count.saturating_add(1);
         self.push(who, what, None, v, None);
         v as usize
     }
@@ -91,14 +223,78 @@ impl Dice {
         // Two 15-bit draws give a 30-bit value to seed from.
         let hi = self.rng.next_u32() as u64;
         let lo = self.rng.next_u32() as u64;
+        self.draw_count = self.draw_count.saturating_add(2);
         let v = (hi << 15) | lo;
         self.push("generator", what, None, v as i32, None);
         Rng::new(seed32(v))
     }
 
-    pub fn log(&self) -> &[Roll] { &self.log }
+    /// Returns an isolated named child `Rng` seeded from `(root_seed, stream_id)` (never drawing
+    /// from the main `rng` stream!) and resuming from its saved cursor if previously advanced.
+    pub fn child_stream(&mut self, stream_id: &str) -> Rng {
+        let root = self.root_seed;
+        let cursor = self
+            .child_streams
+            .entry(stream_id.to_string())
+            .or_insert_with(|| ChildStreamCursor {
+                state: hash_stream_label(root, stream_id),
+                draws: 0,
+            });
+        Rng(cursor.state)
+    }
 
-    pub fn take_log(&mut self) -> Vec<Roll> { std::mem::take(&mut self.log) }
+    /// Records the updated `Rng` state and draw count for a named child stream.
+    pub fn advance_child_cursor(&mut self, stream_id: &str, rng: &Rng, draws_delta: u64) {
+        let root = self.root_seed;
+        let entry = self
+            .child_streams
+            .entry(stream_id.to_string())
+            .or_insert_with(|| ChildStreamCursor {
+                state: hash_stream_label(root, stream_id),
+                draws: 0,
+            });
+        entry.state = rng.0;
+        entry.draws = entry.draws.saturating_add(draws_delta);
+    }
+
+    pub fn rng_state(&self) -> u32 {
+        self.rng.0
+    }
+
+    pub fn draw_count(&self) -> u64 {
+        self.draw_count
+    }
+
+    pub fn child_streams(&self) -> &BTreeMap<String, ChildStreamCursor> {
+        &self.child_streams
+    }
+
+    pub fn snapshot(&self) -> DiceSnapshot {
+        DiceSnapshot {
+            root_seed: self.root_seed,
+            rng_state: self.rng.0,
+            draw_count: self.draw_count,
+            child_streams: self.child_streams.clone(),
+        }
+    }
+
+    pub fn from_snapshot(snap: &DiceSnapshot) -> Self {
+        Self {
+            root_seed: snap.root_seed,
+            rng: Rng(snap.rng_state),
+            draw_count: snap.draw_count,
+            child_streams: snap.child_streams.clone(),
+            log: Vec::new(),
+        }
+    }
+
+    pub fn log(&self) -> &[Roll] {
+        &self.log
+    }
+
+    pub fn take_log(&mut self) -> Vec<Roll> {
+        std::mem::take(&mut self.log)
+    }
 }
 
 #[cfg(test)]
@@ -171,7 +367,46 @@ mod tests {
     fn check_covers_0_to_99() {
         let mut d = Dice::from_seed(3);
         let mut seen = [false; 100];
-        for _ in 0..20_000 { let (_, r) = d.check_roll("t", "x", 50); assert!((0..=99).contains(&r)); seen[r as usize] = true; }
+        for _ in 0..20_000 {
+            let (_, r) = d.check_roll("t", "x", 50);
+            assert!((0..=99).contains(&r));
+            seen[r as usize] = true;
+        }
         assert!(seen.iter().all(|s| *s));
+    }
+
+    #[test]
+    fn fixed_dice_snapshot_restore_at_roll_25_matches_next_50_calls_identically() {
+        let mut live = Dice::from_seed(0xDEC0_2027_0045);
+        for i in 0..25 {
+            let _ = live.check_roll("unit", "shot", 30 + (i % 40));
+            let mut cs = live.child_stream("map_weather");
+            let _ = cs.next_u32();
+            live.advance_child_cursor("map_weather", &cs, 1);
+        }
+        let snap_json = live.snapshot().to_json();
+        let snap = DiceSnapshot::from_json(&snap_json).expect("decode DiceSnapshot");
+        let mut restored = Dice::from_snapshot(&snap);
+
+        for i in 0..50 {
+            let a = (
+                live.check_roll("unit", "shot", 25 + (i % 50)),
+                live.range("unit", "dmg", 1, 80),
+                live.index("unit", "pick", 7),
+            );
+            let b = (
+                restored.check_roll("unit", "shot", 25 + (i % 50)),
+                restored.range("unit", "dmg", 1, 80),
+                restored.index("unit", "pick", 7),
+            );
+            assert_eq!(a, b);
+            let mut cs_a = live.child_stream("map_weather");
+            let mut cs_b = restored.child_stream("map_weather");
+            assert_eq!(cs_a.next_u32(), cs_b.next_u32());
+            live.advance_child_cursor("map_weather", &cs_a, 1);
+            restored.advance_child_cursor("map_weather", &cs_b, 1);
+        }
+        assert_eq!(live.rng_state(), restored.rng_state());
+        assert_eq!(live.draw_count(), restored.draw_count());
     }
 }
