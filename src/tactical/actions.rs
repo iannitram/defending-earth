@@ -1068,7 +1068,7 @@ impl Battle {
                 } else {
                     for &ri in &revealed {
                         let rp = self.chest_pos(ri);
-                        self.effects.push(Effect::Flash { p: rp, t: 0.0, life: 0.65, color: AMBER, size: 2.4 });
+                        self.effects.push(Effect::Flash { p, t: 0.0, life: 0.65, color: AMBER, size: 2.4 });
                         self.effects.push(Effect::Text { p: rp, text: "DETECTED!".into(), color: AMBER, t: 0.0, life: 1.1 });
                     }
                     self.log(format!("{} SWEEP: {} BURIED CONTACT(S) FLUSHED!", label, revealed.len()), CYAN);
@@ -2828,8 +2828,8 @@ impl Battle {
         let wheel = mouse_wheel().1;
         if wheel.abs() > 0.01 { self.cam_zoom = (self.cam_zoom * (wheel * 0.10).exp()).clamp(0.45, 2.4); }
         if is_mouse_button_pressed(MouseButton::Left) { self.lmb_press = self.time; }
-        if is_mouse_button_released(MouseButton::Left) {
-            if self.time - self.lmb_press < 0.4 {
+        if is_mouse_button_released(MouseButton::Left)
+            && self.time - self.lmb_press < 0.4 {
                 self.withdraw_armed = false;
                 let hit = self.unit_at(self.hover.0, self.hover.1);
                 if let Some(i) = hit {
@@ -2839,10 +2839,9 @@ impl Battle {
                     self.order_move(g, sel, self.hover.0, self.hover.1);
                 }
             }
-        }
         if is_mouse_button_pressed(MouseButton::Right) { self.rmb_press = self.time; }
-        if is_mouse_button_released(MouseButton::Right) {
-            if self.time - self.rmb_press < 0.4 {
+        if is_mouse_button_released(MouseButton::Right)
+            && self.time - self.rmb_press < 0.4 {
                 self.withdraw_armed = false;
                 if let Some(ti) = self.unit_at(self.hover.0, self.hover.1) {
                     if self.units[ti].is_player_hostile() && !self.units[ti].status.buried && self.phase == Phase::Player {
@@ -2871,7 +2870,6 @@ impl Battle {
                     }
                 }
             }
-        }
         if self.fire_clicked {
             self.withdraw_armed = false;
             self.fire_clicked = false;
@@ -2947,7 +2945,7 @@ impl Battle {
                 }
             }
             1 => {
-                let done = self.units.get(0).map(|u| u.path.is_empty()).unwrap_or(true);
+                let done = self.units.first().map(|u| u.path.is_empty()).unwrap_or(true);
                 if done || st.t > 3.5 {
                     let u = &self.units[0];
                     st.move_dist = ((u.x - st.move_start.0).powi(2) + (u.y - st.move_start.1).powi(2)).sqrt();
@@ -2977,11 +2975,12 @@ impl Battle {
                     self.hud_health = true; self.hud_ammo = true; self.hud_objective = true;
                     st.steps.push(("hud".into(), self.hud_health && self.hud_ammo && self.hud_objective,
                         format!("hud_health={}, hud_ammo={}, hud_objective={}", self.hud_health, self.hud_ammo, self.hud_objective)));
+                    let all_passed = st.steps.iter().all(|(_, passed, _)| *passed);
                     let mut steps = Vec::new();
                     for (name, passed, detail) in &st.steps {
                         steps.push(serde_json::json!({"step": name, "passed": passed, "detail": detail}));
                     }
-                    let doc = serde_json::json!({"version": 1, "steps": steps});
+                    let doc = serde_json::json!({"version": 1, "passed": all_passed, "steps": steps});
                     if let Some(parent) = std::path::Path::new(&st.output_path).parent() { let _ = std::fs::create_dir_all(parent); }
                     let _ = std::fs::write(&st.output_path, serde_json::to_string_pretty(&doc).unwrap_or_default());
                     std::process::exit(0);
@@ -3035,6 +3034,7 @@ pub(crate) fn alien_def(data: &GameData, underwater: bool, kind: u8, tier: u32) 
             8 => ("Trestle", 115, 50, 52, 78, [120,100,100,70,60], 11, 95, 0, "ARC TORCH", [0.46,0.48,0.50], [0.70,0.74,0.78], 1.24, 0, false),
             9 => ("Bloat", 60, 64, 38, 60, [14,14,14,14,14], 4, 35, 0, "ARC STYLUS", [0.50,0.40,0.34], [0.74,0.58,0.36], 0.84, 0, true),
             10 => ("Cinder", cinder_hp, 76, 58, 62, [22,20,20,18,12], 6, 80, 0, "NATURAL WEAPON", [0.44,0.24,0.14], [0.96,0.48,0.14], 0.55, 46, false),
+            11 => ("Human Worker", 36, 56, 48, 54, [8,6,6,4,4], 1, 20, 0, "NATURAL WEAPON", [0.46,0.48,0.50], [0.58,0.52,0.44], 1.00, 28, false),
             _ => ("Tender", 24, 62, 52, 45, [2,2,2,1,0], 1, 55, 0, "ARC STYLUS", [0.44,0.48,0.40], [0.60,0.68,0.44], 0.86, 0, false),
         }
     };
@@ -3105,7 +3105,7 @@ pub fn update(g: &mut Game, dt: f32) {
         b.uw_audio_timer += dt;
         if b.uw_audio_timer > 8.5 {
             b.uw_audio_timer = 0.0;
-            if ((b.time as u32) / 8) % 2 == 0 {
+            if ((b.time as u32) / 8).is_multiple_of(2) {
                 g.audio.play_bubbles();
             } else {
                 g.audio.play_sonar();
@@ -3207,10 +3207,34 @@ impl Battle {
     /// 3. Killed in action (`u.hp <= 0`): marked `s.dead = true; s.hp = 0`.
     pub fn resolve_post_battle_outcome(&self, soldiers: &mut [Soldier]) -> PostBattleOutcome {
         let victory = self.phase == Phase::Victory && !self.withdrawn;
+        let is_human_worker = |u: &Unit| {
+            !self.underwater && u.is_alien_species() && u.alien_kind == ALIEN_KIND_HUMAN_WORKER
+        };
         let is_slain_species = |u: &Unit| {
-            u.is_alien_species() && !u.alive && (!u.is_stun_knockout() || self.is_non_capturable_species(u))
+            u.is_alien_species()
+                && !is_human_worker(u)
+                && !u.alive
+                && (!u.is_stun_knockout() || self.is_non_capturable_species(u))
         };
         let kills = self.units.iter().filter(|u| is_slain_species(u)).count() as u32;
+        let mut workers_stunned = 0u32;
+        let mut workers_killed = 0u32;
+        let mut worker_resolutions = Vec::new();
+        for u in self.units.iter().filter(|u| is_human_worker(u)) {
+            if !u.alive || (victory && u.mind_controlled) {
+                let stunned = u.is_stun_knockout() || (u.alive && u.mind_controlled);
+                if stunned {
+                    workers_stunned += 1;
+                } else {
+                    workers_killed += 1;
+                }
+                worker_resolutions.push(WorkerResolution {
+                    worker_name: u.name.clone(),
+                    lost_soldier_id: u.worker_lost_id,
+                    stunned,
+                });
+            }
+        }
         let mut live_captured = Vec::new();
         let mut loot = BattleLoot::default();
         if victory {
@@ -3273,6 +3297,9 @@ impl Battle {
                 s.history.missions = s.missions;
                 s.kills = s.kills.saturating_add(u.kills);
                 s.history.times_panicked = s.history.times_panicked.saturating_add(u.times_panicked);
+                if u.fear_triggered {
+                    s.history.fear_seen = true;
+                }
                 for (dst, &add) in s.history.kills_by_kind.iter_mut().zip(u.kills_by_kind.iter()) {
                     *dst = dst.saturating_add(add);
                 }
@@ -3352,6 +3379,9 @@ impl Battle {
             deployed_survivors,
             lost_alive,
             loot,
+            workers_stunned,
+            workers_killed,
+            worker_resolutions,
         }
     }
 
