@@ -8,3 +8,15 @@ source_assets/blender/creatures/*/renders/*
 source_assets/polyhaven/skies/*.exr
 source_assets/ribbons/*.png
 source_assets/ribbons/bars/*.png
+# Non-shipped CC0 MPFB2 base mesh/targets (fetched via source_assets/mpfb2_cc0/SOURCE.md) and rebuilt Blender/DEM binaries (scripts/rebuild_blender_assets.sh)
+source_assets/mpfb2_cc0/3dobjs/
+source_assets/mpfb2_cc0/mesh_metadata/
+source_assets/mpfb2_cc0/targets/
+source_assets/mpfb2_cc0/LICENSE*
+source_assets/blender/creatures/taker/model.blend
+source_assets/blender/creatures/taker/renders/
+source_assets/blender/creatures/builder/model.blend
+source_assets/blender/creatures/builder/renders/
+source_assets/blender/soldier/**/*.blend
+source_assets/blender/soldier/**/renders/
+source_assets/blender/**/*.dem

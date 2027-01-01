@@ -2,6 +2,17 @@
 
 All notable changes to *Defending Earth* are documented here in reverse chronological order.
 
+## 2026-12-31 — Waves 18–22: Blender Asset Pipeline, MPFB2 Soldier Suite & `DEM1` v1 Rigging
+
+- **CC0 MPFB2 `v2.0.18` provenance (`P1_mpfb_fetch`):** Added `source_assets/mpfb2_cc0/SOURCE.md` and `CREDITS.md` (`## Human base mesh`) documenting CC0 1.0 Universal MakeHuman/MPFB2 `v2.0.18` base mesh, metadata, and `.target.gz` morph data (`0` GPL `.py` files imported).
+- **Surface creature completion (`C09_taker`, `C10_builder`, `S1_size_checks`):** Built octahedral obsidian/brass Brooder (`source_assets/blender/creatures/taker/`, 4 forms + wreck) and 6-limb obsidian/brass Lathe (`source_assets/blender/creatures/builder/`, 4 forms + repair beam + wreck); `source_assets/scale/check_sizes.py` passes `11/11` `scale_sheet.json` entries across all `16` `size*.json` files (`source_assets/scale/size_report.md`).
+- **Hearth soldier 3D character, portrait & service dress suite (`H1_soldier_kit`, `H2_head`, `H3_portraits`, `R2_dress_uniform`):**
+  - `source_assets/blender/soldier/head/` (`sliders.json`, `head_lib.py`, `build.py`, `render.py`): 24 face sliders across 6 groups plus `age` and `weight` with deterministic seed generation and smoothed buzz-cut `head_cap`.
+  - `source_assets/blender/soldier/portraits/` (`stages.json`, `build.py`, `render.py`): 6 cumulative wear stages (`New` through `The stare`) on the same 3D face geometry plus 3 cm brow scar.
+  - `source_assets/blender/soldier/dress/` (`build.py`, `render.py`): tailored military service dress jacket, shirt/tie, buttons, and proud `1.8 mm` standoff ribbon board mounts across file, service-record, memorial, close-board, and plain views.
+  - `source_assets/blender/soldier/body_kit/` (`build.py`, `render.py`, `size.json`): `1.800 m` articulated tactical soldier with plate carrier, triple mag pouches, rifle, radio pack + whip antenna, seated combat helmet, and beveled boots (`15,131` tris).
+- **Automated `DEM1` v1 rigging, `24 Hz` animation & Rust smoke validation (`rig_lib.py`, `rig_all.py`, `rig_manifest.json`, `tests/dem_assets_smoke.rs`, `scripts/rebuild_blender_assets.sh`):** Rigged and baked `24 Hz` procedural clips (`idle, move, attack, hit, death` for all `10` surface creatures; `idle, run, kneel, aim, hit, death` for `soldier`) with `LOD0` + `LOD1`, `<= 48` topological bones, normalized 4-lane `u8` skin weights summing to `255`, and `Z-up -> Y-up` `3x4` pose matrices, validated end-to-end by `src/model.rs` (`DemModel::from_bytes`, `validate_skinning_weights`, `validate_two_metre_footprint`, `evaluate_clip_palette`, `emit_to_geo`).
+
 ## 2026-12-30 — Waves 8–17: 1.0 Release Candidate (`1.0.0-rc.1`)
 
 - **Root pipeline docs & spec lock (Wave 8):** Created root `PIPELINE.md`, `SPEC.md` (approved `2026-12-30`), root `ROADMAP.md`, and `CHANGELOG.md`; populated `PEERS.md`; preserved `docs/ROADMAP.md` (Working Draft 5) byte-for-byte as the detailed design/systems roadmap.
