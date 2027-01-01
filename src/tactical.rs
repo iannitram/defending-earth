@@ -604,7 +604,7 @@ pub(super) fn vnoise(x: f32, y: f32, seed: u32) -> f32 {
 }
 pub(super) fn fbm(x: f32, y: f32, seed: u32) -> f32 {
     let mut v = 0.0; let mut a = 0.5; let mut f = 1.0;
-    for i in 0..3 { v += vnoise(x as f, y * f, seed + i * 77) * a; a *= 0.5; f *= 2.03; }
+    for i in 0..3 { v += vnoise(x * f, y * f, seed + i * 77) * a; a *= 0.5; f *= 2.03; }
     v
 }
 
@@ -924,7 +924,7 @@ pub(super) struct LineSteps { x: i32, y: i32, x1: i32, y1: i32, dx: i32, dy: i32
 impl LineSteps {
     pub(super) fn new(x0: i32, y0: i32, x1: i32, y1: i32) -> Self {
         let dx = (x1 - x0).abs(); let dy = (y1 - y0).abs();
-        Self { x: x0, y: y0, x1: x1, y1: y1, dx, dy, sx: if x0 < x1 { 1 } else { -1 }, sy: if y0 < y1 { 1 } else { -1 }, err: dx - dy, done: x0 == x1 && y0 == y1 }
+        Self { x: x0, y: y0, x1, y1, dx, dy, sx: if x0 < x1 { 1 } else { -1 }, sy: if y0 < y1 { 1 } else { -1 }, err: dx - dy, done: x0 == x1 && y0 == y1 }
     }
 }
 impl Iterator for LineSteps {
@@ -2049,32 +2049,67 @@ impl Battle {
         c
     }
 
-    /// Shared 8-direction step legality used by `path_to`, `reachable`, and `resolve_move`.
-    pub(super) fn can_step_between(&self, cur: (i32, i32), nx: i32, ny: i32) -> bool {
+    pub(super) fn mover_at_anchor(&self, sq: (i32, i32)) -> Option<usize> {
+        self.units
+            .iter()
+            .position(|u| u.alive && (u.x.round() as i32, u.y.round() as i32) == sq)
+    }
+
+    pub(super) fn mover_footprint_at(&self, mover: Option<usize>) -> (u8, u8) {
+        let Some(idx) = mover else { return (1, 1); };
+        let Some(u) = self.units.get(idx) else { return (1, 1); };
+        if !u.is_alien_species() {
+            return (1, 1);
+        }
+        let surfaced = !u.status.buried;
+        let lathe_working = u.alien_kind == 6 && u.status.work_turns > 0;
+        crate::machines_and_footprints::unit_footprint_squares(
+            self.underwater,
+            u.alien_kind,
+            surfaced,
+            lathe_working,
+        )
+    }
+
+    pub(super) fn footprint_clear_for(&self, nx: i32, ny: i32, fp: (u8, u8), mover: Option<usize>) -> bool {
+        if fp == (1, 1) {
+            if !in_bounds(nx, ny) { return false; }
+            let t = tile_at(self, nx, ny);
+            return t.obstacle == 0 && t.h < 3 && self.unit_at_excluding(nx, ny, mover).is_none();
+        }
+        crate::machines_and_footprints::footprint_fits(nx, ny, fp, TW, TH, |tx, ty| {
+            let t = tile_at(self, tx, ty);
+            t.obstacle != 0 || t.h >= 3 || self.unit_at_excluding(tx, ty, mover).is_some()
+        })
+    }
+
+    pub(super) fn can_step_between_for(&self, cur: (i32, i32), nx: i32, ny: i32, mover: Option<usize>) -> bool {
         if !in_bounds(nx, ny) { return false; }
         let dx = nx - cur.0;
         let dy = ny - cur.1;
         if (dx == 0 && dy == 0) || dx.abs() > 1 || dy.abs() > 1 { return false; }
-        let t = tile_at(self, nx, ny);
-        if t.obstacle != 0 || t.h >= 3 { return false; }
+        let fp = self.mover_footprint_at(mover);
+        if !self.footprint_clear_for(nx, ny, fp, mover) { return false; }
         if dx != 0 && dy != 0 {
             let a = tile_at(self, cur.0 + dx, cur.1);
             let b = tile_at(self, cur.0, cur.1 + dy);
             if a.obstacle != 0 || b.obstacle != 0 { return false; }
         }
-        let mover_at_cur = self
-            .units
-            .iter()
-            .position(|u| u.alive && (u.x.round() as i32, u.y.round() as i32) == cur);
-        self.unit_at_excluding(nx, ny, mover_at_cur).is_none()
+        true
+    }
+
+    /// Shared 8-direction step legality used by `path_to`, `reachable`, and `resolve_move`.
+    pub(super) fn can_step_between(&self, cur: (i32, i32), nx: i32, ny: i32) -> bool {
+        self.can_step_between_for(cur, nx, ny, self.mover_at_anchor(cur))
     }
 
     pub fn path_to(&self, start: (i32, i32), goal: (i32, i32), max_tu: f32) -> Vec<(i32, i32)> {
         if !in_bounds(start.0, start.1) || !in_bounds(goal.0, goal.1) || start == goal || max_tu <= 0.0 {
             return Vec::new();
         }
-        let gt = tile_at(self, goal.0, goal.1);
-        if gt.obstacle != 0 || gt.h >= 3 || self.unit_at(goal.0, goal.1).is_some() {
+        let mover = self.mover_at_anchor(start);
+        let fp = self.mover_footprint_at(mover);
+        if !self.footprint_clear_for(goal.0, goal.1, fp, mover) {
             return Vec::new();
         }
         const N: usize = (TW * TH) as usize;
@@ -2113,7 +2148,7 @@ impl Battle {
             }
             for (dx, dy) in [(-1,0),(1,0),(0,-1),(0,1),(-1,-1),(1,-1),(-1,1),(1,1)] {
                 let (nx, ny) = (cur.0 + dx, cur.1 + dy);
-                if !self.can_step_between(cur, nx, ny) { continue; }
+                if !self.can_step_between_for(cur, nx, ny, mover) { continue; }
                 let nidx = tile_idx(nx, ny);
                 if settled[nidx] { continue; }
                 let nc = base + self.walk_cost(nx, ny, cur);
@@ -2136,6 +2171,7 @@ impl Battle {
         if !in_bounds(start.0, start.1) || !in_bounds(target.0, target.1) || start == target || max_tu <= 0.0 {
             return Vec::new();
         }
+        let mover = self.mover_at_anchor(start);
         const N: usize = (TW * TH) as usize;
         let mut dist = [f32::INFINITY; N];
         let mut settled = [false; N];
@@ -2174,7 +2210,7 @@ impl Battle {
 
             for (dx, dy) in [(-1,0),(1,0),(0,-1),(0,1),(-1,-1),(1,-1),(-1,1),(1,1)] {
                 let (nx, ny) = (cur.0 + dx, cur.1 + dy);
-                if !self.can_step_between(cur, nx, ny) { continue; }
+                if !self.can_step_between_for(cur, nx, ny, mover) { continue; }
                 let nidx = tile_idx(nx, ny);
                 if settled[nidx] { continue; }
                 let nc = base + self.walk_cost(nx, ny, cur);
@@ -2219,6 +2255,7 @@ impl Battle {
         if !in_bounds(start.0, start.1) || tu <= 0.0 {
             return out;
         }
+        let mover = self.mover_at_anchor(start);
         const N: usize = (TW * TH) as usize;
         let mut dist = [f32::INFINITY; N];
         let mut settled = [false; N];
@@ -2245,7 +2282,7 @@ impl Battle {
             }
             for (dx, dy) in [(-1,0),(1,0),(0,-1),(0,1),(-1,-1),(1,-1),(-1,1),(1,1)] {
                 let (nx, ny) = (cur.0 + dx, cur.1 + dy);
-                if !self.can_step_between(cur, nx, ny) { continue; }
+                if !self.can_step_between_for(cur, nx, ny, mover) { continue; }
                 let nidx = tile_idx(nx, ny);
                 if settled[nidx] { continue; }
                 let nc = base + self.walk_cost(nx, ny, cur);
