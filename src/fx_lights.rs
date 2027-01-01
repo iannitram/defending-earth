@@ -2040,6 +2040,8 @@ mod tests {
             withdraw_armed: false,
             active_hand_flares: Vec::new(),
             active_sky_flare_turns: 0,
+            glow_pools: Vec::new(),
+            suppress_landing_craft: false,
         }
     }
 
@@ -2138,4 +2140,3 @@ mod tests {
         assert_eq!(arb.lamps.len(), 14);
     }
 }
-
