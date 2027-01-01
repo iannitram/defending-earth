@@ -33,12 +33,16 @@ pub mod fx_lights;
 pub mod gfx;
 pub mod globe;
 pub mod model;
+pub mod moon;
 pub mod pool;
 pub mod relay;
 pub mod saves;
+pub mod signposts;
 pub mod sky;
+pub mod stories_and_agent;
 pub mod tactical;
 pub mod ui;
+pub mod worker_voice_and_ui;
 pub use fx_lights::{FX_FIRE, FX_GLOW};
 
 // Package 2c/2d & Package 5a named economy, hunger, scrubbing, and infection constants (tuned via `--bench`).
@@ -63,7 +67,7 @@ use dogfight::DogfightState;
 pub enum Screen { Title, Pool, CampaignSelect, SituationMap, Base, Editor, Tactical, Debrief, Event, End, AssemblyReport, Dogfight }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SiteKind { Crash, Landed, Raid, Underwater, AlienBase, Final, BaseDefense }
+pub enum SiteKind { Crash, Landed, Raid, Underwater, AlienBase, Final, BaseDefense, Signpost }
 
 #[derive(Clone)]
 pub struct Site {
@@ -505,6 +509,8 @@ pub struct Game {
     pub last_roll_log: Vec<Roll>,
     /// Friendly-fire hits and stray kills of the last finished battle (R11). Nothing reads it yet.
     pub last_incidents: Vec<tactical::Incident>,
+    pub last_shieldings: Vec<stories_and_agent::ShieldingRecord>,
+    pub last_battle_moment: Option<stories_and_agent::BattleMoment>,
     pub ui: Ui,
     pub audio: audio::SoundEffects,
     pub globe: Globe,
@@ -628,6 +634,9 @@ pub struct Game {
     pub relay_session: Option<relay::SaveRelaySession>,
     pub relay_modal: RelayModalState,
     pub dem_models: std::cell::RefCell<dem_cache::DemModelCache>,
+    pub bond_table: stories_and_agent::BondTable,
+    pub active_signpost_modal: Option<worker_voice_and_ui::SignpostStoryModal>,
+    pub pending_split_vote: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -659,7 +668,7 @@ impl Game {
         globe.pitch = 0.18;
         globe.zoom = 1.0;
         let mut g = Self {
-            data, campaign_seed: 0, dice: Dice::from_seed(0), fx: Rng::new(0), battles_started: 0, last_roll_log: Vec::new(), last_incidents: Vec::new(), ui, audio, globe,
+            data, campaign_seed: 0, dice: Dice::from_seed(0), fx: Rng::new(0), battles_started: 0, last_roll_log: Vec::new(), last_incidents: Vec::new(), last_shieldings: Vec::new(), last_battle_moment: None, ui, audio, globe,
             screen: Screen::Title,
             date: Date::new(),
             speed: 1, paused: true,
@@ -681,7 +690,7 @@ impl Game {
             self_test: None, screenshot: None, frame: 0,
             last_month: Month::Jan, last_funding: 6_000_000,
             event_title: String::new(), event_body: String::new(), event_next: Screen::SituationMap,
-            title_pulse: 0.0, campaign_started: bool::default(), game_over: false, won: false,
+            title_pulse: 0.0, campaign_started: false, game_over: false, won: false,
             pending_final: false,
             first_campaign_done: false,
             roster_scroll: 0,
@@ -705,6 +714,9 @@ impl Game {
             relay_session: None,
             relay_modal: RelayModalState::None,
             dem_models: std::cell::RefCell::new(dem_cache::DemModelCache::new()),
+            bond_table: stories_and_agent::BondTable::default(),
+            active_signpost_modal: None,
+            pending_split_vote: false,
         };
         // Title and demo paths run without a new campaign, so seed from the clock here too.
         g.campaign_seed = clock_seed();
@@ -828,6 +840,11 @@ impl Game {
         self.battles_started = 0;
         self.last_roll_log.clear();
         self.last_incidents.clear();
+        self.last_shieldings.clear();
+        self.last_battle_moment = None;
+        self.bond_table = stories_and_agent::BondTable::default();
+        self.active_signpost_modal = None;
+        self.pending_split_vote = false;
         self.debrief_ui.on_new_campaign(self.campaign_seed);
         self.pending_final = false;
         self.first_campaign_done = false;
@@ -1302,10 +1319,46 @@ impl Game {
                     b.apply_base_interior_layout(&cells);
                 }
             }
+        } else if final_mission && !underwater {
+            let lunar_seed = self.campaign_seed ^ 0x4D4F_4F4E_2027_u64;
+            if let Some(b) = self.battle.as_mut() {
+                b.apply_lunar_farside_layout(lunar_seed);
+            }
         } else if site.raid && !underwater {
             let recipe_seed = self.campaign_seed ^ (u64::from(self.battles_started).wrapping_mul(0x9E37_79B9_7F4A_7C15));
             if let Some(b) = self.battle.as_mut() {
                 b.apply_surface_raid_recipe(recipe_seed);
+            }
+        }
+        if let Some(b) = self.battle.as_mut() {
+            b.bond_table = self.bond_table.clone();
+            if self.pending_split_vote && !underwater {
+                b.split_vote_armed = true;
+                self.pending_split_vote = false;
+            }
+            if site.kind == SiteKind::Signpost && site.name.contains("ROLL CALL") {
+                b.mission_goal = signposts::MissionGoal::Rescue { min_saved: 3 };
+                // Spawn 3 civilians in the open middle lane to rescue
+                for (ci, &(cx, cy)) in [(11_i32, 11_i32), (12, 13), (11, 15)].iter().enumerate() {
+                    if let Some(mut civ) = b.units.first().cloned() {
+                        civ.side = tactical::Side::Civilian;
+                        civ.orig_side = tactical::Side::Civilian;
+                        civ.x = cx as f32;
+                        civ.y = cy as f32;
+                        civ.hp = 24;
+                        civ.max_hp = 24;
+                        civ.tu = 48.0;
+                        civ.max_tu = 48.0;
+                        civ.ammo = 0;
+                        civ.spare = 0;
+                        civ.name = format!("CIVILIAN #{}", ci + 1);
+                        civ.unit_species = refugees::Species::Human;
+                        civ.unit_citations.clear();
+                        civ.healed_allies.clear();
+                        b.units.push(civ);
+                    }
+                }
+                b.compute_visibility();
             }
         }
     }
@@ -1437,13 +1490,23 @@ impl Game {
         if self.sites.iter().any(|s| s.kind == SiteKind::Final && s.underwater == underwater) { return; }
         let (lat, lon) = if underwater { self.find_water(-47.0, -126.0) } else { self.find_land(10.0, 160.0) };
         let name = if underwater { "VERITY DEEP // FINAL ASSAULT".to_string() } else { "LUNAR FAR SIDE // FINAL ASSAULT".to_string() };
-        let n = 8usize;
+        let (n, tier) = if underwater {
+            (8usize, 6u32)
+        } else {
+            let living_tenders = self
+                .soldiers
+                .iter()
+                .filter(|s| !s.dead && s.history.species == refugees::Species::Tender)
+                .count();
+            let lspec = moon::lunar_seed_force_for_tenders(living_tenders);
+            (lspec.enemy_count, lspec.enemy_tier)
+        };
         let mut aliens = Vec::new();
-        for _ in 0..n { aliens.push(self.roll_alien(underwater, 6)); }
+        for _ in 0..n { aliens.push(self.roll_alien(underwater, tier)); }
         let sid = self.next_id();
         self.sites.push(Site {
             id: sid, name, lat, lon, kind: SiteKind::Final, underwater,
-            raid: false, expires: 100000, aliens, tier: 6, reward: 1_500_000,
+            raid: false, expires: 100000, aliens, tier, reward: 1_500_000,
         });
         self.selected_site = Some(self.sites.len() - 1);
         self.log("FINAL ASSAULT SITE LOCATED. THIS IS THE END.", AMBER);
@@ -1511,7 +1574,7 @@ impl Game {
             );
         }
         let final_underwater = site.and_then(|i| self.sites.get(i)).map(|s| s.underwater).unwrap_or(false);
-        let event_shown = false;
+        let mut event_shown = false;
         if victory {
             self.missions_won += 1;
             if self.water_unlocked { self.water_missions += 1; }
@@ -1623,7 +1686,11 @@ impl Game {
             if self.campaign_type == 1 && self.water_missions >= 6 && !self.won {
                 self.make_final_mission(true);
             }
-            if self.campaign_type == 0 && self.missions_won >= 8 && !self.won {
+            // Wave 30 (`Package 8`): Lunar Far Side requires `SEED_LOCATION` research (no unresearched 8-win shortcut).
+            if self.campaign_type == 0
+                && self.researched_techs.iter().any(|t| t == "SEED_LOCATION")
+                && !self.won
+            {
                 self.make_final_mission(false);
             }
         } else {
@@ -1700,8 +1767,200 @@ impl Game {
             if i < self.sites.len() { self.sites.remove(i); }
             self.selected_site = None;
         }
+        // Wave 31: compute Moment of the Battle, award co-deployed survivor bond points, and roll isolated partner-loss traits.
+        let ff_cnt = self
+            .last_incidents
+            .iter()
+            .filter(|inc| inc.kind == tactical::IncidentKind::FriendlyFire)
+            .count();
+        self.last_battle_moment = stories_and_agent::select_moment_of_the_battle(
+            &self.last_roll_log,
+            &self.last_shieldings,
+            ff_cnt,
+        );
+        let surv = &outcome.deployed_survivors;
+        for a_i in 0..surv.len() {
+            for b_i in (a_i + 1)..surv.len() {
+                self.bond_table.add_points(surv[a_i], surv[b_i], 4);
+            }
+        }
+        if outcome.kia > 0 {
+            let dead_indices: Vec<usize> = self
+                .soldiers
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.dead)
+                .map(|(idx, _)| idx)
+                .collect();
+            for &si in surv {
+                let lost_partner = dead_indices
+                    .iter()
+                    .any(|&di| self.bond_table.bond_level(si, di) >= 1);
+                if lost_partner {
+                    if let Some(sol) = self.soldiers.get_mut(si) {
+                        let tr = stories_and_agent::BondTable::roll_partner_loss_trait(
+                            self.campaign_seed,
+                            sol.id,
+                            self.battles_started,
+                        );
+                        if !sol.history.earned_traits.contains(&tr) {
+                            sol.history.earned_traits.push(tr);
+                        }
+                    }
+                }
+            }
+        }
+        if self.evaluate_and_queue_signposts() {
+            event_shown = true;
+        }
         if !event_shown { self.screen = Screen::Debrief; }
         self.paused = true;
+    }
+
+    /// Wave 28 / 29: evaluates the 5 campaign signposts and queues the next unfired story modal,
+    /// battle moment, or playable `SiteKind::Signpost` / `SiteKind::BaseDefense` mission.
+    pub fn evaluate_and_queue_signposts(&mut self) -> bool {
+        if self.campaign_type != 0 {
+            return false;
+        }
+        let has_cap = self.bases.iter().any(|b| !b.captured_aliens.is_empty());
+        let studied_regent = self.researched_techs.iter().any(|t| t == "STUDY_REGENT");
+        let months_elapsed = (self.days_elapsed / 30).max(self.missions_won / 3);
+        let wb = signposts::worker_batch_for_progress(self.lost_soldiers.len(), months_elapsed);
+        let high_inf = self.has_story_flag("HIGH_INFECTION_RISK")
+            || self.bases.iter().any(|b| b.infection >= INFECTION_HIGH_RISK_MIN);
+        let sq_names: Vec<String> = self
+            .soldiers
+            .iter()
+            .filter(|s| !s.dead)
+            .take(6)
+            .map(|s| s.name.clone())
+            .collect();
+        let rec_logs: Vec<String> = self.log.iter().rev().take(6).map(|l| l.text.clone()).collect();
+        let existing_flags = self.story_flags.clone();
+        let fired = signposts::evaluate_signpost_triggers(
+            has_cap,
+            studied_regent,
+            &self.lost_soldiers,
+            wb,
+            high_inf,
+            |fl| story_flag_contains(&existing_flags, fl),
+            &sq_names,
+            &rec_logs,
+        );
+        let Some((sp_id, shape)) = fired.into_iter().next() else {
+            return false;
+        };
+        self.set_story_flag(sp_id.story_flag());
+        match shape {
+            signposts::SignpostShape::StoryScreen { title, lines } => {
+                self.active_signpost_modal = Some(worker_voice_and_ui::SignpostStoryModal {
+                    kicker: "HOLDING BLOCK // SIGNPOST".into(),
+                    title: title.clone(),
+                    paragraphs: lines.clone(),
+                    confirm_label: "ACKNOWLEDGE".into(),
+                });
+                self.event_title = title;
+                self.event_body = lines.join("\n");
+                self.event_next = Screen::Debrief;
+                self.screen = Screen::Event;
+                true
+            }
+            signposts::SignpostShape::ArmNextBattleMoment(_) => {
+                self.pending_split_vote = true;
+                self.log("SIGNPOST ARMED: THE SPLIT VOTE WILL UNFOLD IN THE NEXT FIELD ENGAGEMENT.", AMBER);
+                false
+            }
+            signposts::SignpostShape::SpawnMission { id, site_name, goal } => {
+                let (blat, blon) = self
+                    .bases
+                    .first()
+                    .map(|b| self.find_land(b.lat + 8.0, b.lon + 12.0))
+                    .unwrap_or((38.0, -98.0));
+                let aliens = if matches!(goal, signposts::MissionGoal::Rescue { .. }) {
+                    vec![11, 11, 11, 2, 4]
+                } else {
+                    vec![11, 11, 2, 3, 4]
+                };
+                let tier = if matches!(goal, signposts::MissionGoal::Rescue { .. }) { 3 } else { 2 };
+                let sid = self.next_id();
+                self.sites.push(Site {
+                    id: sid,
+                    name: site_name.clone(),
+                    lat: blat,
+                    lon: blon,
+                    kind: SiteKind::Signpost,
+                    underwater: false,
+                    raid: matches!(goal, signposts::MissionGoal::Rescue { .. }),
+                    expires: 2880,
+                    aliens,
+                    tier,
+                    reward: 220_000,
+                });
+                let body = if id == signposts::SignpostId::RollCall {
+                    vec![
+                        "Distress calls are coming from a relay yard in the voices of operatives you lost.".into(),
+                        "At least three civilians are still alive inside the perimeter. Order them to the craft before the perimeter closes.".into(),
+                    ]
+                } else {
+                    let tpl = signposts::select_same_face_template(&self.lost_soldiers)
+                        .map(|ls| ls.name.clone())
+                        .unwrap_or_else(|| "a lost operative".into());
+                    vec![
+                        format!("Reconnaissance reports multiple enemy workers carrying the face and bearing of {}.", tpl),
+                        "The Registrar has begun stamping a proven human template.".into(),
+                    ]
+                };
+                self.active_signpost_modal = Some(worker_voice_and_ui::SignpostStoryModal {
+                    kicker: "PRIORITY SIGNPOST // NEW SITE ON GLOBE".into(),
+                    title: id.title().into(),
+                    paragraphs: body.clone(),
+                    confirm_label: "PLOT ON MAP".into(),
+                });
+                self.event_title = id.title().into();
+                self.event_body = body.join("\n");
+                self.event_next = Screen::Debrief;
+                self.screen = Screen::Event;
+                true
+            }
+            signposts::SignpostShape::TriggerBaseInteriorBattle { id, site_name } => {
+                if let Some(b0) = self.bases.first() {
+                    let (blat, blon) = (b0.lat, b0.lon);
+                    let already = self.sites.iter().any(|s| s.kind == SiteKind::BaseDefense);
+                    if !already {
+                        let sid = self.next_id();
+                        self.sites.push(Site {
+                            id: sid,
+                            name: site_name,
+                            lat: blat,
+                            lon: blon,
+                            kind: SiteKind::BaseDefense,
+                            underwater: false,
+                            raid: true,
+                            expires: 1440,
+                            aliens: vec![2, 3, 5, 6],
+                            tier: 3,
+                            reward: 250_000,
+                        });
+                    }
+                }
+                let body = vec![
+                    "Alien-derived equipment inside the base answered a signal from outside.".into(),
+                    "Machine Shop and Supply Bay bulkheads are open. Defend the base corridors and build Scrub Rooms to contain infection.".into(),
+                ];
+                self.active_signpost_modal = Some(worker_voice_and_ui::SignpostStoryModal {
+                    kicker: "BASE SECURITY ALERT // SIGNPOST".into(),
+                    title: id.title().into(),
+                    paragraphs: body.clone(),
+                    confirm_label: "TO ARMS".into(),
+                });
+                self.event_title = id.title().into();
+                self.event_body = body.join("\n");
+                self.event_next = Screen::Debrief;
+                self.screen = Screen::Event;
+                true
+            }
+        }
     }
 
     fn log_lost_soldier(&mut self, name: &str, kind: LostKind) {
@@ -2966,6 +3225,17 @@ impl Game {
         }
         let last = self.log.iter().rev().take(3).map(|l| l.text.clone()).collect::<Vec<_>>();
         let mut y = r.y + 244.0;
+        if let Some(mom) = &self.last_battle_moment {
+            self.ui.label(r.x + 28.0, y - 16.0, 8.5, AMBER, "MOMENT OF THE BATTLE");
+            self.ui.bold(
+                r.x + 172.0,
+                y - 16.0,
+                9.5,
+                TEXT,
+                &self.ui.fit(9.5, &mom.headline, (r.w - 204.0).max(160.0), false),
+            );
+            y += 14.0;
+        }
         y += debrief_ui::draw_worker_debrief_banner(
             &self.ui,
             r.x + 28.0,
@@ -2989,6 +3259,14 @@ impl Game {
     }
 
     fn draw_event(&mut self) {
+        if let Some(modal) = self.active_signpost_modal.clone() {
+            if worker_voice_and_ui::draw_signpost_story_modal(&self.ui, &modal) {
+                self.active_signpost_modal = None;
+                self.screen = self.event_next;
+                self.paused = false;
+            }
+            return;
+        }
         let w = screen_width(); let h = screen_height();
         draw_rectangle(0.0, 0.0, w, h, Color { a: 0.65, ..BLACK });
         let r = Rect::new(w * 0.16, h * 0.12, w * 0.68, h * 0.74);
@@ -3011,22 +3289,26 @@ impl Game {
     fn draw_end(&mut self) {
         let w = screen_width(); let h = screen_height();
         draw_rectangle(0.0, 0.0, w, h, Color { a: 0.88, ..BLACK });
+        let lunar_copy = moon::lunar_victory_copy();
         let title_text = if self.won {
-            if self.campaign_type == 1 { "THE DEEP IS SILENT" } else { "THE MOON IS SILENT" }
+            if self.campaign_type == 1 { "THE DEEP IS SILENT" } else { lunar_copy.title }
         } else {
             "EARTH HAS FALLEN"
         };
         let body_text = if self.won {
             if self.campaign_type == 1 {
-                "The Root at Verity Deep is dead. The sea lanes are open again."
+                "The Root at Verity Deep is silent. The sea lanes are open again."
             } else {
-                "The Seed on the far side is dead. Nothing more is coming from the Moon."
+                lunar_copy.summary
             }
         } else {
             "The Charter Assembly has dissolved. There is no one left to pay for the defence."
         };
-        self.ui.bcenter(w * 0.5, h * 0.32, 40.0, if self.won { AMBER } else { ui::RED }, title_text);
-        self.ui.center(w * 0.5, h * 0.42, 15.0, TEXT, body_text);
+        self.ui.bcenter(w * 0.5, h * 0.30, 40.0, if self.won { AMBER } else { ui::RED }, title_text);
+        self.ui.center(w * 0.5, h * 0.40, 13.5, TEXT, body_text);
+        if self.won && self.campaign_type == 0 {
+            self.ui.bcenter(w * 0.5, h * 0.455, 16.0, CYAN, lunar_copy.last_words);
+        }
         self.ui.center(w * 0.5, h * 0.50, 12.0, DIM, &format!("FINAL SCORE {}   OPERATIONS {}", self.score, if self.campaign_type == 1 { self.water_missions } else { self.missions_won }));
         if button(&self.ui, Rect::new(w * 0.5 - 110.0, h * 0.62, 220.0, 42.0), "NEW CAMPAIGN", Btn::Primary, true) {
             let salt = self.frame ^ self.campaign_seed.rotate_left(13);

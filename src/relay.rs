@@ -34,6 +34,7 @@ const HEADLESS_DISABLE_FLAGS: &[&str] = &[
     "--self-test",
     "--bench",
     "--bench-campaigns",
+    "--agent-play",
     "--ai-test",
     "--screenshot",
 ];

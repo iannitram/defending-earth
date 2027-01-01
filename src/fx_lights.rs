@@ -2058,6 +2058,15 @@ mod tests {
             active_sky_flare_turns: 0,
             glow_pools: Vec::new(),
             suppress_landing_craft: false,
+            mission_goal: crate::signposts::MissionGoal::EliminateAll,
+            civilians_saved: 0,
+            scripted_goal_done: false,
+            lunar_turns_at_core: 0,
+            bond_table: crate::stories_and_agent::BondTable::default(),
+            shieldings: Vec::new(),
+            footprints: crate::stories_and_agent::FootprintTracker::default(),
+            breached_tiles: Vec::new(),
+            split_vote_armed: false,
         }
     }
 

@@ -6,7 +6,7 @@ Every name in the game and what it is for. All of them are this project's own.
 The code is the authority for spelling; this file is the readable list. When a
 name changes in `src/`, change it here in the same edit.
 
-Last matched to the code on 2026-11-13. This file lists the names shown on
+Last matched to the code on 2027-01-01 (Waves 23–32). This file lists the names shown on
 screen. Some labels inside the code still use older words (`lattice`,
 `electrolyte`, `psi_strength`, `PsiDamper`, `PsiWing`, `DerivedBattery`, and
 research ids such as `LATTICE`, `LATTICE_CARRIER`, `ELECTROLYTE`, `PSI_WING`,
@@ -133,7 +133,7 @@ mechanic and "DO IT." (see `ROADMAP.md`). Armour class 0 is held for it.
 | 20 | STUN PROD | PRD | Issue | Underwater melee stun |
 | 21 | DIVE KNIFE | KNF | Issue | Underwater blade |
 | 22 | CAV PISTOL | CVP | Adapted | Dive pistol with a cav barrel. Feeds CAV PISTOL MAG |
-| 23 | CAV RIFLE | CVR | Adapted | Dive rifle layout with a cav barrel. Feeds CAV RIFLE MAG |
+| 23 | CAV RIFLE | CVR | Adapted | Dive rifle layout with a cav barrel |
 | 24 | CAV HEAVY GUN | CVH | Adapted | Heavy cav mount. Feeds CAV HEAVY MAG |
 | 25 | PRESSURE AWL | AWL | Enemy tool | Their small hand tool at sea. Feeds AWL CHARGE |
 | 26 | PRESSURE BORE | BOR | Enemy tool | Their standard tool at sea. Feeds BORE CHARGE |
@@ -545,3 +545,12 @@ set with the test bench, then checked by playing, once the systems exist.
 - **Kite** becomes a spotter that marks soldiers for the Lash; its only shot
   dazes. **Bloat** becomes a floater that bursts into a choking cloud.
   **Gorger** becomes a buried ambusher, and food for refugees.
+
+
+### Names activated in code across Waves 23–32 (2027-01-01)
+
+- **Research (`RESEARCH_SURFACE[21]`):** `CONTROL HARDWARE REMOVAL` (`id: "CONTROL_REMOVAL"`).
+- **Refugee harnesses (`ARMORS[6..=8]` & `WORKSHOP_BLUEPRINTS[14..=16]`):** `TENDER HARNESS`, `LASH HARNESS`, `REGENT HARNESS`.
+- **Freed operative species (`Species`):** `HUMAN`, `TENDER`, `LASH`, `REGENT` (`FREE TENDER INTO SQUAD`, `FREE LASH INTO SQUAD`, `FREE REGENT INTO SQUAD`).
+- **Five campaign signposts (`SignpostId`):** `FIRST WORDS`, `THE SPLIT VOTE`, `THE SAME FACE`, `ROLL CALL`, `THE OPEN DOOR`.
+- **Lunar Far-Side ending (`Screen::End`):** `THE MOON IS SILENT` — *"There are many."*
