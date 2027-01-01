@@ -45,16 +45,76 @@ impl Battle {
         if shooter >= self.units.len() || target >= self.units.len() { return ev; }
         if !self.units[shooter].alive || !self.units[target].alive { return ev; }
         let weapon = self.units[shooter].weapon;
+        let refuse = |reason| vec![ShotEvent::Refused { shooter, reason }];
+        if self.units[shooter].unit_species == crate::refugees::Species::Regent
+            || weapon >= data.weapons.len()
+        {
+            return refuse(Refusal::NoMode { weapon: 0, mode });
+        }
         let wd = data.weapons[weapon].clone();
         let it = data.item(wd.game, wd.item).clone();
         let mi = mode.idx();
-        let refuse = |reason| vec![ShotEvent::Refused { shooter, reason }];
         if (it.acc[mi] as i32) <= 0 { return refuse(Refusal::NoMode { weapon, mode }); }
         if self.shot_odds(data, shooter, target, mode).blocked { return refuse(Refusal::NoLineOfFire); }
-        let cost = tu_cost(self.units[shooter].max_tu as i32, it.tu[mi]);
+        let breacher_free = mode == ShotMode::Snap
+            && crate::stories_and_agent::breacher_free_shot_after_breach(
+                &self.units[shooter].unit_citations,
+                self.units[shooter].breached_door_this_turn,
+                self.units[shooter].breacher_free_shot_used,
+            );
+        let base_cost = if breacher_free {
+            0
+        } else {
+            tu_cost(self.units[shooter].max_tu as i32, it.tu[mi])
+        };
+        let (cost, next_pardon_mask) = if !breacher_free
+            && self.units[shooter].unit_species == crate::refugees::Species::Lash
+        {
+            let (c, m, _) = crate::refugees::lash_shot_tu_with_pardon(
+                base_cost,
+                self.units[shooter].lash_pardon_mask,
+                target,
+            );
+            (c, m)
+        } else {
+            (base_cost, self.units[shooter].lash_pardon_mask)
+        };
         let (tu, ammo) = (self.units[shooter].tu, self.units[shooter].ammo);
         if tu < cost as f32 { return refuse(Refusal::NotEnoughTime); }
         if !wd.infinite && ammo <= 0 { return refuse(Refusal::Empty); }
+
+        // Wave 31: Guardian protective snap shot before a hostile fires on an ally this Guardian healed.
+        if self.units[shooter].side != Side::Player && self.units[target].side == Side::Player {
+            let guardian_opt = (0..self.units.len()).find(|&gi| {
+                gi != shooter
+                    && gi != target
+                    && self.units[gi].alive
+                    && self.units[gi].side == Side::Player
+                    && !self.units[gi].guardian_shot_used
+                    && crate::stories_and_agent::guardian_triggers_protective_shot(
+                        &self.units[gi].unit_citations,
+                        &self.units[gi].healed_allies,
+                        target,
+                    )
+                    && !self.shot_odds(data, gi, shooter, ShotMode::Snap).blocked
+            });
+            if let Some(gi) = guardian_opt {
+                self.units[gi].guardian_shot_used = true;
+                let gev = self.resolve_shot(data, gi, shooter, ShotMode::Snap);
+                ev.extend(gev);
+                if !self.units[shooter].alive {
+                    return ev;
+                }
+            }
+        }
+
+        if breacher_free {
+            self.units[shooter].breacher_free_shot_used = true;
+        }
+        if self.units[target].worker_state.disguised_as_civilian {
+            crate::signposts::reveal_disguised_worker(&mut self.units[target].worker_state);
+        }
+        self.units[shooter].lash_pardon_mask = next_pardon_mask;
         self.units[shooter].tu -= cost as f32;
         let from = self.square_of(shooter);
         let at = self.square_of(target);
@@ -95,6 +155,17 @@ impl Battle {
                         match c.kind {
                             CoverKind::Smoke => self.fly_stray(data, shooter, target, &wd, roll, percent, true, &mut sub),
                             CoverKind::Friend(u) => {
+                                let shielder_id = self.units[u].soldier_idx;
+                                let protected_id = self.units[target].soldier_idx;
+                                if let Some(rec) = crate::stories_and_agent::detect_friendly_shielding(
+                                    roll,
+                                    percent,
+                                    25,
+                                    shielder_id,
+                                    protected_id,
+                                ) {
+                                    self.shieldings.push(rec);
+                                }
                                 self.hit_unit(data, u, shooter, &wd, HitVia::Cover, &mut sub);
                                 (RoundOutcome::CoverHit { cover: c }, (c.x, c.y), Struck::Unit(u))
                             }
@@ -136,6 +207,17 @@ impl Battle {
                             // Smoke stops nothing: an ordinary stray (R5).
                             CoverKind::Smoke => self.fly_stray(data, shooter, target, &wd, roll, percent, true, &mut sub),
                             CoverKind::Friend(u) => {
+                                let shielder_id = self.units[u].soldier_idx;
+                                let protected_id = self.units[target].soldier_idx;
+                                if let Some(rec) = crate::stories_and_agent::detect_friendly_shielding(
+                                    roll,
+                                    percent,
+                                    25,
+                                    shielder_id,
+                                    protected_id,
+                                ) {
+                                    self.shieldings.push(rec);
+                                }
                                 self.hit_unit(data, u, shooter, &wd, HitVia::Cover, &mut sub);
                                 (RoundOutcome::CoverHit { cover: c }, (c.x, c.y), Struck::Unit(u))
                             }
@@ -222,7 +304,9 @@ impl Battle {
     pub(super) fn strike_scenery(&mut self, data: &GameData, shooter: usize, x: i32, y: i32, wd: &WeaponDef, sub: &mut Vec<ShotEvent>) -> Struck {
         let idx = tile_idx(x, y);
         let kind = self.tiles[idx].obstacle;
-        if !obstacle_shot_breakable(kind) {
+        let breakable_here = obstacle_shot_breakable(kind)
+            || (self.mission.final_mission && !self.underwater && kind == 13);
+        if !breakable_here {
             sub.push(ShotEvent::SceneryHit { x, y, kind, damage: 0, hp_left: self.tiles[idx].obstacle_hp, change: ObstacleChange::Unbreakable });
             return Struck::Scenery { kind };
         }
@@ -230,24 +314,51 @@ impl Battle {
         let damage = roll_damage(&mut self.dice, &name, "damage", data.weapon_damage(wd));
         let change = self.damage_obstacle(idx, damage);
         sub.push(ShotEvent::SceneryHit { x, y, kind, damage, hp_left: self.tiles[idx].obstacle_hp, change });
+        if let ObstacleChange::Destroyed { was } = change {
+            if let crate::breakable::OnBreak::Explode { power, heat } =
+                crate::breakable::prop_break_spec(was).on_break
+            {
+                let dtype = if heat { 1 } else { 2 };
+                let _ = self.resolve_explosion(data, x, y, power, dtype, Some(shooter));
+            }
+        }
         Struck::Scenery { kind }
     }
 
     /// Takes `damage` off an obstacle's hit points. A high wall at 40 or less falls to low cover; at
-    /// 0 or less the obstacle is cleared. Shared by shots and `explode`.
+    /// 0 or less the obstacle is cleared and `OnBreak::Burn` ignites surface tiles. Shared by shots and `explode`.
     pub(super) fn damage_obstacle(&mut self, idx: usize, damage: i32) -> ObstacleChange {
-        let t = &mut self.tiles[idx];
-        t.obstacle_hp -= damage;
-        if t.obstacle == 4 && t.obstacle_hp <= 40 && t.obstacle_hp > 0 {
-            t.obstacle = 3;
-            ObstacleChange::Crumbled
-        } else if t.obstacle_hp <= 0 {
-            let was = t.obstacle;
-            t.obstacle = 0;
-            ObstacleChange::Destroyed { was }
-        } else {
-            ObstacleChange::Damaged
+        let underwater = self.underwater;
+        let (ox, oy) = ((idx as i32) % TW, (idx as i32) / TW);
+        let orig_obs = self.tiles[idx].obstacle;
+        let change = {
+            let t = &mut self.tiles[idx];
+            let (_before, _after, remaining_hp, on_break) =
+                crate::breakable::step_breakable_damage(t.obstacle, t.obstacle_hp, damage);
+            t.obstacle_hp = remaining_hp;
+            if t.obstacle == 4 && t.obstacle_hp <= 40 && t.obstacle_hp > 0 {
+                t.obstacle = 3;
+                ObstacleChange::Crumbled
+            } else if t.obstacle_hp <= 0 {
+                let was = t.obstacle;
+                t.obstacle = 0;
+                if !underwater {
+                    if let Some(crate::breakable::OnBreak::Burn { fire_intensity }) = on_break {
+                        t.fire = t.fire.max(fire_intensity);
+                    }
+                }
+                ObstacleChange::Destroyed { was }
+            } else {
+                ObstacleChange::Damaged
+            }
+        };
+        if orig_obs == 4
+            && matches!(change, ObstacleChange::Crumbled | ObstacleChange::Destroyed { .. })
+            && !self.breached_tiles.contains(&(ox, oy))
+        {
+            self.breached_tiles.push((ox, oy));
         }
+        change
     }
 
     /// Returns the creature's natural `Cat::Melee` weapon definition when `unit_idx` is an alien
@@ -466,7 +577,35 @@ impl Battle {
         } else {
             let class = self.units[target_idx].armor_class;
             let modified = (roll * damage_modifier(game, dtype, class)) / 100;
-            let armour = self.units[target_idx].armor_cur[loc];
+            let armour = if !self.underwater && self.units[target_idx].is_alien_species() {
+                match self.units[target_idx].alien_kind {
+                    5 => {
+                        let form = if self.units[target_idx].status.work_turns > 0 {
+                            crate::machines_and_footprints::BrooderForm::Spit
+                        } else {
+                            crate::machines_and_footprints::BrooderForm::Travel
+                        };
+                        crate::machines_and_footprints::effective_brooder_armor(
+                            self.units[target_idx].armor_cur,
+                            form,
+                        )[loc]
+                    }
+                    6 => {
+                        let form = if self.units[target_idx].status.work_turns > 0 {
+                            crate::machines_and_footprints::LatheForm::BuildTaker
+                        } else {
+                            crate::machines_and_footprints::LatheForm::Travel
+                        };
+                        crate::machines_and_footprints::effective_lathe_armor(
+                            self.units[target_idx].armor_cur,
+                            form,
+                        )[loc]
+                    }
+                    _ => self.units[target_idx].armor_cur[loc],
+                }
+            } else {
+                self.units[target_idx].armor_cur[loc]
+            };
             let dmg = (modified - armour).max(0);
             self.units[target_idx].armor_cur[loc] = (self.units[target_idx].armor_cur[loc] - (modified / 10 + 1)).max(0);
             if dtype == 5 {
@@ -647,14 +786,42 @@ impl Battle {
 
     pub(crate) fn check_end(&mut self) {
         if self.phase == Phase::Victory || self.phase == Phase::Defeat { return; }
-        if self.alive_aliens() == 0 {
-            self.phase = Phase::Victory;
-            self.end_timer = 0.0;
-            self.log("AREA SECURE. ALL HOSTILES NEUTRALISED.", ui::GREEN);
-        } else if self.alive_players() == 0 {
+        if self.alive_players() == 0 {
             self.phase = Phase::Defeat;
             self.end_timer = 0.0;
             self.log("SQUAD LOST. THE MISSION IS A FAILURE.", ui::RED);
+            return;
+        }
+        if self.lunar_turns_at_core >= 2 {
+            self.phase = Phase::Victory;
+            self.end_timer = 0.0;
+            return;
+        }
+        let hostiles = self.alive_aliens();
+        let civs_alive = self
+            .units
+            .iter()
+            .filter(|u| u.alive && u.side == Side::Civilian)
+            .count()
+            .min(255) as u8;
+        match crate::signposts::check_mission_goal(
+            self.mission_goal,
+            hostiles,
+            self.civilians_saved,
+            civs_alive,
+            self.scripted_goal_done,
+        ) {
+            Some(true) => {
+                self.phase = Phase::Victory;
+                self.end_timer = 0.0;
+                self.log("AREA SECURE. MISSION OBJECTIVE COMPLETE.", ui::GREEN);
+            }
+            Some(false) => {
+                self.phase = Phase::Defeat;
+                self.end_timer = 0.0;
+                self.log("TOO MANY CIVILIANS LOST. RESCUE OBJECTIVE FAILED.", ui::RED);
+            }
+            None => {}
         }
     }
 
@@ -1068,7 +1235,7 @@ impl Battle {
                 } else {
                     for &ri in &revealed {
                         let rp = self.chest_pos(ri);
-                        self.effects.push(Effect::Flash { p: rp, t: 0.0, life: 0.65, color: AMBER, size: 2.4 });
+                        self.effects.push(Effect::Flash { p, t: 0.0, life: 0.65, color: AMBER, size: 2.4 });
                         self.effects.push(Effect::Text { p: rp, text: "DETECTED!".into(), color: AMBER, t: 0.0, life: 1.1 });
                     }
                     self.log(format!("{} SWEEP: {} BURIED CONTACT(S) FLUSHED!", label, revealed.len()), CYAN);
@@ -1114,6 +1281,7 @@ impl Battle {
 
         let iradius = radius.ceil() as i32;
         let mut destroyed_any = false;
+        let mut chain_explosions: Vec<(i32, i32, i32, u8)> = Vec::new();
 
         for dy in -iradius..=iradius {
             for dx in -iradius..=iradius {
@@ -1136,7 +1304,9 @@ impl Battle {
 
                 if dtype != 5 && self.tiles[idx].obstacle != 0 {
                     let obs = self.tiles[idx].obstacle;
-                    if !obstacle_shot_breakable(obs) {
+                    let breakable_here = obstacle_shot_breakable(obs)
+                        || (self.mission.final_mission && !self.underwater && obs == 13);
+                    if !breakable_here {
                         ev.push(ExplosionEvent::SceneryHit {
                             x,
                             y,
@@ -1158,6 +1328,15 @@ impl Battle {
                             let change = self.damage_obstacle(idx, damage);
                             if matches!(change, ObstacleChange::Crumbled | ObstacleChange::Destroyed { .. }) {
                                 destroyed_any = true;
+                            }
+                            if let ObstacleChange::Destroyed { was } = change {
+                                if (x != tx || y != ty) && chain_explosions.len() < 4 {
+                                    if let crate::breakable::OnBreak::Explode { power: cp, heat } =
+                                        crate::breakable::prop_break_spec(was).on_break
+                                    {
+                                        chain_explosions.push((x, y, cp, if heat { 1 } else { 2 }));
+                                    }
+                                }
                             }
                             ev.push(ExplosionEvent::SceneryHit {
                                 x,
@@ -1217,7 +1396,12 @@ impl Battle {
             if !self.units[i].alive || self.units[i].status.buried {
                 continue;
             }
-            let d = ((self.units[i].x - tx as f32).powi(2) + (self.units[i].y - ty as f32).powi(2)).sqrt();
+            let occ = self.occupied_squares_of(i);
+            let d = if occ.len() <= 1 {
+                ((self.units[i].x - tx as f32).powi(2) + (self.units[i].y - ty as f32).powi(2)).sqrt()
+            } else {
+                crate::machines_and_footprints::min_explosion_distance_to_unit((tx as f32, ty as f32), &occ)
+            };
             if d > radius {
                 continue;
             }
@@ -1338,6 +1522,18 @@ impl Battle {
             }
         }
 
+        let mut visited_chains = vec![(tx, ty)];
+        let mut ci = 0usize;
+        while ci < chain_explosions.len() && visited_chains.len() <= 4 {
+            let (cx, cy, cp, cd) = chain_explosions[ci];
+            ci += 1;
+            if visited_chains.contains(&(cx, cy)) || self.tiles[tile_idx(cx, cy)].obstacle != 0 {
+                continue;
+            }
+            visited_chains.push((cx, cy));
+            let sub_ev = self.resolve_explosion(data, cx, cy, cp, cd, attacker);
+            ev.extend(sub_ev);
+        }
         if destroyed_any {
             self.refresh_move_tiles();
         }
@@ -1756,15 +1952,92 @@ impl Battle {
     }
 
     pub(crate) fn use_trauma_kit(&mut self, data: &GameData, idx: usize) {
-        if idx >= self.units.len() { return; }
-        let u = &mut self.units[idx];
-        if u.medkits == 0 || u.tu < 10.0 { return; }
-        u.medkits -= 1;
-        u.tu -= 10.0;
-        u.hp = (u.hp + 12).min(u.max_hp);
-        u.wounds = (u.wounds - 1).max(0);
+        if idx >= self.units.len() || !self.units[idx].alive { return; }
+        if self.units[idx].medkits == 0 || self.units[idx].tu < 10.0 { return; }
+        let (ux, uy) = self.square_of(idx);
+        let my_side = self.units[idx].side;
+        let self_hurt = self.units[idx].hp < self.units[idx].max_hp || self.units[idx].wounds > 0;
+        let adj_ally = if self_hurt {
+            None
+        } else {
+            (0..self.units.len()).find(|&j| {
+                j != idx
+                    && self.units[j].alive
+                    && self.units[j].side == my_side
+                    && (self.units[j].hp < self.units[j].max_hp || self.units[j].wounds > 0)
+                    && (self.units[j].x.round() as i32 - ux)
+                        .abs()
+                        .max((self.units[j].y.round() as i32 - uy).abs())
+                        <= 1
+            })
+        };
+        self.units[idx].medkits -= 1;
+        self.units[idx].tu -= 10.0;
+        let target = adj_ally.unwrap_or(idx);
+        self.units[target].hp = (self.units[target].hp + 12).min(self.units[target].max_hp);
+        self.units[target].wounds = (self.units[target].wounds - 1).max(0);
+        if target != idx && !self.units[idx].healed_allies.contains(&target) {
+            self.units[idx].healed_allies.push(target);
+        }
         if !self.can_overwatch(data, idx) { self.units[idx].overwatch = false; }
         self.refresh_move_tiles();
+    }
+
+    /// Wave 28: breaks free from an adjacent clinging Batch-1/2 Human Worker (`WORKER_BREAK_FREE_TU = 14`).
+    pub fn resolve_break_free_from_worker(&mut self, soldier_idx: usize) -> bool {
+        if soldier_idx >= self.units.len() || !self.units[soldier_idx].alive {
+            return false;
+        }
+        let cost = crate::signposts::WORKER_BREAK_FREE_TU as f32;
+        if self.units[soldier_idx].tu < cost {
+            return false;
+        }
+        let mut freed_any = false;
+        for u in &mut self.units {
+            if u.alive && u.worker_state.clinging_to_unit == Some(soldier_idx) {
+                u.worker_state.clinging_to_unit = None;
+                freed_any = true;
+            }
+        }
+        if freed_any {
+            self.units[soldier_idx].tu -= cost;
+            self.refresh_move_tiles();
+        }
+        freed_any
+    }
+
+    /// Wave 29: orders a visible `Side::Civilian` toward the transport bay (`ORDER_CIVILIAN_TO_CRAFT_TU = 8`).
+    /// If the civilian is disguised as a Batch-3 Human Worker, ordering them reveals the ambush!
+    pub fn resolve_order_civilian_to_craft(&mut self, data: &GameData, leader_idx: usize, civ_idx: usize) -> bool {
+        if leader_idx >= self.units.len() || civ_idx >= self.units.len() {
+            return false;
+        }
+        if !self.units[leader_idx].alive || !self.units[civ_idx].alive {
+            return false;
+        }
+        let cost = crate::signposts::ORDER_CIVILIAN_TO_CRAFT_TU as f32;
+        if self.units[leader_idx].tu < cost || !self.units[civ_idx].is_effective_civilian() {
+            return false;
+        }
+        self.units[leader_idx].tu -= cost;
+        if self.units[civ_idx].worker_state.disguised_as_civilian {
+            crate::signposts::reveal_disguised_worker(&mut self.units[civ_idx].worker_state);
+            return true;
+        }
+        let from = self.square_of(civ_idx);
+        let path = self.path_toward(from, (4, 12), self.units[civ_idx].max_tu.max(24.0));
+        if !path.is_empty() {
+            self.units[civ_idx].tu = self.units[civ_idx].max_tu.max(24.0);
+            let _ = self.resolve_move(data, civ_idx, &path);
+        }
+        let (nx, ny) = self.square_of(civ_idx);
+        if self.is_in_evac_zone(nx, ny) {
+            self.units[civ_idx].alive = false;
+            self.civilians_saved = self.civilians_saved.saturating_add(1);
+            self.check_end();
+        }
+        self.refresh_move_tiles();
+        true
     }
 
     /// Zero-dice Kite target paint: marks the closest visible unclouded `Side::Player` unit (`marked_by_kite = true`).
@@ -2065,6 +2338,236 @@ impl Battle {
                 }
                 out
             }
+            // Brooder (`5`): melts adjacent corpses into Glow pools (`16 TU`), spits Glow pools (`20 TU`, range 8, `+2` melt), or closes for 75-power melee; core is exposed (`-12` armor) while working.
+            5 => {
+                out.handled = true;
+                self.units[unit_idx].status.work_turns = 0;
+                let (bx, by) = self.square_of(unit_idx);
+                let corpse_near = (0..self.units.len()).find(|&j| {
+                    j != unit_idx
+                        && !self.units[j].alive
+                        && self.units[j].hp <= 0
+                        && !self.units[j].status.consumed
+                        && (self.units[j].x.round() as i32 - bx)
+                            .abs()
+                            .max((self.units[j].y.round() as i32 - by).abs())
+                            <= 2
+                });
+                if let Some(ci) = corpse_near {
+                    if self.units[unit_idx].tu >= crate::machines_and_footprints::BROODER_MELT_TU as f32 {
+                        self.units[unit_idx].tu -= crate::machines_and_footprints::BROODER_MELT_TU as f32;
+                        self.units[unit_idx].status.work_turns = 1;
+                        self.units[ci].status.consumed = true;
+                        let (cx, cy) = self.square_of(ci);
+                        let _ = crate::machines_and_footprints::resolve_brooder_melt_corpse(
+                            &mut self.glow_pools,
+                            cx,
+                            cy,
+                        );
+                        if in_bounds(cx, cy) {
+                            let tidx = tile_idx(cx, cy);
+                            self.tiles[tidx].pool = self.tiles[tidx].pool.max(2);
+                        }
+                        out.corpses_eaten.push(ci);
+                        return out;
+                    }
+                }
+                if let Some((fi, dist)) = self.nearest_ai_foe(unit_idx, true) {
+                    if dist <= 1.7 {
+                        let sev = self.resolve_melee(data, unit_idx, fi);
+                        if sev.iter().any(|e| matches!(e, ShotEvent::Fired { .. })) {
+                            out.shots.extend(sev);
+                            return out;
+                        }
+                    }
+                    if dist <= crate::machines_and_footprints::BROODER_SPIT_RANGE_SQ as f32
+                        && self.units[unit_idx].tu >= crate::machines_and_footprints::BROODER_SPIT_TU as f32
+                    {
+                        self.units[unit_idx].tu -= crate::machines_and_footprints::BROODER_SPIT_TU as f32;
+                        self.units[unit_idx].status.work_turns = 1;
+                        let (tx, ty) = self.square_of(fi);
+                        let turns = crate::machines_and_footprints::resolve_brooder_spit(
+                            &mut self.glow_pools,
+                            tx,
+                            ty,
+                        );
+                        if turns > 0 {
+                            self.units[fi].status.melt = self.units[fi].status.melt.saturating_add(2);
+                            if in_bounds(tx, ty) {
+                                let tidx = tile_idx(tx, ty);
+                                self.tiles[tidx].pool = self.tiles[tidx].pool.max(1);
+                            }
+                        }
+                        return out;
+                    }
+                }
+                if let Some((fi, _)) = self.nearest_ai_foe(unit_idx, false) {
+                    let from = self.square_of(unit_idx);
+                    let goal = self.square_of(fi);
+                    let path: Vec<(i32, i32)> = self
+                        .path_toward(from, goal, self.units[unit_idx].tu)
+                        .into_iter()
+                        .take(5)
+                        .collect();
+                    if !path.is_empty() {
+                        let mev = self.resolve_move(data, unit_idx, &path);
+                        out.moves.extend(mev);
+                    }
+                    if self.units[unit_idx].alive {
+                        if let Some((nfi, ndist)) = self.nearest_ai_foe(unit_idx, false) {
+                            if ndist <= 1.7 {
+                                let sev = self.resolve_melee(data, unit_idx, nfi);
+                                out.shots.extend(sev);
+                            }
+                        }
+                    }
+                }
+                out
+            }
+            // Lathe (`6`): repairs damaged machines / restores broken Maul control spikes (`18 TU`), prints `60 HP` stone-block cover (`22 TU`), and completes a fresh `Brooder` (`kind = 5`) every 3rd work turn; core sphere is exposed (`-14` armor) while working.
+            6 => {
+                out.handled = true;
+                let my_side = self.units[unit_idx].side;
+                let (lx, ly) = self.square_of(unit_idx);
+                let ally_to_repair = (0..self.units.len()).find(|&j| {
+                    if j == unit_idx || !self.units[j].alive {
+                        return false;
+                    }
+                    let same_or_wild_maul = self.units[j].side == my_side
+                        || (my_side == Side::Alien
+                            && self.units[j].side == Side::Wild
+                            && self.units[j].alien_kind == 3
+                            && !self.units[j].status.spike_intact);
+                    if !same_or_wild_maul {
+                        return false;
+                    }
+                    let needs_work = self.units[j].hp < self.units[j].max_hp
+                        || (self.units[j].alien_kind == 3 && !self.units[j].status.spike_intact);
+                    let d = (self.units[j].x.round() as i32 - lx)
+                        .abs()
+                        .max((self.units[j].y.round() as i32 - ly).abs());
+                    needs_work && d <= 2
+                });
+                if let Some(aj) = ally_to_repair {
+                    if self.units[unit_idx].tu >= crate::machines_and_footprints::LATHE_REPAIR_TU as f32 {
+                        self.units[unit_idx].tu -= crate::machines_and_footprints::LATHE_REPAIR_TU as f32;
+                        self.units[unit_idx].status.work_turns = self.units[unit_idx].status.work_turns.max(1);
+                        self.units[aj].hp = (self.units[aj].hp
+                            + crate::machines_and_footprints::LATHE_REPAIR_HP)
+                            .min(self.units[aj].max_hp);
+                        if self.units[aj].alien_kind == 3 && !self.units[aj].status.spike_intact {
+                            self.units[aj].status.spike_intact = true;
+                            self.units[aj].status.spike_hp = MAUL_SPIKE_HP;
+                            self.units[aj].side = my_side;
+                        }
+                    }
+                }
+                if self.units[unit_idx].tu >= crate::machines_and_footprints::LATHE_MAKE_COVER_TU as f32 {
+                    self.units[unit_idx].tu -= crate::machines_and_footprints::LATHE_MAKE_COVER_TU as f32;
+                    let (next_wt, spawn_taker) = crate::machines_and_footprints::advance_lathe_build_taker(
+                        self.units[unit_idx].status.work_turns,
+                    );
+                    self.units[unit_idx].status.work_turns = if spawn_taker { 1 } else { next_wt.max(1) };
+                    // Note: working Lathe occupies a `2x2` footprint `(lx..=lx+1, ly..=ly+1)`, so scan perimeter offsets too.
+                    let offsets = [
+                        (-1, 0), (0, -1), (2, 0), (0, 2), (1, 0), (0, 1), (-1, 1), (1, -1), (2, 1), (1, 2),
+                    ];
+                    if spawn_taker {
+                        if let Some(&(dx, dy)) = offsets.iter().find(|&&(dx, dy)| {
+                            let (sx, sy) = (lx + dx, ly + dy);
+                            in_bounds(sx, sy)
+                                && self.tiles[tile_idx(sx, sy)].obstacle == 0
+                                && self.tiles[tile_idx(sx, sy)].h < 3
+                                && self.unit_at(sx, sy).is_none()
+                        }) {
+                            let (sx, sy) = (lx + dx, ly + dy);
+                            let ak = alien_def(data, false, 5, self.mission.tier);
+                            let nu = Unit {
+                                side: my_side,
+                                orig_side: Side::Alien,
+                                x: sx as f32,
+                                y: sy as f32,
+                                facing: self.units[unit_idx].facing,
+                                hp: ak.hp,
+                                max_hp: ak.hp,
+                                tu: 0.0,
+                                max_tu: ak.tu as f32,
+                                acc: ak.acc,
+                                throwing: ak.acc,
+                                reactions: ak.reactions,
+                                armor: ak.armor.min(255) as u8,
+                                armor_class: ak.armor_class,
+                                armor_cur: ak.armor_locs,
+                                morale: 100,
+                                bravery_mod: ak.bravery_mod,
+                                psi_strength: ak.psi_strength,
+                                psi_skill: ak.psi_skill,
+                                stun: 0,
+                                weapon: ak.weapon,
+                                ammo: 99,
+                                spare: 0,
+                                kneeling: false,
+                                alive: true,
+                                path: Vec::new(),
+                                anim_phase: 0.0,
+                                muzzle: 0.0,
+                                hit_flash: 0.0,
+                                death_t: 0.0,
+                                name: ak.name.to_string(),
+                                rank: 0,
+                                look: self.units[unit_idx].look,
+                                alien_kind: 5,
+                                grenades: 0,
+                                smoke_grenades: 0,
+                                medkits: 0,
+                                has_knife: false,
+                                has_scanner: false,
+                                wounds: 0,
+                                soldier_idx: 0,
+                                kills: 0,
+                                kills_by_kind: [0; 12],
+                                times_panicked: 0,
+                                shot_flash: 0.0,
+                                moved_this_turn: 0.0,
+                                reaction_used: false,
+                                mind_controlled: false,
+                                overwatch: false,
+                                status: initial_creature_status(false, 5),
+                                unit_fear: None,
+                                fears_fire: false,
+                                fear_triggered: false,
+                                worker_lost_id: None,
+                                unit_species: crate::refugees::Species::Human,
+                                lash_pardon_mask: 0,
+                                worker_state: crate::signposts::WorkerUnitState::default(),
+                                unit_strength: None,
+                                unit_citations: Vec::new(),
+                                healed_allies: Vec::new(),
+                                ranger_free_ow_used: false,
+                                breached_door_this_turn: false,
+                                breacher_free_shot_used: false,
+                                guardian_shot_used: false,
+                                vis_pos: None,
+                                vis_facing: None,
+                                vis_reactions: Vec::new(),
+                            };
+                            self.units.push(nu);
+                        }
+                    } else if let Some(&(dx, dy)) = offsets.iter().find(|&&(dx, dy)| {
+                        let (sx, sy) = (lx + dx, ly + dy);
+                        in_bounds(sx, sy)
+                            && self.tiles[tile_idx(sx, sy)].obstacle == 0
+                            && self.tiles[tile_idx(sx, sy)].h < 3
+                            && self.unit_at(sx, sy).is_none()
+                    }) {
+                        let tidx = tile_idx(lx + dx, ly + dy);
+                        self.tiles[tidx].obstacle = crate::machines_and_footprints::LATHE_COVER_OBSTACLE_KIND;
+                        self.tiles[tidx].obstacle_hp = crate::machines_and_footprints::LATHE_COVER_OBSTACLE_HP;
+                    }
+                    return out;
+                }
+                out
+            }
             // Gorger (`7`): stalks underground at ambush pace until within lunge distance, then erupts for 85-power jaws.
             7 => {
                 out.handled = true;
@@ -2182,6 +2685,51 @@ impl Battle {
                 }
                 out
             }
+            // Human Worker (`11`, Wave 28/29): Batch 1/2 rush & cling to soldiers; Batch 3 hold civilian disguise until close, then reveal & strike.
+            11 => {
+                out.handled = true;
+                let batch = self.units[unit_idx].worker_state.batch.max(1);
+                if let Some((fi, dist)) = self.nearest_ai_foe(unit_idx, false) {
+                    if batch >= 3 && self.units[unit_idx].worker_state.disguised_as_civilian && dist > 3.2 {
+                        return out;
+                    }
+                    if self.units[unit_idx].worker_state.disguised_as_civilian {
+                        crate::signposts::reveal_disguised_worker(&mut self.units[unit_idx].worker_state);
+                    }
+                    if dist > 1.7 {
+                        let from = self.square_of(unit_idx);
+                        let goal = self.square_of(fi);
+                        let path: Vec<(i32, i32)> = self
+                            .path_toward(from, goal, self.units[unit_idx].tu)
+                            .into_iter()
+                            .take(5)
+                            .collect();
+                        if !path.is_empty() {
+                            let mev = self.resolve_move(data, unit_idx, &path);
+                            out.moves.extend(mev);
+                        }
+                    }
+                    if self.units[unit_idx].alive {
+                        if let Some((nfi, ndist)) = self.nearest_ai_foe(unit_idx, false) {
+                            if ndist <= 1.7 {
+                                if batch <= 2 && self.units[unit_idx].worker_state.clinging_to_unit.is_none() {
+                                    let drain = crate::signposts::apply_worker_cling(
+                                        unit_idx,
+                                        nfi,
+                                        &mut self.units[unit_idx].worker_state,
+                                    );
+                                    self.units[nfi].tu = (self.units[nfi].tu - drain as f32).max(0.0);
+                                    self.units[unit_idx].tu = (self.units[unit_idx].tu - 12.0).max(0.0);
+                                } else {
+                                    let sev = self.resolve_melee(data, unit_idx, nfi);
+                                    out.shots.extend(sev);
+                                }
+                            }
+                        }
+                    }
+                }
+                out
+            }
             _ => out,
         }
     }
@@ -2245,6 +2793,30 @@ impl Battle {
             let ename = self.units[unit_idx].name.clone();
             self.effects.push(Effect::Text { p, text: "DEVOURS CORPSE!".into(), color: AMBER, t: 0.0, life: 1.0 });
             self.log(format!("{} DEVOURS A FALLEN BODY!", ename), AMBER);
+        }
+        if !self.underwater
+            && unit_idx < self.units.len()
+            && self.units[unit_idx].alive
+            && self.units[unit_idx].is_alien_species()
+            && self.units[unit_idx].alien_kind == ALIEN_KIND_HUMAN_WORKER
+        {
+            let (wx, wy) = self.square_of(unit_idx);
+            if in_bounds(wx, wy) && self.tiles[tile_idx(wx, wy)].visible {
+                let batch = self.units[unit_idx].worker_state.batch.max(1);
+                g.audio.play_worker_call(batch);
+                let lost_names: Vec<String> = g.lost_soldiers.iter().map(|ls| ls.name.clone()).collect();
+                let tgt_name = self
+                    .nearest_ai_foe(unit_idx, false)
+                    .map(|(fi, _)| self.units[fi].name.clone())
+                    .unwrap_or_else(|| "SQUAD".to_string());
+                let line = crate::worker_voice_and_ui::worker_spoken_text_line(
+                    batch,
+                    &lost_names,
+                    &tgt_name,
+                    self.turn.wrapping_add(unit_idx as u32),
+                );
+                self.log(format!("WORKER: \"{}\"", line), AMBER);
+            }
         }
         if !out.shots.is_empty() {
             self.play_shot(g, &out.shots);
@@ -2434,6 +3006,13 @@ impl Battle {
         self.units[mover].vis_facing = None;
         self.units[mover].vis_reactions.clear();
 
+        if self.units.iter().any(|u| u.alive && u.worker_state.clinging_to_unit == Some(mover)) {
+            if !self.resolve_break_free_from_worker(mover) {
+                let cur = (self.units[mover].x.round() as i32, self.units[mover].y.round() as i32);
+                ev.push(MoveEvent::Stopped { unit: mover, at: cur });
+                return ev;
+            }
+        }
         let mut prev = (self.units[mover].x.round() as i32, self.units[mover].y.round() as i32);
         for &(tx, ty) in path {
             if !self.can_step_between(prev, tx, ty) {
@@ -2482,6 +3061,23 @@ impl Battle {
                     }
                 }
             }
+            let is_spotted = in_bounds(tx, ty) && self.tiles[tile_idx(tx, ty)].visible && self.units[mover].side != Side::Player;
+            let (ghost_suppress_react, ghost_skip_tracks) =
+                crate::stories_and_agent::ghost_suppresses_reaction_and_tracks(
+                    &self.units[mover].unit_citations,
+                    is_spotted,
+                );
+            self.footprints.record_step(
+                tx,
+                ty,
+                mover,
+                self.units[mover].is_alien_species(),
+                ghost_skip_tracks,
+                self.weather,
+            );
+            if self.breached_tiles.contains(&(tx, ty)) {
+                self.units[mover].breached_door_this_turn = true;
+            }
             self.compute_visibility();
             ev.push(MoveEvent::Step {
                 unit: mover,
@@ -2491,7 +3087,7 @@ impl Battle {
             });
             prev = (tx, ty);
 
-            if self.units[mover].status.buried {
+            if self.units[mover].status.buried || ghost_suppress_react {
                 continue;
             }
 
@@ -2533,8 +3129,17 @@ impl Battle {
                 {
                     continue;
                 }
+                let tu_before_react = self.units[reactor].tu;
+                let ranger_free_ow = crate::stories_and_agent::ranger_has_free_overwatch_shot(
+                    &self.units[reactor].unit_citations,
+                    self.units[reactor].ranger_free_ow_used,
+                );
                 let shot_events = self.resolve_shot(data, reactor, mover, ShotMode::Snap);
                 if shot_events.iter().any(|e| matches!(e, ShotEvent::Fired { .. })) {
+                    if ranger_free_ow {
+                        self.units[reactor].tu = tu_before_react;
+                        self.units[reactor].ranger_free_ow_used = true;
+                    }
                     fired_count += 1;
                     self.reaction_shots += 1;
                     self.units[reactor].reaction_used = true;
@@ -2818,7 +3423,23 @@ impl Battle {
             }
         }
         if is_key_pressed(KeyCode::G) { self.withdraw_armed = false; let h = self.hover; self.throw_grenade(g, self.selected, h.0, h.1); }
-        if is_key_pressed(KeyCode::V) || (is_key_down(KeyCode::LeftShift) && is_key_pressed(KeyCode::G)) { self.withdraw_armed = false; let h = self.hover; self.throw_smoke(g, self.selected, h.0, h.1); }
+        if is_key_pressed(KeyCode::V) || (is_key_down(KeyCode::LeftShift) && is_key_pressed(KeyCode::G)) {
+            self.withdraw_armed = false;
+            let h = self.hover;
+            let mut ordered_civ = false;
+            if self.phase == Phase::Player && is_key_pressed(KeyCode::V) && !is_key_down(KeyCode::LeftShift) {
+                if let Some(ci) = self.unit_at(h.0, h.1) {
+                    if self.units[ci].is_effective_civilian() && self.resolve_order_civilian_to_craft(&g.data, self.selected, ci) {
+                        g.audio.play_click();
+                        self.log("ORDERED CIVILIAN TO BOARD THE TRANSPORT CRAFT.", CYAN);
+                        ordered_civ = true;
+                    }
+                }
+            }
+            if !ordered_civ {
+                self.throw_smoke(g, self.selected, h.0, h.1);
+            }
+        }
         if is_key_pressed(KeyCode::Q) { self.cam_yaw -= 0.22; }
         if is_key_pressed(KeyCode::E) { self.cam_yaw += 0.22; }
         if is_key_down(KeyCode::A) || is_key_down(KeyCode::Left) { self.cam_pan.x -= 7.0 * dt; }
@@ -3403,6 +4024,7 @@ pub(super) fn finalize(g: &mut Game, mut b: Battle) {
     g.last_mission = mission_name.clone();
     g.last_roll_log = b.dice.take_log();
     g.last_incidents = std::mem::take(&mut b.incidents);
+    g.last_shieldings = std::mem::take(&mut b.shieldings);
     g.battle = None;
     g.finish_battle_with_outcome(outcome, site, reward, final_mission, &mission_name, true);
 }
