@@ -14,6 +14,12 @@ use std::env;
 
 pub mod audio;
 pub mod base;
+pub mod base_interior;
+pub mod dem_cache;
+pub mod head_sliders;
+pub mod machines_and_footprints;
+pub mod map_recipes;
+pub mod refugees;
 pub mod bench;
 pub mod breakable;
 pub mod campaign_bench;
@@ -621,6 +627,7 @@ pub struct Game {
     pub user_data_paths: Option<saves::UserDataPaths>,
     pub relay_session: Option<relay::SaveRelaySession>,
     pub relay_modal: RelayModalState,
+    pub dem_models: std::cell::RefCell<dem_cache::DemModelCache>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -674,7 +681,7 @@ impl Game {
             self_test: None, screenshot: None, frame: 0,
             last_month: Month::Jan, last_funding: 6_000_000,
             event_title: String::new(), event_body: String::new(), event_next: Screen::SituationMap,
-            title_pulse: 0.0, campaign_started: false, game_over: false, won: false,
+            title_pulse: 0.0, campaign_started: bool::default(), game_over: false, won: false,
             pending_final: false,
             first_campaign_done: false,
             roster_scroll: 0,
@@ -697,6 +704,7 @@ impl Game {
             user_data_paths: None,
             relay_session: None,
             relay_modal: RelayModalState::None,
+            dem_models: std::cell::RefCell::new(dem_cache::DemModelCache::new()),
         };
         // Title and demo paths run without a new campaign, so seed from the clock here too.
         g.campaign_seed = clock_seed();
@@ -754,6 +762,7 @@ impl Game {
             "missions_won": self.missions_won,
             "soldiers": self.soldiers.len(),
             "lost_soldiers": self.lost_soldiers.len(),
+            "roster_meta": saves::encode_roster_meta_json(&self.soldiers),
         });
         let env = saves::SaveEnvelope::new(
             slot,
@@ -1059,6 +1068,63 @@ impl Game {
     }
 
     pub fn equip_default(&mut self, idx: usize, underwater: bool) {
+        if idx >= self.soldiers.len() {
+            return;
+        }
+        let sp = self.soldiers[idx].history.species;
+        if sp != refugees::Species::Human {
+            if sp == refugees::Species::Regent {
+                let has_harness = self.bases.iter().any(|b| b.item_count("REGENT HARNESS") > 0)
+                    || self.soldiers[idx].armor == refugees::ARMOR_IDX_REGENT_HARNESS;
+                let s = &mut self.soldiers[idx];
+                s.weapon = refugees::NO_WEAPON_SLOT;
+                s.ammo = 0;
+                s.spare = 0;
+                s.armor = if !underwater && has_harness {
+                    refugees::ARMOR_IDX_REGENT_HARNESS
+                } else {
+                    0
+                };
+                s.has_knife = false;
+                return;
+            }
+            // Freed Tender or Lash: pick best species-legal weapon & species harness when available.
+            let avail = self.available_weapons();
+            let mut best_w = 0usize;
+            let mut best_score = -1i32;
+            for wi in avail {
+                let wd = &self.data.weapons[wi];
+                if underwater && wd.env == Env::Surface {
+                    continue;
+                }
+                if !underwater && wd.env == Env::Underwater {
+                    continue;
+                }
+                if !refugees::can_species_use_weapon(sp, wd.name, wd.cat) {
+                    continue;
+                }
+                let score = self.data.weapon_damage(wd) * 10 + self.data.item(wd.game, wd.item).acc[2] as i32;
+                if score > best_score {
+                    best_score = score;
+                    best_w = wi;
+                }
+            }
+            let (h_name, h_idx) = if sp == refugees::Species::Tender {
+                ("TENDER HARNESS", refugees::ARMOR_IDX_TENDER_HARNESS)
+            } else {
+                ("LASH HARNESS", refugees::ARMOR_IDX_LASH_HARNESS)
+            };
+            let has_harness = self.bases.iter().any(|b| b.item_count(h_name) > 0)
+                || self.soldiers[idx].armor == h_idx;
+            let clip = self.data.clip_size(&self.data.weapons[best_w]);
+            let s = &mut self.soldiers[idx];
+            s.weapon = best_w;
+            s.ammo = clip;
+            s.spare = 2;
+            s.armor = if !underwater && has_harness { h_idx } else { 0 };
+            s.has_knife = false;
+            return;
+        }
         let w = self.best_weapon(underwater);
         let s = &mut self.soldiers[idx];
         s.weapon = w;
@@ -1069,6 +1135,93 @@ impl Game {
         } else if self.missions_won >= 5 { 2 } else if self.missions_won >= 2 { 1 } else { 0 };
         s.armor = armor;
         s.has_knife = true;
+    }
+
+    /// Package 6 (`Wave 26`): frees an unstudied captive from `HoldingBlock` into `RefugeeQuarters`
+    /// and recruits them into the active HEARTH squad after `CONTROL_REMOVAL` is researched.
+    pub fn free_holding_captive(&mut self, base_idx: usize, captive_idx: usize, expected_sp: refugees::Species) -> bool {
+        let has_tech = self
+            .researched_techs
+            .iter()
+            .any(|t| t == refugees::CONTROL_REMOVAL_TECH_ID);
+        let cur_refugees = self
+            .soldiers
+            .iter()
+            .filter(|s| !s.dead && s.history.species != refugees::Species::Human)
+            .count() as i32;
+        let Some(base) = self.bases.get(base_idx) else {
+            return false;
+        };
+        let berths = base.refugee_capacity();
+        let Some(cap) = base.captured_aliens.get(captive_idx) else {
+            return false;
+        };
+        let sp = match refugees::can_free_captive(
+            has_tech,
+            cap.underwater,
+            cap.kind,
+            cap.studied,
+            cur_refugees,
+            berths,
+        ) {
+            Ok(s) if s == expected_sp => s,
+            Ok(s) => s,
+            Err(reason) => {
+                self.toast(reason);
+                return false;
+            }
+        };
+        let _removed = self.bases[base_idx].captured_aliens.remove(captive_idx);
+        let id = self.next_id();
+        let stats = refugees::species_starting_stats(sp);
+        let (init_hp, init_tu) = (stats.health, stats.tu);
+        let look = Look::random(&mut self.fx);
+        let assigned = self.soldiers.iter().filter(|s| s.assigned && !s.dead).count() < 8;
+        let ordinal = cur_refugees + 1;
+        let name = format!("{}-{}", sp.display_name(), ordinal);
+        let mut s = Soldier {
+            id,
+            name: name.clone(),
+            look,
+            stats,
+            rank: 0,
+            missions: 0,
+            kills: 0,
+            history: SoldierHistory {
+                species: sp,
+                ..SoldierHistory::default()
+            },
+            weapon: if sp == refugees::Species::Regent { refugees::NO_WEAPON_SLOT } else { 0 },
+            ammo: 0,
+            spare: 0,
+            armor: 0,
+            hp: init_hp,
+            stun: 0,
+            wounds: 0,
+            dead: false,
+            wounded_days: 0,
+            assigned,
+            grenades: if sp == refugees::Species::Tender { 1 } else { 0 },
+            smoke_grenades: if sp == refugees::Species::Tender { 1 } else { 0 },
+            medkits: if sp == refugees::Species::Tender { 2 } else { 0 },
+            tu: init_tu,
+            has_knife: false,
+            unfed_days: 0,
+        };
+        if sp != refugees::Species::Regent {
+            let idx = self.soldiers.len();
+            self.soldiers.push(s);
+            self.equip_default(idx, false);
+        } else {
+            s.has_knife = false;
+            self.soldiers.push(s);
+        }
+        self.log(
+            format!("FREED {} JOINED THE ROSTER IN REFUGEE QUARTERS.", name),
+            ui::GREEN,
+        );
+        self.toast(format!("{} RECRUITED", name));
+        true
     }
 
     pub fn ready_soldiers(&self) -> usize {
@@ -1102,8 +1255,9 @@ impl Game {
         if self.ready_soldiers() == 0 { self.toast("NO READY SOLDIERS — VISIT THE BASE"); return; }
         let site = self.sites[i].clone();
         let biome = self.data.terrain_at(site.lat, site.lon);
-        let underwater = site.underwater || (self.data.is_water(site.lat, site.lon) && self.water_unlocked);
-        if !self.has_ready_transport(underwater) {
+        let is_base_def = site.kind == SiteKind::BaseDefense;
+        let underwater = !is_base_def && (site.underwater || (self.data.is_water(site.lat, site.lon) && self.water_unlocked));
+        if !is_base_def && !self.has_ready_transport(underwater) {
             self.toast("NO READY TRANSPORT — CRAFT GROUNDED");
             self.log("CANNOT DEPLOY SQUAD — NO OPERATIONAL TRANSPORT CRAFT.", ui::RED);
             return;
@@ -1126,6 +1280,34 @@ impl Game {
             s.history.pre_battle_smoke = s.smoke_grenades;
         }
         tactical::start(self, spec);
+        if is_base_def {
+            let base_idx = self
+                .bases
+                .iter()
+                .position(|b| (b.lat - site.lat).abs() < 0.05 && (b.lon - site.lon).abs() < 0.05)
+                .unwrap_or(self.selected_base);
+            if let Some(base) = self.bases.get(base_idx) {
+                let cells: Vec<base_interior::FacilityCell> = base
+                    .facilities
+                    .iter()
+                    .map(|f| base_interior::FacilityCell {
+                        ftype: f.ftype,
+                        gx: f.x,
+                        gy: f.y,
+                        size: facility_def(f.ftype).size,
+                        days_left: f.days_left,
+                    })
+                    .collect();
+                if let Some(b) = self.battle.as_mut() {
+                    b.apply_base_interior_layout(&cells);
+                }
+            }
+        } else if site.raid && !underwater {
+            let recipe_seed = self.campaign_seed ^ (u64::from(self.battles_started).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            if let Some(b) = self.battle.as_mut() {
+                b.apply_surface_raid_recipe(recipe_seed);
+            }
+        }
     }
 
     pub fn spawn_ufo(&mut self) {
@@ -1756,6 +1938,51 @@ impl Game {
             if let Some(msg) = sab_msg {
                 self.log(msg, ui::RED);
                 self.toast("BASE SABOTAGE DETECTED");
+            } else if !self.bases[b_idx].water
+                && self.bases[b_idx].infection as u32 >= base_interior::INFECTION_ATTACK_THRESHOLD
+            {
+                let (blat, blon, bname) = (
+                    self.bases[b_idx].lat,
+                    self.bases[b_idx].lon,
+                    self.bases[b_idx].name.clone(),
+                );
+                let already = self.sites.iter().any(|s| {
+                    s.kind == SiteKind::BaseDefense
+                        && (s.lat - blat).abs() < 0.05
+                        && (s.lon - blon).abs() < 0.05
+                });
+                let mut probe = Rng::new(
+                    self.campaign_seed
+                        ^ (u64::from(self.days_elapsed) << 16)
+                        ^ (b_idx as u64 + 0xBA5E),
+                );
+                let (_, ev) = base_interior::step_daily_infection(
+                    self.bases[b_idx].infection as u32,
+                    0,
+                    0,
+                    &mut probe,
+                );
+                if !already && ev == base_interior::InfectionEvent::BaseAttack {
+                    let sid = self.next_id();
+                    self.sites.push(Site {
+                        id: sid,
+                        name: format!("{} INTERIOR BREACH", bname),
+                        lat: blat,
+                        lon: blon,
+                        kind: SiteKind::BaseDefense,
+                        underwater: false,
+                        raid: true,
+                        expires: 1440,
+                        aliens: vec![2, 3, 5, 6, 4],
+                        tier: (self.missions_won / 3 + 2).min(5),
+                        reward: 250_000,
+                    });
+                    self.log(
+                        format!("ALERT: {} BREACHED FROM WITHIN — DEFEND THE BASE!", bname),
+                        ui::RED,
+                    );
+                    self.toast("BASE BREACH DETECTED");
+                }
             }
         }
 
@@ -2018,8 +2245,10 @@ impl Game {
             Screen::AssemblyReport => { self.draw_situation_map(); self.draw_assembly_report(); }
             Screen::Dogfight => dogfight::draw(self),
         }
-        vignette();
-        scanlines(0.035);
+        if self.screen != Screen::Tactical || dem_cache::APPLY_LEGACY_TACTICAL_CRT_OVERLAY {
+            vignette();
+            scanlines(0.035);
+        }
         self.draw_relay_modal_if_any();
         if let Some((text, t)) = &self.toast {
             let a = (t / 0.5).clamp(0.0, 1.0);
@@ -2456,8 +2685,20 @@ impl Game {
         draw_rectangle(0.0, 0.0, w, 44.0, Color { r: 0.015, g: 0.035, b: 0.050, a: 0.96 });
         draw_rectangle(0.0, 44.0, w, 1.0, Color { a: 0.5, ..CYAN });
         self.ui.label(14.0, 28.0, 13.0, CYAN, "SITUATION MAP");
-        self.ui.text(140.0, 27.0, 12.0, TEXT, &self.date.pretty());
-        self.ui.text(276.0, 27.0, 12.0, DIM, &self.date.hhmm());
+        let (hdr_date, hdr_hhmm) = if let Some(m) = self.dbg_clock {
+            let ov = format!("{:04}-{:02}-{:02} {}", m.year, m.month, m.day, sky::clock_text(m.minute));
+            (
+                dem_cache::format_situation_header_date(self.date, Some(&ov)),
+                sky::clock_text(m.minute),
+            )
+        } else {
+            (
+                dem_cache::format_situation_header_date(self.date, None),
+                self.date.hhmm(),
+            )
+        };
+        self.ui.text(140.0, 27.0, 12.0, TEXT, &hdr_date);
+        self.ui.text(276.0, 27.0, 12.0, DIM, &hdr_hhmm);
         self.ui.text(330.0, 27.0, 12.0, ui::GREEN, &format!("${}", fmt_money(self.funds)));
         self.ui.text(440.0, 27.0, 11.0, DIM, "SCORE");
         self.ui.text(482.0, 27.0, 12.0, if self.score >= 0 { ui::GREEN } else { ui::RED }, &format!("{}", self.score));
