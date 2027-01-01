@@ -1,0 +1,629 @@
+{
+  "schema_version": 1,
+  "format": "DEM1",
+  "dem_version": 1,
+  "anim_hz": 24.0,
+  "expected_unit_count": 11,
+  "exported_unit_count": 11,
+  "missing_scripts": [],
+  "units": [
+    {
+      "magic": "DEM1",
+      "version": 1,
+      "flags": 1,
+      "is_skinned": true,
+      "footprint": [
+        1,
+        1
+      ],
+      "scale_id": "regent",
+      "aabb_min": [
+        -0.9005,
+        -0.0,
+        -0.9005
+      ],
+      "aabb_max": [
+        0.9005,
+        3.6,
+        0.9005
+      ],
+      "size_m": [
+        1.801,
+        3.6,
+        1.801
+      ],
+      "lod0_first": 0,
+      "lod0_index_count": 86670,
+      "lod1_first": 86670,
+      "lod1_index_count": 43335,
+      "vertex_count": 15106,
+      "index_count": 130005,
+      "triangle_count": 43335,
+      "bone_count": 40,
+      "clip_count": 5,
+      "clips": [
+        "idle",
+        "move",
+        "attack",
+        "hit",
+        "death"
+      ],
+      "clip_frames": {
+        "idle": 24,
+        "move": 18,
+        "attack": 16,
+        "hit": 10,
+        "death": 20
+      },
+      "size_bytes": 1035406,
+      "unit": "regent",
+      "dem_file": "regent.dem",
+      "source_script": "source_assets/blender/creatures/regent/build.py",
+      "kind": "creature",
+      "floating": false,
+      "joint_blend_radius": 0.08
+    },
+    {
+      "magic": "DEM1",
+      "version": 1,
+      "flags": 1,
+      "is_skinned": true,
+      "footprint": [
+        1,
+        1
+      ],
+      "scale_id": "tender",
+      "aabb_min": [
+        -0.2296,
+        0.0021,
+        -0.1212
+      ],
+      "aabb_max": [
+        0.1846,
+        1.1025,
+        0.4218
+      ],
+      "size_m": [
+        0.4142,
+        1.1005,
+        0.5429
+      ],
+      "lod0_first": 0,
+      "lod0_index_count": 107508,
+      "lod1_first": 107508,
+      "lod1_index_count": 53754,
+      "vertex_count": 19326,
+      "index_count": 161262,
+      "triangle_count": 53754,
+      "bone_count": 40,
+      "clip_count": 5,
+      "clips": [
+        "idle",
+        "move",
+        "attack",
+        "hit",
+        "death"
+      ],
+      "clip_frames": {
+        "idle": 24,
+        "move": 18,
+        "attack": 16,
+        "hit": 10,
+        "death": 20
+      },
+      "size_bytes": 1266720,
+      "unit": "tender",
+      "dem_file": "tender.dem",
+      "source_script": "source_assets/blender/creatures/tender/build.py",
+      "kind": "creature",
+      "floating": false,
+      "joint_blend_radius": 0.08
+    },
+    {
+      "magic": "DEM1",
+      "version": 1,
+      "flags": 1,
+      "is_skinned": true,
+      "footprint": [
+        1,
+        2
+      ],
+      "scale_id": "lash",
+      "aabb_min": [
+        -0.95,
+        -0.0,
+        -1.9891
+      ],
+      "aabb_max": [
+        0.95,
+        1.7,
+        3.146
+      ],
+      "size_m": [
+        1.9,
+        1.7,
+        5.1351
+      ],
+      "lod0_first": 0,
+      "lod0_index_count": 91350,
+      "lod1_first": 91350,
+      "lod1_index_count": 45675,
+      "vertex_count": 24915,
+      "index_count": 137025,
+      "triangle_count": 45675,
+      "bone_count": 40,
+      "clip_count": 5,
+      "clips": [
+        "idle",
+        "move",
+        "attack",
+        "hit",
+        "death"
+      ],
+      "clip_frames": {
+        "idle": 24,
+        "move": 18,
+        "attack": 16,
+        "hit": 10,
+        "death": 20
+      },
+      "size_bytes": 1441806,
+      "unit": "lash",
+      "dem_file": "lash.dem",
+      "source_script": "source_assets/blender/creatures/lash/build.py",
+      "kind": "creature",
+      "floating": false,
+      "joint_blend_radius": 0.08
+    },
+    {
+      "magic": "DEM1",
+      "version": 1,
+      "flags": 1,
+      "is_skinned": true,
+      "footprint": [
+        1,
+        5
+      ],
+      "scale_id": "gorger",
+      "aabb_min": [
+        -0.8976,
+        -0.002,
+        -4.9926
+      ],
+      "aabb_max": [
+        0.9513,
+        1.5341,
+        4.9926
+      ],
+      "size_m": [
+        1.8488,
+        1.5361,
+        9.9852
+      ],
+      "lod0_first": 0,
+      "lod0_index_count": 88596,
+      "lod1_first": 88596,
+      "lod1_index_count": 44298,
+      "vertex_count": 25585,
+      "index_count": 132894,
+      "triangle_count": 44298,
+      "bone_count": 40,
+      "clip_count": 5,
+      "clips": [
+        "idle",
+        "move",
+        "attack",
+        "hit",
+        "death"
+      ],
+      "clip_frames": {
+        "idle": 24,
+        "move": 18,
+        "attack": 16,
+        "hit": 10,
+        "death": 20
+      },
+      "size_bytes": 1460344,
+      "unit": "gorger",
+      "dem_file": "gorger.dem",
+      "source_script": "source_assets/blender/creatures/gorger/build.py",
+      "kind": "creature",
+      "floating": false,
+      "joint_blend_radius": 0.08
+    },
+    {
+      "magic": "DEM1",
+      "version": 1,
+      "flags": 1,
+      "is_skinned": true,
+      "footprint": [
+        1,
+        1
+      ],
+      "scale_id": "kite",
+      "aabb_min": [
+        -0.8906,
+        4.6778,
+        -1.4376
+      ],
+      "aabb_max": [
+        0.9008,
+        6.301,
+        0.7501
+      ],
+      "size_m": [
+        1.7914,
+        1.6232,
+        2.1877
+      ],
+      "lod0_first": 0,
+      "lod0_index_count": 88209,
+      "lod1_first": 88209,
+      "lod1_index_count": 44106,
+      "vertex_count": 16205,
+      "index_count": 132315,
+      "triangle_count": 44105,
+      "bone_count": 25,
+      "clip_count": 5,
+      "clips": [
+        "idle",
+        "move",
+        "attack",
+        "hit",
+        "death"
+      ],
+      "clip_frames": {
+        "idle": 24,
+        "move": 18,
+        "attack": 16,
+        "hit": 10,
+        "death": 20
+      },
+      "size_bytes": 1019891,
+      "unit": "kite",
+      "dem_file": "kite.dem",
+      "source_script": "source_assets/blender/creatures/kite/build.py",
+      "kind": "creature",
+      "floating": true,
+      "joint_blend_radius": 0.08
+    },
+    {
+      "magic": "DEM1",
+      "version": 1,
+      "flags": 1,
+      "is_skinned": true,
+      "footprint": [
+        1,
+        1
+      ],
+      "scale_id": "bloat",
+      "aabb_min": [
+        -0.7587,
+        0.4337,
+        -0.7429
+      ],
+      "aabb_max": [
+        0.7419,
+        2.904,
+        0.767
+      ],
+      "size_m": [
+        1.5006,
+        2.4703,
+        1.51
+      ],
+      "lod0_first": 0,
+      "lod0_index_count": 103800,
+      "lod1_first": 103800,
+      "lod1_index_count": 51900,
+      "vertex_count": 23670,
+      "index_count": 155700,
+      "triangle_count": 51900,
+      "bone_count": 15,
+      "clip_count": 5,
+      "clips": [
+        "idle",
+        "move",
+        "attack",
+        "hit",
+        "death"
+      ],
+      "clip_frames": {
+        "idle": 24,
+        "move": 18,
+        "attack": 16,
+        "hit": 10,
+        "death": 20
+      },
+      "size_bytes": 1322531,
+      "unit": "bloat",
+      "dem_file": "bloat.dem",
+      "source_script": "source_assets/blender/creatures/bloat/build.py",
+      "kind": "creature",
+      "floating": true,
+      "joint_blend_radius": 0.08
+    },
+    {
+      "magic": "DEM1",
+      "version": 1,
+      "flags": 1,
+      "is_skinned": true,
+      "footprint": [
+        2,
+        2
+      ],
+      "scale_id": "maul",
+      "aabb_min": [
+        -1.8,
+        0.0,
+        -1.9
+      ],
+      "aabb_max": [
+        1.8,
+        4.4226,
+        1.9
+      ],
+      "size_m": [
+        3.6,
+        4.4226,
+        3.8
+      ],
+      "lod0_first": 0,
+      "lod0_index_count": 70632,
+      "lod1_first": 70632,
+      "lod1_index_count": 35316,
+      "vertex_count": 50575,
+      "index_count": 105948,
+      "triangle_count": 35316,
+      "bone_count": 28,
+      "clip_count": 5,
+      "clips": [
+        "idle",
+        "move",
+        "attack",
+        "hit",
+        "death"
+      ],
+      "clip_frames": {
+        "idle": 24,
+        "move": 18,
+        "attack": 16,
+        "hit": 10,
+        "death": 20
+      },
+      "size_bytes": 2354776,
+      "unit": "maul",
+      "dem_file": "maul.dem",
+      "source_script": "source_assets/blender/creatures/maul/build.py",
+      "kind": "creature",
+      "floating": false,
+      "joint_blend_radius": 0.08
+    },
+    {
+      "magic": "DEM1",
+      "version": 1,
+      "flags": 1,
+      "is_skinned": true,
+      "footprint": [
+        1,
+        1
+      ],
+      "scale_id": "cinder",
+      "aabb_min": [
+        -0.5296,
+        -0.0072,
+        -1.1996
+      ],
+      "aabb_max": [
+        0.8659,
+        0.7105,
+        0.5325
+      ],
+      "size_m": [
+        1.3956,
+        0.7177,
+        1.7321
+      ],
+      "lod0_first": 0,
+      "lod0_index_count": 8178,
+      "lod1_first": 8178,
+      "lod1_index_count": 4089,
+      "vertex_count": 3188,
+      "index_count": 12267,
+      "triangle_count": 4089,
+      "bone_count": 7,
+      "clip_count": 5,
+      "clips": [
+        "idle",
+        "move",
+        "attack",
+        "hit",
+        "death"
+      ],
+      "clip_frames": {
+        "idle": 24,
+        "move": 18,
+        "attack": 16,
+        "hit": 10,
+        "death": 20
+      },
+      "size_bytes": 182201,
+      "unit": "cinder",
+      "dem_file": "cinder.dem",
+      "source_script": "source_assets/blender/creatures/cinder/build.py",
+      "kind": "creature",
+      "floating": false,
+      "joint_blend_radius": 0.08
+    },
+    {
+      "magic": "DEM1",
+      "version": 1,
+      "flags": 1,
+      "is_skinned": true,
+      "footprint": [
+        1,
+        1
+      ],
+      "scale_id": "taker",
+      "aabb_min": [
+        -0.6483,
+        1.0013,
+        -0.7011
+      ],
+      "aabb_max": [
+        0.7012,
+        2.182,
+        0.5364
+      ],
+      "size_m": [
+        1.3495,
+        1.1807,
+        1.2375
+      ],
+      "lod0_first": 0,
+      "lod0_index_count": 7920,
+      "lod1_first": 7920,
+      "lod1_index_count": 3960,
+      "vertex_count": 4632,
+      "index_count": 11880,
+      "triangle_count": 3960,
+      "bone_count": 17,
+      "clip_count": 5,
+      "clips": [
+        "idle",
+        "move",
+        "attack",
+        "hit",
+        "death"
+      ],
+      "clip_frames": {
+        "idle": 24,
+        "move": 18,
+        "attack": 16,
+        "hit": 10,
+        "death": 20
+      },
+      "size_bytes": 281917,
+      "unit": "taker",
+      "dem_file": "taker.dem",
+      "source_script": "source_assets/blender/creatures/taker/build.py",
+      "kind": "creature",
+      "floating": true,
+      "joint_blend_radius": 0.0
+    },
+    {
+      "magic": "DEM1",
+      "version": 1,
+      "flags": 1,
+      "is_skinned": true,
+      "footprint": [
+        2,
+        2
+      ],
+      "scale_id": "builder",
+      "aabb_min": [
+        -1.8,
+        0.0,
+        -1.5588
+      ],
+      "aabb_max": [
+        1.8,
+        1.8247,
+        1.5588
+      ],
+      "size_m": [
+        3.6,
+        1.8247,
+        3.1177
+      ],
+      "lod0_first": 0,
+      "lod0_index_count": 40176,
+      "lod1_first": 40176,
+      "lod1_index_count": 20088,
+      "vertex_count": 17634,
+      "index_count": 60264,
+      "triangle_count": 20088,
+      "bone_count": 23,
+      "clip_count": 5,
+      "clips": [
+        "idle",
+        "move",
+        "attack",
+        "hit",
+        "death"
+      ],
+      "clip_frames": {
+        "idle": 24,
+        "move": 18,
+        "attack": 16,
+        "hit": 10,
+        "death": 20
+      },
+      "size_bytes": 924403,
+      "unit": "builder",
+      "dem_file": "builder.dem",
+      "source_script": "source_assets/blender/creatures/builder/build.py",
+      "kind": "creature",
+      "floating": false,
+      "joint_blend_radius": 0.0
+    },
+    {
+      "magic": "DEM1",
+      "version": 1,
+      "flags": 1,
+      "is_skinned": true,
+      "footprint": [
+        1,
+        1
+      ],
+      "scale_id": "soldier",
+      "aabb_min": [
+        -0.3736,
+        -0.0,
+        -0.2469
+      ],
+      "aabb_max": [
+        0.3731,
+        1.8,
+        0.2234
+      ],
+      "size_m": [
+        0.7467,
+        1.8,
+        0.4704
+      ],
+      "lod0_first": 0,
+      "lod0_index_count": 45393,
+      "lod1_first": 45393,
+      "lod1_index_count": 22698,
+      "vertex_count": 8149,
+      "index_count": 68091,
+      "triangle_count": 22697,
+      "bone_count": 16,
+      "clip_count": 6,
+      "clips": [
+        "idle",
+        "run",
+        "kneel",
+        "aim",
+        "hit",
+        "death"
+      ],
+      "clip_frames": {
+        "idle": 24,
+        "run": 16,
+        "kneel": 14,
+        "aim": 12,
+        "hit": 10,
+        "death": 20
+      },
+      "size_bytes": 536918,
+      "unit": "soldier",
+      "dem_file": "soldier.dem",
+      "source_script": "source_assets/blender/soldier/body_kit/build.py",
+      "kind": "soldier",
+      "floating": false,
+      "joint_blend_radius": 0.08
+    }
+  ]
+}

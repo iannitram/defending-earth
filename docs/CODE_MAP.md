@@ -108,12 +108,14 @@ Defending Earth/
   assets/               shipped files: earth_albedo/data/lights.png, fonts
                         (ui.ttf, ui_bold.ttf), selftest.json,
                         ground/*.png (5 packed Poly Haven grains), sky/looks.txt
-  source_assets/        originals and bake scripts: blender/ (sky/make_looks.py,
-                        creatures/<name>/ first models: build.py, render.py,
-                        model.blend, sheet.md, rounds.md, size.json,
-                        renders/contact.png; VERDICTS.md), scale/ (the scale
-                        sheet: scale_sheet.json, scale_lib.py, size_chart.py),
-                        polyhaven/ (make_ground.py), nasa_black_marble/
+  source_assets/        originals and bake scripts: blender/ (export_dem.py,
+                        rig_lib.py, sky/, creatures/<name>/ all 10 surface
+                        creatures + rig_all.py + rig_manifest.json,
+                        soldier/{head,portraits,dress,body_kit}/; VERDICTS.md),
+                        mpfb2_cc0/ (SOURCE.md for CC0 MPFB2 v2.0.18 mesh/targets),
+                        ribbons/ (ribbons.json, build.py), scale/ (scale_sheet.json,
+                        scale_lib.py, check_sizes.py, size_report.md),
+                        polyhaven/ (make_ground.py, skies/SOURCE.md), nasa_black_marble/
   docs/                 the five documents above, this file, HANDOFF.md (what
                         the next session does), briefs/ (the design job briefs),
                         lore_refs/ (user's pictures)

@@ -30,7 +30,7 @@ SHEET_PATH = os.path.join(HERE, "scale_sheet.json")
 # in the game, so they live here and not in the sheet.
 # ---------------------------------------------------------------------------
 RENDER_SIZE = (1600, 900)
-RENDER_SAMPLES = 64
+RENDER_SAMPLES = int(os.environ.get("DE_RENDER_SAMPLES", "64"))
 SOIL_HEX = "#6b5f4e"
 SUN_ELEVATION_DEG = 38.0
 # The model faces -Y. Seen from the front, the sun stands to the left: it sits
@@ -210,7 +210,7 @@ def reset_scene():
     r = sc.render
     r.engine = "CYCLES"
     r.resolution_x, r.resolution_y = RENDER_SIZE
-    r.resolution_percentage = 100
+    r.resolution_percentage = int(os.environ.get("DE_RENDER_PCT", "100"))
     r.film_transparent = False
     r.image_settings.file_format = "PNG"
     r.image_settings.color_mode = "RGB"
@@ -743,15 +743,16 @@ def contact_sheet(paths, out_path, columns=3, cell_width=640):
     out.file_format = "PNG"
     out.save()
     bpy.data.images.remove(out)
-    # Names: drawn with Blender's own font straight into the saved picture.
-    buf = imbuf.load(out_path)
-    with blf.bind_imbuf(0, buf):
-        blf.size(0, 19)
-        blf.color(0, 0.88, 0.88, 0.88, 1.0)
-        for x, y, text in spots:
-            blf.position(0, x, y, 0)
-            blf.draw_buffer(0, text)
-    imbuf.write(buf, filepath=out_path)
+    # Names: drawn with Blender's own font straight into the saved picture (Blender 5.0+).
+    if hasattr(blf, "bind_imbuf"):
+        buf = imbuf.load(out_path)
+        with blf.bind_imbuf(0, buf):
+            blf.size(0, 19)
+            blf.color(0, 0.88, 0.88, 0.88, 1.0)
+            for x, y, text in spots:
+                blf.position(0, x, y, 0)
+                blf.draw_buffer(0, text)
+        imbuf.write(buf, filepath=out_path)
     return out_path
 
 

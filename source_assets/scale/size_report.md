@@ -15,6 +15,7 @@ Result: **PASS** (square size `2.0 m`, triangle limit `40,000`, height allowance
 | Thing   | File                                                      | Footprint        | Width x depth   | Height         | Triangles | Status                  |
 | ------- | --------------------------------------------------------- | ---------------- | --------------- | -------------- | --------- | ----------------------- |
 | bloat   | source_assets/blender/creatures/bloat/size.json           | 1x1 (2.0x2.0 m)  | 1.501 x 1.510 m | 2.470 m (n/a)  | 35,148    | PASS                    |
+| builder | source_assets/blender/creatures/builder/size.json         | 2x2 (4.0x4.0 m)  | 3.600 x 3.118 m | 1.825 m (n/a)  | 13,392    | PASS                    |
 | cinder  | source_assets/blender/creatures/cinder/size.json          | 1x1 (2.0x2.0 m)  | 1.143 x 1.173 m | 1.049 m (n/a)  | 3,748     | PASS                    |
 | cinder  | source_assets/blender/creatures/cinder/size_large.json    | 1x1 (2.0x2.0 m)  | 1.143 x 1.173 m | 1.049 m (n/a)  | 3,748     | PASS                    |
 | cinder  | source_assets/blender/creatures/cinder/size_middle.json   | 1x1 (2.0x2.0 m)  | 0.668 x 0.721 m | 0.718 m (n/a)  | 2,726     | PASS                    |
@@ -26,7 +27,6 @@ Result: **PASS** (square size `2.0 m`, triangle limit `40,000`, height allowance
 | lash    | source_assets/blender/creatures/lash/size.json            | 1x2 (2.0x4.0 m)  | 1.900 x 5.135 m | 1.700 / 1.70 m | 30,730    | PASS (allowed overhang) |
 | maul    | source_assets/blender/creatures/maul/size.json            | 2x2 (4.0x4.0 m)  | 3.600 x 3.800 m | 3.496 / 3.50 m | 23,544    | PASS                    |
 | regent  | source_assets/blender/creatures/regent/size.json          | 1x1 (2.0x2.0 m)  | 1.801 x 1.801 m | 3.600 / 3.60 m | 30,330    | PASS                    |
+| taker   | source_assets/blender/creatures/taker/size.json           | 1x1 (2.0x2.0 m)  | 1.349 x 1.238 m | 1.181 m (n/a)  | 2,640     | PASS                    |
 | tender  | source_assets/blender/creatures/tender/size.json          | 1x1 (2.0x2.0 m)  | 0.414 x 0.543 m | 1.100 / 1.10 m | 36,172    | PASS                    |
-| soldier | -                                                         | 1x1 (2.0x2.0 m)  | -               | - / 1.80 m     | -         | not modelled yet        |
-| taker   | -                                                         | 1x1 (2.0x2.0 m)  | -               | -              | -         | not modelled yet        |
-| builder | -                                                         | 2x2 (4.0x4.0 m)  | -               | -              | -         | not modelled yet        |
+| soldier | source_assets/blender/soldier/body_kit/size.json          | 1x1 (2.0x2.0 m)  | 0.747 x 0.470 m | 1.800 / 1.80 m | 15,131    | PASS                    |

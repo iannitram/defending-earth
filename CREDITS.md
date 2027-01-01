@@ -37,6 +37,15 @@ sound are generated at runtime by the Rust/macroquad code in `src/`.
   and from the three CC0 Poly Haven sky photographs above for overcast, storm
   and night.
 
+## Human base mesh
+
+* **MakeHuman / MPFB2 CC0 base mesh and morph targets** (`makehumancommunity/mpfb2`,
+  release `v2.0.18`, data directories `3dobjs/`, `targets/`, and `mesh_metadata/`
+  only; no GPL Python add-on code is copied or shipped) — released under **CC0 1.0
+  Universal** by the MakeHuman team and used in `source_assets/blender/soldier/` to
+  build the soldier body, 26-slider head rig, 6-stage worn portraits, and service
+  dress uniform. See `source_assets/mpfb2_cc0/SOURCE.md`.
+
 ## Fonts
 
 * `assets/ui.ttf` and `assets/ui_bold.ttf` are DejaVu Sans and DejaVu Sans Bold.

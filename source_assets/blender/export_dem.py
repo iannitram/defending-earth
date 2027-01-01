@@ -21,12 +21,14 @@ import struct
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 try:
     import bpy  # type: ignore
+    from mathutils import Matrix  # type: ignore
 except ImportError:
     bpy = None
+    Matrix = None
 
 DEM_MAGIC = b"DEM1"
 DEM_VERSION = 1
@@ -69,6 +71,40 @@ def encode_ascii_fixed(text: str, size: int) -> bytes:
     if len(raw) > size or any(b < 0x20 or b > 0x7E for b in raw):
         raise ValueError(f"Invalid fixed ASCII ({size}B): {text!r}")
     return raw + b"\x00" * (size - len(raw))
+
+
+def normalize_weights_u8(
+    bone_weight_pairs: Sequence[Tuple[int, float]],
+    bone_count: int,
+) -> Tuple[Tuple[int, int, int, int], Tuple[int, int, int, int]]:
+    """Quantizes up to 4 bone influences to normalized `u8` lanes summing to exact `255` (`252..=256`)."""
+    merged: Dict[int, float] = {}
+    for bi, w in bone_weight_pairs:
+        if 0 <= bi < bone_count and math.isfinite(w) and w > 1e-6:
+            merged[bi] = merged.get(bi, 0.0) + float(w)
+    if not merged:
+        return (0, 0, 0, 0), (255, 0, 0, 0)
+
+    top = sorted(merged.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
+    total = sum(w for _, w in top)
+    if total <= 1e-8:
+        return (top[0][0], 0, 0, 0), (255, 0, 0, 0)
+
+    raw_w = [max(0, min(255, int(round(255.0 * w / total)))) for _, w in top]
+    # Keep only non-zero lanes so zero-weight lanes always have joint=0 cleanly
+    active = [(bi, qw) for (bi, _), qw in zip(top, raw_w) if qw > 0]
+    if not active:
+        return (top[0][0], 0, 0, 0), (255, 0, 0, 0)
+
+    diff = 255 - sum(qw for _, qw in active)
+    active[0] = (active[0][0], max(1, min(255, active[0][1] + diff)))
+
+    joints = [0, 0, 0, 0]
+    weights = [0, 0, 0, 0]
+    for lane, (bi, qw) in enumerate(active[:4]):
+        joints[lane] = int(bi)
+        weights[lane] = int(qw)
+    return (joints[0], joints[1], joints[2], joints[3]), (weights[0], weights[1], weights[2], weights[3])
 
 
 IDENTITY_3X4: Tuple[float, ...] = (
@@ -201,6 +237,336 @@ class DemAsset:
         return b"".join(chunks)
 
 
+def _lin_to_srgb_u8(c: float) -> int:
+    c = max(0.0, min(1.0, float(c)))
+    s = 12.92 * c if c <= 0.0031308 else 1.055 * (c ** (1.0 / 2.4)) - 0.055
+    return max(0, min(255, int(round(s * 255.0))))
+
+
+def _extract_blender_material_props(mat) -> Tuple[Tuple[int, int, int, int], int, int]:
+    """Extracts `(srgb_rgba_u8, mat_id, emissive_gain_u16)` from a Blender Principled BSDF material."""
+    if mat is None:
+        return (196, 196, 196, 255), 0, 0
+    rgb_lin = [0.5, 0.5, 0.5]
+    metallic = 0.0
+    roughness = 0.7
+    em_col = [0.0, 0.0, 0.0]
+    em_str = 0.0
+
+    if getattr(mat, "use_nodes", False) and mat.node_tree is not None:
+        bsdf = next((n for n in mat.node_tree.nodes if n.bl_idname == "ShaderNodeBsdfPrincipled"), None)
+        if bsdf is not None:
+            bc = bsdf.inputs.get("Base Color")
+            if bc is not None:
+                if bc.is_linked and bc.links:
+                    from_node = bc.links[0].from_node
+                    if from_node.bl_idname == "ShaderNodeMix":
+                        ia = next((s for s in from_node.inputs if s.name == "A" and s.type == "RGBA"), None)
+                        ib = next((s for s in from_node.inputs if s.name == "B" and s.type == "RGBA"), None)
+                        if ia is not None and ib is not None and not ia.is_linked and not ib.is_linked:
+                            rgb_lin = [0.5 * (ia.default_value[k] + ib.default_value[k]) for k in range(3)]
+                        elif ib is not None and not ib.is_linked:
+                            rgb_lin = [ib.default_value[k] for k in range(3)]
+                    else:
+                        rgb_lin = [bc.default_value[0], bc.default_value[1], bc.default_value[2]]
+                else:
+                    rgb_lin = [bc.default_value[0], bc.default_value[1], bc.default_value[2]]
+            if "Metallic" in bsdf.inputs and not bsdf.inputs["Metallic"].is_linked:
+                metallic = float(bsdf.inputs["Metallic"].default_value)
+            if "Roughness" in bsdf.inputs and not bsdf.inputs["Roughness"].is_linked:
+                roughness = float(bsdf.inputs["Roughness"].default_value)
+            if "Emission Color" in bsdf.inputs:
+                ec = bsdf.inputs["Emission Color"].default_value
+                em_col = [float(ec[0]), float(ec[1]), float(ec[2])]
+            if "Emission Strength" in bsdf.inputs:
+                es = bsdf.inputs["Emission Strength"]
+                em_str = 1.25 if es.is_linked else float(es.default_value)
+    else:
+        dc = getattr(mat, "diffuse_color", (0.5, 0.5, 0.5, 1.0))
+        rgb_lin = [float(dc[0]), float(dc[1]), float(dc[2])]
+
+    gain_u16 = 0
+    if em_str > 0.05 and max(em_col) > 0.01:
+        rgb_lin = [max(rgb_lin[k], em_col[k]) for k in range(3)]
+        gain_u16 = max(32, min(4096, int(round(min(16.0, em_str) * 256.0))))
+
+    rgba = (_lin_to_srgb_u8(rgb_lin[0]), _lin_to_srgb_u8(rgb_lin[1]), _lin_to_srgb_u8(rgb_lin[2]), 255)
+    mat_id = 2 if metallic >= 0.5 else (1 if roughness <= 0.42 else 0)
+    return rgba, mat_id, gain_u16
+
+
+def blender_to_game_mat3x4(m_bl: "Matrix") -> Tuple[float, ...]:
+    """Conjugates a Blender Z-up (`-Y` forward) 4x4 affine transform into game Y-up (`+Z` forward) `3x4`."""
+    c_mat = Matrix((
+        (1.0, 0.0, 0.0, 0.0),
+        (0.0, 0.0, 1.0, 0.0),
+        (0.0, -1.0, 0.0, 0.0),
+        (0.0, 0.0, 0.0, 1.0),
+    ))
+    c_inv = Matrix((
+        (1.0, 0.0, 0.0, 0.0),
+        (0.0, 0.0, -1.0, 0.0),
+        (0.0, 1.0, 0.0, 0.0),
+        (0.0, 0.0, 0.0, 1.0),
+    ))
+    g = c_mat @ m_bl @ c_inv
+    return (
+        float(g[0][0]), float(g[0][1]), float(g[0][2]), float(g[0][3]),
+        float(g[1][0]), float(g[1][1]), float(g[1][2]), float(g[1][3]),
+        float(g[2][0]), float(g[2][1]), float(g[2][2]), float(g[2][3]),
+    )
+
+
+def _topological_bone_order(arm_obj) -> List[str]:
+    """Returns armature bone names in strict parent-before-child topological DAG order (`<= 48`)."""
+    bones = list(arm_obj.data.bones)
+    ordered: List[str] = []
+    visited = set()
+
+    def visit(b):
+        if b.name in visited:
+            return
+        if b.parent is not None:
+            visit(b.parent)
+        visited.add(b.name)
+        ordered.append(b.name)
+
+    for b in bones:
+        if b.parent is None:
+            visit(b)
+    for b in bones:
+        visit(b)
+    if len(ordered) > DEM_MAX_BONES:
+        raise ValueError(f"Armature {arm_obj.name!r} has {len(ordered)} bones > DEM_MAX_BONES={DEM_MAX_BONES}")
+    return ordered
+
+
+def _collect_indexed_mesh(
+    eval_obj,
+    world_xf: "Matrix",
+    bone_name_to_idx: Optional[Dict[str, int]],
+    orig_vgroups,
+    base_vert_offset: int = 0,
+) -> Tuple[List[StaticVert], List[SkinnedVert], List[int], List[float], List[float], List[float]]:
+    """Extracts deduplicated indexed vertices (with optional 4-lane bone weights) from an evaluated object."""
+    mesh = eval_obj.to_mesh()
+    mesh.calc_loop_triangles()
+    uv_layer = mesh.uv_layers.active.data if mesh.uv_layers.active else None
+
+    mat_cache: Dict[int, Tuple[Tuple[int, int, int, int], int, int]] = {}
+    for mi, slot_mat in enumerate(mesh.materials):
+        mat_cache[mi] = _extract_blender_material_props(slot_mat)
+    if not mat_cache:
+        mat_cache[0] = ((196, 196, 196, 255), 0, 0)
+
+    vg_idx_to_bone: Dict[int, int] = {}
+    bone_count = len(bone_name_to_idx) if bone_name_to_idx else 0
+    if bone_name_to_idx and orig_vgroups is not None:
+        for vg in orig_vgroups:
+            if vg.name in bone_name_to_idx:
+                vg_idx_to_bone[vg.index] = bone_name_to_idx[vg.name]
+
+    vert_skin_cache: Dict[int, Tuple[Tuple[int, int, int, int], Tuple[int, int, int, int]]] = {}
+    if bone_count > 0:
+        for vi, mv in enumerate(mesh.vertices):
+            pairs = [(vg_idx_to_bone[g.group], float(g.weight)) for g in mv.groups if g.group in vg_idx_to_bone]
+            vert_skin_cache[vi] = normalize_weights_u8(pairs, bone_count)
+
+    rot_xf = world_xf.to_3x3()
+    sverts_static: List[StaticVert] = []
+    sverts_skinned: List[SkinnedVert] = []
+    indices: List[int] = []
+    dedup: Dict[Tuple, int] = {}
+    xs: List[float] = []
+    ys: List[float] = []
+    zs: List[float] = []
+
+    for tri in mesh.loop_triangles:
+        rgba, mat_id, gain = mat_cache.get(tri.material_index, mat_cache[0])
+        for li in tri.loops:
+            loop = mesh.loops[li]
+            vi = loop.vertex_index
+            co_w = world_xf @ mesh.vertices[vi].co
+            no_w = (rot_xf @ loop.normal).normalized()
+            px, py, pz = float(co_w.x), float(co_w.z), float(-co_w.y)
+            nx, ny, nz = float(no_w.x), float(no_w.z), float(-no_w.y)
+            qn = quantize_normal(nx, ny, nz, 1)
+            u, v = (float(uv_layer[li].uv.x), float(uv_layer[li].uv.y)) if uv_layer else (0.0, 0.0)
+            quv = quantize_uv(u, v)
+            key = (vi, qn, quv, mat_id, rgba, gain)
+            idx = dedup.get(key)
+            if idx is None:
+                idx = base_vert_offset + (len(sverts_skinned) if bone_count > 0 else len(sverts_static))
+                dedup[key] = idx
+                xs.append(px)
+                ys.append(py)
+                zs.append(pz)
+                sv_base = StaticVert(
+                    pos=(px, py, pz),
+                    normal_i8=qn,
+                    uv=quv,
+                    ao=240,
+                    mat=mat_id,
+                    tint_mask=0,
+                    color_rgba=rgba,
+                    emissive_gain_u16=gain,
+                )
+                if bone_count > 0:
+                    j4, w4 = vert_skin_cache.get(vi, ((0, 0, 0, 0), (255, 0, 0, 0)))
+                    sverts_skinned.append(SkinnedVert(base=sv_base, joints=j4, weights=w4))
+                else:
+                    sverts_static.append(sv_base)
+            indices.append(idx)
+
+    eval_obj.to_mesh_clear()
+    return sverts_static, sverts_skinned, indices, xs, ys, zs
+
+
+def bake_armature_clips(
+    arm_obj,
+    bone_names: Sequence[str],
+    clip_specs: Sequence[Tuple[str, int, int]],
+) -> List[ClipRec]:
+    """Samples `24 Hz` pose frames across `(clip_name, frame_start, frame_count)`."""
+    if bpy is None:
+        raise RuntimeError("Blender bpy required")
+    sc = bpy.context.scene
+    arm_mw = arm_obj.matrix_world.copy()
+    rest_world_inv: List[Matrix] = [
+        (arm_mw @ arm_obj.data.bones[bname].matrix_local).inverted_safe()
+        for bname in bone_names
+    ]
+
+    clips: List[ClipRec] = []
+    saved_frame = sc.frame_current
+    for cname, f_start, f_count in clip_specs:
+        frames: List[Tuple[float, ...]] = []
+        for fi in range(f_count):
+            sc.frame_set(f_start + fi)
+            bpy.context.view_layer.update()
+            cur_arm_mw = arm_obj.matrix_world
+            for bi, bname in enumerate(bone_names):
+                pb = arm_obj.pose.bones[bname]
+                m_pose = cur_arm_mw @ pb.matrix
+                m_delta_bl = m_pose @ rest_world_inv[bi]
+                frames.append(blender_to_game_mat3x4(m_delta_bl))
+        clips.append(ClipRec(name=cname, frame_count=f_count, bone_frames=frames))
+    sc.frame_set(saved_frame)
+    bpy.context.view_layer.update()
+    return clips
+
+
+def export_blender_object_to_dem(
+    obj_name: str,
+    out_path: Path,
+    scale_id: str,
+    footprint: Tuple[int, int] = (1, 1),
+    lod1_obj_name: Optional[str] = None,
+    armature_name: Optional[str] = None,
+    clip_specs: Optional[Sequence[Tuple[str, int, int]]] = None,
+    prebaked_clips: Optional[List[ClipRec]] = None,
+) -> bytes:
+    """Exports a Blender mesh object (with optional Armature skinning, LOD1, and 24 Hz clips) into `DEM1` v1."""
+    if bpy is None:
+        raise RuntimeError("Blender `bpy` module is not available; use --write-sample or run inside Blender.")
+    obj = bpy.data.objects[obj_name]
+    arm_obj = bpy.data.objects[armature_name] if armature_name and armature_name in bpy.data.objects else None
+    if arm_obj is None:
+        for mod in obj.modifiers:
+            if mod.type == "ARMATURE" and mod.object is not None:
+                arm_obj = mod.object
+                break
+
+    bones: List[BoneRec] = []
+    bone_name_to_idx: Optional[Dict[str, int]] = None
+    bone_names: List[str] = []
+    arm_mod_states: List[Tuple[object, bool, bool]] = []
+    if arm_obj is not None:
+        bone_names = _topological_bone_order(arm_obj)
+        bone_name_to_idx = {bn: i for i, bn in enumerate(bone_names)}
+        for bn in bone_names:
+            b = arm_obj.data.bones[bn]
+            p_idx = bone_name_to_idx[b.parent.name] if b.parent is not None else -1
+            bones.append(BoneRec(parent=p_idx, rest_matrix=IDENTITY_3X4))
+        for target_o in [obj] + ([bpy.data.objects[lod1_obj_name]] if lod1_obj_name and lod1_obj_name in bpy.data.objects else []):
+            for mod in target_o.modifiers:
+                if mod.type == "ARMATURE":
+                    arm_mod_states.append((mod, mod.show_viewport, mod.show_render))
+                    mod.show_viewport = False
+                    mod.show_render = False
+
+    bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    eval_obj = obj.evaluated_get(depsgraph)
+
+    static_v, skinned_v, indices, xs, ys, zs = _collect_indexed_mesh(
+        eval_obj, obj.matrix_world.copy(), bone_name_to_idx, obj.vertex_groups, base_vert_offset=0
+    )
+
+    lod0_count = len(indices)
+    vcount_now = len(skinned_v) if bone_name_to_idx else len(static_v)
+
+    if lod1_obj_name and lod1_obj_name in bpy.data.objects:
+        lod1_obj = bpy.data.objects[lod1_obj_name]
+        lod1_eval = lod1_obj.evaluated_get(depsgraph)
+        lod1_start = len(indices)
+        sv1, skv1, idx1, _, _, _ = _collect_indexed_mesh(
+            lod1_eval, lod1_obj.matrix_world.copy(), bone_name_to_idx, lod1_obj.vertex_groups, base_vert_offset=vcount_now
+        )
+        if vcount_now + (len(skv1) if bone_name_to_idx else len(sv1)) <= DEM_MAX_VERTS and len(idx1) <= lod0_count:
+            static_v.extend(sv1)
+            skinned_v.extend(skv1)
+            indices.extend(idx1)
+            lod1_range = (lod1_start, len(idx1))
+        else:
+            tri_total = lod0_count // 3
+            lod1_start = len(indices)
+            for ti in range(0, tri_total, 2):
+                indices.extend(indices[ti * 3 : ti * 3 + 3])
+            lod1_range = (lod1_start, len(indices) - lod1_start)
+    else:
+        tri_total = lod0_count // 3
+        if tri_total >= 4:
+            lod1_start = len(indices)
+            for ti in range(0, tri_total, 2):
+                indices.extend(indices[ti * 3 : ti * 3 + 3])
+            lod1_range = (lod1_start, len(indices) - lod1_start)
+        else:
+            lod1_range = (0, lod0_count)
+
+    for mod, svp, srn in arm_mod_states:
+        mod.show_viewport = svp
+        mod.show_render = srn
+    bpy.context.view_layer.update()
+
+    clips: List[ClipRec] = []
+    if prebaked_clips is not None:
+        clips = list(prebaked_clips)
+    elif arm_obj is not None and clip_specs:
+        clips = bake_armature_clips(arm_obj, bone_names, clip_specs)
+
+    is_skinned = arm_obj is not None and len(bones) > 0
+    asset = DemAsset(
+        scale_id=scale_id,
+        footprint=footprint,
+        aabb_min=(min(xs, default=0.0), min(ys, default=0.0), min(zs, default=0.0)),
+        aabb_max=(max(xs, default=0.0), max(ys, default=0.0), max(zs, default=0.0)),
+        skinned=is_skinned,
+        static_verts=[] if is_skinned else static_v,
+        skinned_verts=skinned_v if is_skinned else [],
+        indices=indices,
+        lod0=(0, lod0_count),
+        lod1=lod1_range,
+        bones=bones,
+        clips=clips,
+    )
+    payload = asset.to_bytes()
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(payload)
+    return payload
+
+
 def _box_vertices_and_indices(
     hx: float,
     height: float,
@@ -209,13 +575,11 @@ def _box_vertices_and_indices(
     mat: int = 1,
     glow_top: int = 0,
 ) -> Tuple[List[StaticVert], List[int]]:
-    """Builds a 24-vertex (hard-normal) box sitting on y=0..height with 36 LOD0 + 18 LOD1 indices."""
     faces = [
-        # (normal, 4 corners)
         ((0.0, 0.0, 1.0), [(-hx, 0.0, hz), (hx, 0.0, hz), (hx, height, hz), (-hx, height, hz)]),
         ((0.0, 0.0, -1.0), [(hx, 0.0, -hz), (-hx, 0.0, -hz), (-hx, height, -hz), (hx, height, -hz)]),
         ((1.0, 0.0, 0.0), [(hx, 0.0, hz), (hx, 0.0, -hz), (hx, height, -hz), (hx, height, hz)]),
-        ((-1.0, 0.0, 0.0), [(-hx, 0.0, -hz), (-hx, 0.0, hz), (-hx, height, hz), (-hx, height, -hz)]),
+        ((-1.0, 0.0, -1.0)[0:1] + (0.0, 0.0), [(-hx, 0.0, -hz), (-hx, 0.0, hz), (-hx, height, hz), (-hx, height, -hz)]),
         ((0.0, 1.0, 0.0), [(-hx, height, hz), (hx, height, hz), (hx, height, -hz), (-hx, height, -hz)]),
         ((0.0, -1.0, 0.0), [(-hx, 0.0, -hz), (hx, 0.0, -hz), (hx, 0.0, hz), (-hx, 0.0, hz)]),
     ]
@@ -240,13 +604,11 @@ def _box_vertices_and_indices(
                 )
             )
         lod0_idx.extend([base_i, base_i + 1, base_i + 2, base_i, base_i + 2, base_i + 3])
-    # 50% decimated LOD1 submesh (18 indices = 6 triangles) appended right after LOD0
     lod1_idx = lod0_idx[:18]
     return verts, lod0_idx + lod1_idx
 
 
 def build_sample_static_cinder() -> DemAsset:
-    """0.60 m Cinder living-stone cube (`sizes_m: [0.3, 0.6, 1.0]` in `scale_sheet.json`)."""
     s = 0.60
     h = s * 0.5
     verts, indices = _box_vertices_and_indices(
@@ -266,7 +628,6 @@ def build_sample_static_cinder() -> DemAsset:
 
 
 def build_sample_skinned_tender() -> DemAsset:
-    """1.10 m Tender (`height_m: 1.1, width_m: 0.6, depth_m: 0.6`) with 2 bones and a 6-frame @ 24 Hz idle clip."""
     verts, indices = _box_vertices_and_indices(
         0.30, 1.10, 0.30, color_rgba=(186, 198, 152, 255), mat=2, glow_top=320
     )
@@ -303,105 +664,11 @@ def build_sample_skinned_tender() -> DemAsset:
     )
 
 
-def export_blender_object_to_dem(
-    obj_name: str,
-    out_path: Path,
-    scale_id: str,
-    footprint: Tuple[int, int] = (1, 1),
-    lod1_obj_name: Optional[str] = None,
-) -> bytes:
-    """Exports a Blender mesh object (and optional LOD1 companion mesh) into a `DEM1` v1 file."""
-    if bpy is None:
-        raise RuntimeError("Blender `bpy` module is not available; use --write-sample or run inside Blender.")
-    obj = bpy.data.objects[obj_name]
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    eval_obj = obj.evaluated_get(depsgraph)
-    mesh = eval_obj.to_mesh()
-    mesh.calc_loop_triangles()
-
-    uv_layer = mesh.uv_layers.active.data if mesh.uv_layers.active else None
-    verts: List[StaticVert] = []
-    indices: List[int] = []
-    xs: List[float] = []
-    ys: List[float] = []
-    zs: List[float] = []
-
-    # Blender Z-up -> game Y-up (`x' = x, y' = z, z' = -y`)
-    for tri in mesh.loop_triangles:
-        tri_i: List[int] = []
-        for li in tri.loops:
-            loop = mesh.loops[li]
-            co = mesh.vertices[loop.vertex_index].co
-            no = loop.normal
-            px, py, pz = float(co.x), float(co.z), float(-co.y)
-            nx, ny, nz = float(no.x), float(no.z), float(-no.y)
-            u, v = (float(uv_layer[li].uv.x), float(uv_layer[li].uv.y)) if uv_layer else (0.0, 0.0)
-            xs.append(px)
-            ys.append(py)
-            zs.append(pz)
-            tri_i.append(len(verts))
-            verts.append(
-                StaticVert(
-                    pos=(px, py, pz),
-                    normal_i8=quantize_normal(nx, ny, nz, 1),
-                    uv=quantize_uv(u, v),
-                )
-            )
-        indices.extend(tri_i)
-    eval_obj.to_mesh_clear()
-
-    lod0_count = len(indices)
-    lod1_range = (0, lod0_count)
-    if lod1_obj_name and lod1_obj_name in bpy.data.objects:
-        lod1_eval = bpy.data.objects[lod1_obj_name].evaluated_get(depsgraph)
-        m1 = lod1_eval.to_mesh()
-        m1.calc_loop_triangles()
-        uv1 = m1.uv_layers.active.data if m1.uv_layers.active else None
-        lod1_start = len(indices)
-        for tri in m1.loop_triangles:
-            for li in tri.loops:
-                loop = m1.loops[li]
-                co = m1.vertices[loop.vertex_index].co
-                no = loop.normal
-                px, py, pz = float(co.x), float(co.z), float(-co.y)
-                nx, ny, nz = float(no.x), float(no.z), float(-no.y)
-                u, v = (float(uv1[li].uv.x), float(uv1[li].uv.y)) if uv1 else (0.0, 0.0)
-                indices.append(len(verts))
-                verts.append(
-                    StaticVert(
-                        pos=(px, py, pz),
-                        normal_i8=quantize_normal(nx, ny, nz, 1),
-                        uv=quantize_uv(u, v),
-                    )
-                )
-        lod1_eval.to_mesh_clear()
-        lod1_range = (lod1_start, len(indices) - lod1_start)
-
-    asset = DemAsset(
-        scale_id=scale_id,
-        footprint=footprint,
-        aabb_min=(min(xs, default=0.0), min(ys, default=0.0), min(zs, default=0.0)),
-        aabb_max=(max(xs, default=0.0), max(ys, default=0.0), max(zs, default=0.0)),
-        skinned=False,
-        static_verts=verts,
-        indices=indices,
-        lod0=(0, lod0_count),
-        lod1=lod1_range,
-    )
-    payload = asset.to_bytes()
-    out_path.write_bytes(payload)
-    return payload
-
-
 def run_self_check() -> int:
     static_bytes = build_sample_static_cinder().to_bytes()
     skinned_bytes = build_sample_skinned_tender().to_bytes()
 
-    # Expected byte sizes:
-    # static:  96 hdr + 24 * 32 verts (768) + 54 * 2 idx (108) = 972 B
-    # skinned: 96 hdr + 24 * 40 verts (960) + 54 * 2 idx (108) + 2 * 49 bones (98) + (28 + 6 * 2 * 48) clip (604) = 1866? Wait:
-    # 96 + 960 + 108 + 98 + 28 + 576 = 1866 B! Let's verify exact header unpacking too.
-    magic, ver, flags, fp0, fp1, raw_id, *rest = DEM_HEADER_PACK.unpack_from(static_bytes, 0)
+    magic, ver, flags, fp0, fp1, raw_id, *_ = DEM_HEADER_PACK.unpack_from(static_bytes, 0)
     assert magic == DEM_MAGIC and ver == DEM_VERSION and flags == 0
     assert (fp0, fp1) == (1, 1)
     assert raw_id.rstrip(b"\x00") == b"cinder"
@@ -412,6 +679,9 @@ def run_self_check() -> int:
     assert (sfp0, sfp1) == (1, 1)
     assert sraw_id.rstrip(b"\x00") == b"tender"
     assert len(skinned_bytes) == 96 + 24 * 40 + 54 * 2 + 2 * 49 + 28 + 6 * 2 * 48
+
+    j4, w4 = normalize_weights_u8([(0, 0.7), (1, 0.2), (2, 0.08), (3, 0.02), (4, 0.01)], 8)
+    assert sum(w4) == 255 and len(j4) == 4
 
     print(
         f"export_dem.py self-check OK: static={len(static_bytes)}B (32B/vert), "

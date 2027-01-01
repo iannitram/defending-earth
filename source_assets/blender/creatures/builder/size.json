@@ -1,0 +1,11 @@
+{
+  "name": "builder",
+  "width_m": 3.6,
+  "depth_m": 3.118,
+  "height_m": 1.825,
+  "footprint_squares": [
+    2,
+    2
+  ],
+  "triangles": 13392
+}
