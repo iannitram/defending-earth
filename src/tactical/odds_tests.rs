@@ -188,6 +188,7 @@
             has_knife: false, has_scanner: false, wounds: 0, soldier_idx: 0, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false, mind_controlled: false,
             overwatch: false, status: CreatureStatus::default(),
             unit_fear: None, fears_fire: false, fear_triggered: false, worker_lost_id: None,
+            unit_species: crate::refugees::Species::Human, lash_pardon_mask: 0,
             vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
         }
     }
@@ -213,6 +214,7 @@
             uw_audio_timer: 0.0, gfx_ready: false, dbg_view: 0, lamp_dark: 0, lamp_bright: 0, active_flash_mask: 0, incidents: Vec::new(),
             withdrawn: false, withdraw_armed: false,
             active_hand_flares: Vec::new(), active_sky_flare_turns: 0,
+            glow_pools: Vec::new(), suppress_landing_craft: false,
         }
     }
 
@@ -2072,18 +2074,18 @@
             out_path: None,
         };
         let rep = crate::bench::run_bench(&cfg);
-        assert_eq!(rep.hearth_wins, 6);
-        assert_eq!(rep.total_turns, 33);
-        assert_eq!(rep.shots_fired, 347);
-        assert_eq!(rep.aimed_hits, 89);
-        assert_eq!(rep.stray_rounds, 221);
-        assert_eq!(rep.overwatch_reaction_shots, 33);
-        assert_eq!(rep.cinders_spawned, 2);
-        assert_eq!(rep.wild_remaining, 1);
+        assert_eq!((rep.hearth_wins, rep.hearth_losses, rep.timeouts), (5, 1, 0));
+        assert_eq!(rep.total_turns, 30);
+        assert_eq!(rep.shots_fired, 283);
+        assert_eq!(rep.aimed_hits, 66);
+        assert_eq!(rep.stray_rounds, 177);
+        assert_eq!(rep.overwatch_reaction_shots, 27);
+        assert_eq!(rep.cinders_spawned, 5);
+        assert_eq!(rep.wild_remaining, 2);
         assert_eq!(rep.maul_spikes_broken, 6);
-        assert_eq!(rep.corpses_eaten, 6);
-        assert_eq!(rep.radar_reveals, 2);
-        assert_eq!(rep.total_logged_rolls, 1121);
+        assert_eq!(rep.corpses_eaten, 10);
+        assert_eq!(rep.radar_reveals, 3);
+        assert_eq!(rep.total_logged_rolls, 965);
         assert!(rep.spine_or_nacre_recovered > 0);
         assert!(rep.glow_or_brine_recovered > 0);
 
