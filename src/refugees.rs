@@ -211,8 +211,8 @@ pub fn species_starting_stats(sp: Species) -> Stats {
             firing: 30,
             throwing: 35,
             strength: 32,
-            psi_skill: 78,
-            psi_strength: 88,
+            psi_skill: 38,
+            psi_strength: 60,
         },
     }
 }
@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(Species::from_captive_kind(false, 0), Some(Species::Tender));
         assert_eq!(Species::from_captive_kind(false, 2), Some(Species::Lash));
         assert_eq!(Species::from_captive_kind(false, 4), Some(Species::Regent));
-        assert_eq!(Species::from_captive_kind(false, 3), None); // Maul can never be freed
+        assert_eq!(Species::from_captive_kind(false, 3), None);
         assert_eq!(Species::from_captive_kind(true, 0), None);
     }
 
@@ -315,6 +315,8 @@ mod tests {
     fn species_stats_and_equipment_permissions() {
         assert_eq!(species_starting_stats(Species::Tender).health, 28);
         assert_eq!(species_starting_stats(Species::Lash).firing, 82);
+        assert_eq!(species_starting_stats(Species::Regent).psi_strength, 60);
+        assert_eq!(species_starting_stats(Species::Regent).psi_skill, 38);
         assert!(can_species_equip_armor(Species::Tender, ARMOR_IDX_TENDER_HARNESS, false));
         assert!(!can_species_equip_armor(Species::Human, ARMOR_IDX_TENDER_HARNESS, false));
         assert!(!can_species_use_weapon(Species::Regent, "SERVICE RIFLE", Cat::Rifle));

@@ -643,6 +643,51 @@ impl BookOfCitations {
     }
 }
 
+
+/// Wave 26 / Wave 27: serializes per-soldier `species` + `face_sliders` metadata into JSON
+/// (`roster_meta`) for `SaveEnvelope` persistence without storing any bitmap photos.
+pub fn encode_roster_meta_json(soldiers: &[crate::data::Soldier]) -> Value {
+    let entries: Vec<Value> = soldiers
+        .iter()
+        .map(|s| {
+            let mut obj = Map::new();
+            obj.insert("id".to_string(), json!(s.id));
+            obj.insert("name".to_string(), json!(s.name));
+            obj.insert("species".to_string(), json!(s.history.species.id()));
+            if let Some(fs) = &s.history.face_sliders {
+                obj.insert("face_sliders".to_string(), fs.to_json_value());
+            }
+            Value::Object(obj)
+        })
+        .collect();
+    Value::Array(entries)
+}
+
+/// Wave 26 / Wave 27: restores per-soldier `species` + `face_sliders` from a `SaveEnvelope`
+/// payload's `"roster_meta"` array (matched by `id`, falling back to positional index).
+pub fn decode_roster_meta_into_soldiers(payload: &Value, soldiers: &mut [crate::data::Soldier]) -> usize {
+    let Some(arr) = payload.get("roster_meta").and_then(Value::as_array) else {
+        return 0;
+    };
+    let mut restored = 0usize;
+    for (idx, entry) in arr.iter().enumerate() {
+        let Some(obj) = entry.as_object() else { continue; };
+        let id = obj.get("id").and_then(Value::as_u64).map(|v| v as usize);
+        let pos = id
+            .and_then(|sid| soldiers.iter().position(|s| s.id == sid))
+            .unwrap_or(idx);
+        let Some(sol) = soldiers.get_mut(pos) else { continue; };
+        if let Some(sp_str) = obj.get("species").and_then(Value::as_str) {
+            sol.history.species = crate::refugees::Species::from_id(sp_str);
+        }
+        sol.history.face_sliders = obj
+            .get("face_sliders")
+            .and_then(crate::head_sliders::FaceSliders::from_json_value);
+        restored += 1;
+    }
+    restored
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -836,5 +881,52 @@ mod tests {
         assert_eq!(loaded, book);
         assert_eq!(loaded.entries["RANGER"].earned_by, "V. Lin");
         assert_eq!(loaded.known_citation_kinds().len(), 2);
+    }
+
+    #[test]
+    fn roster_meta_round_trips_species_and_face_sliders() {
+        let mut rng = crate::data::Rng::new(2027);
+        let look = crate::data::Look::random(&mut rng);
+        let stats = crate::refugees::species_starting_stats(crate::refugees::Species::Regent);
+        let hp = stats.health;
+        let tu = stats.tu;
+        let fs = crate::head_sliders::FaceSliders::from_seed(0xCAFE_2027);
+        let orig = vec![crate::data::Soldier {
+            id: 42,
+            name: "REGENT-1".to_string(),
+            look,
+            stats: stats.clone(),
+            rank: 0,
+            missions: 0,
+            kills: 0,
+            history: crate::data::SoldierHistory {
+                species: crate::refugees::Species::Regent,
+                face_sliders: Some(fs),
+                ..Default::default()
+            },
+            weapon: crate::refugees::NO_WEAPON_SLOT,
+            ammo: 0,
+            spare: 0,
+            armor: crate::refugees::ARMOR_IDX_REGENT_HARNESS,
+            hp,
+            stun: 0,
+            wounds: 0,
+            dead: false,
+            wounded_days: 0,
+            assigned: true,
+            grenades: 0,
+            smoke_grenades: 0,
+            medkits: 0,
+            tu,
+            has_knife: false,
+            unfed_days: 0,
+        }];
+        let payload = json!({ "roster_meta": encode_roster_meta_json(&orig) });
+        let mut restored = orig.clone();
+        restored[0].history.species = crate::refugees::Species::Human;
+        restored[0].history.face_sliders = None;
+        assert_eq!(decode_roster_meta_into_soldiers(&payload, &mut restored), 1);
+        assert_eq!(restored[0].history.species, crate::refugees::Species::Regent);
+        assert_eq!(restored[0].history.face_sliders, Some(fs));
     }
 }
