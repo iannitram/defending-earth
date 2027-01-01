@@ -399,6 +399,18 @@ pub struct Unit {
     pub unit_species: crate::refugees::Species,
     /// Package 6 (`Wave 26`): bitmask of hostile targets already pardoned (+12 TU) by a freed Lash this battle.
     pub lash_pardon_mask: u64,
+    /// Wave 28: Batch `1..=3` Human Worker state (disguise, cling, revealed).
+    pub worker_state: crate::signposts::WorkerUnitState,
+    /// Wave 28 / 31: copied from `SoldierHistory::strength` for HEARTH soldiers (`Empath` reveal).
+    pub unit_strength: Option<Strength>,
+    /// Wave 31: active `CitationKind` perks (`Ranger`, `Breacher`, `Guardian`, `Ghost`).
+    pub unit_citations: Vec<CitationKind>,
+    /// Wave 31: squadmate indices healed by this unit (`Guardian` protective shot).
+    pub healed_allies: Vec<usize>,
+    pub ranger_free_ow_used: bool,
+    pub breached_door_this_turn: bool,
+    pub breacher_free_shot_used: bool,
+    pub guardian_shot_used: bool,
     /// Drawing only: interpolated position while playing back a resolved move.
     pub(super) vis_pos: Option<(f32, f32)>,
     /// Drawing only: interpolated facing while playing back a resolved move.
@@ -429,6 +441,11 @@ impl Unit {
     /// True when this unit is a civilian bystander (`orig_side == Side::Civilian`).
     pub fn is_civilian(&self) -> bool {
         self.orig_side == Side::Civilian
+    }
+
+    /// True for genuine civilians or unrevealed Batch-3 disguised Human Workers.
+    pub fn is_effective_civilian(&self) -> bool {
+        self.is_civilian() || (self.worker_state.disguised_as_civilian && !self.worker_state.revealed)
     }
     /// True when this unit is a non-human alien or wild species (`Side::Alien` or `Side::Wild` origin).
     pub fn is_alien_species(&self) -> bool {
@@ -569,6 +586,18 @@ pub struct Battle {
     pub glow_pools: Vec<crate::machines_and_footprints::GlowPool>,
     /// Wave 25a: suppresses drawing the outdoor landing craft hull on indoor `BaseDefense` maps.
     pub suppress_landing_craft: bool,
+    /// Wave 28: mission completion goal (`EliminateAll`, `Rescue`, `Scripted`).
+    pub mission_goal: crate::signposts::MissionGoal,
+    pub civilians_saved: u8,
+    pub scripted_goal_done: bool,
+    /// Wave 30: consecutive turns a freed Tender (or manual override) held the Seed core (`<= 1` pylon).
+    pub lunar_turns_at_core: u8,
+    /// Wave 31: persistent squadmate bond scores, shielding records, weather footprints, and breached doorways.
+    pub bond_table: crate::stories_and_agent::BondTable,
+    pub shieldings: Vec<crate::stories_and_agent::ShieldingRecord>,
+    pub footprints: crate::stories_and_agent::FootprintTracker,
+    pub breached_tiles: Vec<(i32, i32)>,
+    pub split_vote_armed: bool,
 }
 
 pub(super) fn tile_idx(x: i32, y: i32) -> usize { (y * TW + x) as usize }
@@ -1600,6 +1629,15 @@ impl Battle {
             active_sky_flare_turns: 0,
             glow_pools: Vec::new(),
             suppress_landing_craft: false,
+            mission_goal: crate::signposts::MissionGoal::EliminateAll,
+            civilians_saved: 0,
+            scripted_goal_done: false,
+            lunar_turns_at_core: 0,
+            bond_table: crate::stories_and_agent::BondTable::default(),
+            shieldings: Vec::new(),
+            footprints: crate::stories_and_agent::FootprintTracker::default(),
+            breached_tiles: Vec::new(),
+            split_vote_armed: false,
         };
         // soldiers
         let mut k = 0;
@@ -1648,6 +1686,14 @@ impl Battle {
                 worker_lost_id: None,
                 unit_species: s.history.species,
                 lash_pardon_mask: 0,
+                worker_state: crate::signposts::WorkerUnitState::default(),
+                unit_strength: Some(s.history.strength),
+                unit_citations: s.history.citations.clone(),
+                healed_allies: Vec::new(),
+                ranger_free_ow_used: false,
+                breached_door_this_turn: false,
+                breacher_free_shot_used: false,
+                guardian_shot_used: false,
                 vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
             };
             u.facing = facing_angle(1.0, 0.0);
@@ -1682,6 +1728,18 @@ impl Battle {
                 worker_lost_id: None,
                 unit_species: crate::refugees::Species::Human,
                 lash_pardon_mask: 0,
+                worker_state: if !b.underwater && *kind as usize == ALIEN_KIND_HUMAN_WORKER {
+                    crate::signposts::initial_worker_state((spec.tier.clamp(1, 3)) as u8)
+                } else {
+                    crate::signposts::WorkerUnitState::default()
+                },
+                unit_strength: None,
+                unit_citations: Vec::new(),
+                healed_allies: Vec::new(),
+                ranger_free_ow_used: false,
+                breached_door_this_turn: false,
+                breacher_free_shot_used: false,
+                guardian_shot_used: false,
                 vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
             };
             u.armor = ak.armor.min(255) as u8;
@@ -1793,23 +1851,54 @@ impl Battle {
 
     pub(crate) fn compute_visibility(&mut self) {
         for t in self.tiles.iter_mut() { t.visible = false; }
-        let players: Vec<(f32, f32, crate::refugees::Species)> = self
+        let players: Vec<(f32, f32, crate::refugees::Species, Option<Strength>, i32)> = self
             .units
             .iter()
             .filter(|u| u.side == Side::Player && u.alive)
-            .map(|u| (u.x, u.y, u.unit_species))
+            .map(|u| {
+                (
+                    u.x,
+                    u.y,
+                    u.unit_species,
+                    u.unit_strength,
+                    crate::stories_and_agent::ranger_sight_bonus_sq(&u.unit_citations),
+                )
+            })
             .collect();
-        for (px, py, sp) in players {
+        for (px, py, sp, strength, sight_bonus) in players {
             let cx = px.round() as i32; let cy = py.round() as i32;
-            for dy in -12..=12 {
-                for dx in -12..=12 {
+            let rad = 12 + sight_bonus;
+            let max_d2 = if sight_bonus > 0 { rad * rad } else { 150 };
+            for dy in -rad..=rad {
+                for dx in -rad..=rad {
                     let x = cx + dx; let y = cy + dy;
                     if !in_bounds(x, y) { continue; }
-                    if dx * dx + dy * dy > 150 { continue; }
+                    if dx * dx + dy * dy > max_d2 { continue; }
                     if self.los(cx, cy, x, y) {
                         let i = tile_idx(x, y);
                         self.tiles[i].visible = true;
                         self.tiles[i].explored = true;
+                    }
+                }
+            }
+            if strength == Some(Strength::Empath) {
+                for wi in 0..self.units.len() {
+                    if !self.units[wi].alive
+                        || !self.units[wi].worker_state.disguised_as_civilian
+                        || self.units[wi].worker_state.revealed
+                    {
+                        continue;
+                    }
+                    let (wx, wy) = (self.units[wi].x.round() as i32, self.units[wi].y.round() as i32);
+                    let d2 = (wx - cx).pow(2) + (wy - cy).pow(2);
+                    let has_los = self.los(cx, cy, wx, wy);
+                    if crate::signposts::empath_reveals_disguised_worker(
+                        Strength::Empath,
+                        d2,
+                        has_los,
+                        &self.units[wi].worker_state,
+                    ) {
+                        crate::signposts::reveal_disguised_worker(&mut self.units[wi].worker_state);
                     }
                 }
             }
@@ -1980,6 +2069,9 @@ impl Battle {
                     t.obstacle_hp = it.obstacle_hp;
                     t.fire = 0;
                     t.set_smoke_and_choke(0, 0);
+                    if it.is_doorway {
+                        self.breached_tiles.push((x, y));
+                    }
                 }
             }
         }
@@ -2022,6 +2114,30 @@ impl Battle {
         }
         self.compute_visibility();
     }
+
+    /// Wave 30: stamps the Lunar Far-Side Seed crater/ridge heightmap and 4 destructible core pylons.
+    pub fn apply_lunar_farside_layout(&mut self, seed: u64) {
+        let lmap = crate::moon::generate_lunar_farside_map(seed);
+        self.suppress_landing_craft = true;
+        for y in 0..TH {
+            for x in 0..TW {
+                let ti = tile_idx(x, y);
+                let h_lvl = (lmap.heights[y as usize][x as usize] / 0.62).round().clamp(0.0, 2.0) as i32;
+                let obs = lmap.obstacles[y as usize][x as usize];
+                self.tiles[ti].h = h_lvl;
+                self.tiles[ti].obstacle = obs;
+                self.tiles[ti].obstacle_hp = if obs == 13 { 180 } else if obs == 1 { 60 } else { 0 };
+            }
+        }
+        for u in &mut self.units {
+            let (ux, uy) = (u.x.round() as i32, u.y.round() as i32);
+            if in_bounds(ux, uy) && self.tiles[tile_idx(ux, uy)].obstacle != 0 {
+                self.tiles[tile_idx(ux, uy)].obstacle = 0;
+                self.tiles[tile_idx(ux, uy)].obstacle_hp = 0;
+            }
+        }
+        self.compute_visibility();
+    }
     pub(super) fn selected_unit(&self) -> Option<&Unit> { self.units.get(self.selected) }
 
     /// Cycle to the next living soldier; used by Tab and the squad strip.
@@ -2040,7 +2156,12 @@ impl Battle {
         let mut c = 4.0;
         // Extra TU for climbing or descending a level
         if t.h > from_t.h {
-            c += (t.h - from_t.h) as f32 * 4.0;
+            let climb_tu = if !self.underwater && self.mission.gravity < 0.5 {
+                crate::moon::LUNAR_CLIMB_TU_COST as f32
+            } else {
+                4.0
+            };
+            c += (t.h - from_t.h) as f32 * climb_tu;
         } else if t.h < from_t.h {
             c += (from_t.h - t.h) as f32 * 2.0;
         }
@@ -2505,6 +2626,14 @@ impl Battle {
                 worker_lost_id: None,
                 unit_species: crate::refugees::Species::Human,
                 lash_pardon_mask: 0,
+                worker_state: crate::signposts::WorkerUnitState::default(),
+                unit_strength: None,
+                unit_citations: Vec::new(),
+                healed_allies: Vec::new(),
+                ranger_free_ow_used: false,
+                breached_door_this_turn: false,
+                breacher_free_shot_used: false,
+                guardian_shot_used: false,
                 vis_pos: None,
                 vis_facing: None,
                 vis_reactions: Vec::new(),
@@ -2740,8 +2869,36 @@ impl Battle {
         })
     }
 
-    /// Package 3f extension hook: bond proximity morale modifiers (Q41). No-op until Package 3f bonds land.
-    pub(super) fn apply_bond_turn_hook(&mut self, _unit_idx: usize) {}
+    /// Package 3f (`Wave 31`): +6 morale steady bonus when within 3 Chebyshev squares of a bonded living squadmate.
+    pub(super) fn apply_bond_turn_hook(&mut self, unit_idx: usize) {
+        if self.bond_table.scores.is_empty() || unit_idx >= self.units.len() {
+            return;
+        }
+        if !self.units[unit_idx].alive || self.units[unit_idx].side != Side::Player {
+            return;
+        }
+        let my_id = self.units[unit_idx].soldier_idx;
+        let (mx, my) = (
+            self.units[unit_idx].x.round() as i32,
+            self.units[unit_idx].y.round() as i32,
+        );
+        let mut bonus = 0i32;
+        for (j, other) in self.units.iter().enumerate() {
+            if j == unit_idx || !other.alive || other.side != Side::Player {
+                continue;
+            }
+            let d = (other.x.round() as i32 - mx)
+                .abs()
+                .max((other.y.round() as i32 - my).abs());
+            let b = self.bond_table.morale_steady_bonus(my_id, other.soldier_idx, d);
+            if b > bonus {
+                bonus = b;
+            }
+        }
+        if bonus > 0 {
+            self.units[unit_idx].morale = (self.units[unit_idx].morale + bonus).min(100);
+        }
+    }
 
     /// True for open playable squares inside the Heron/Gannet transport bay and rear deployment ramp (`x: 2..=8, y: 11..=14`).
     pub fn is_in_evac_zone(&self, x: i32, y: i32) -> bool {
@@ -2917,6 +3074,17 @@ impl Battle {
                 self.units[i].moved_this_turn = 0.0;
                 self.units[i].overwatch = false;
                 self.units[i].reaction_used = false;
+                self.units[i].ranger_free_ow_used = false;
+                self.units[i].breached_door_this_turn = false;
+                self.units[i].breacher_free_shot_used = false;
+                self.units[i].guardian_shot_used = false;
+                if self.units[i]
+                    .worker_state
+                    .clinging_to_unit
+                    .is_some_and(|t| !self.units.get(t).is_some_and(|u| u.alive))
+                {
+                    self.units[i].worker_state.clinging_to_unit = None;
+                }
             }
         }
 
@@ -3032,6 +3200,44 @@ impl Battle {
         }
         if side == Side::Player {
             self.tick_active_flares();
+            self.footprints.fade_tracks(4);
+            if self.split_vote_armed {
+                if let Some(ri) = (0..self.units.len()).find(|&idx| {
+                    self.units[idx].alive
+                        && self.units[idx].side == Side::Alien
+                        && !self.underwater
+                        && self.units[idx].alien_kind == 4
+                }) {
+                    self.split_vote_armed = false;
+                    self.units[ri].hp = 0;
+                    let mut sev = Vec::new();
+                    self.kill_unit(ri, None, &mut sev);
+                    self.log(
+                        "THE SPLIT VOTE: A REGENT HESITATES AND IS RECYCLED BEFORE YOUR EYES.",
+                        AMBER,
+                    );
+                }
+            }
+            if self.mission.final_mission && !self.underwater {
+                let active_pylons = self.tiles.iter().filter(|t| t.obstacle == 13).count();
+                let sq: Vec<(i32, i32, crate::refugees::Species, bool)> = self
+                    .units
+                    .iter()
+                    .filter(|u| u.side == Side::Player)
+                    .map(|u| (u.x.round() as i32, u.y.round() as i32, u.unit_species, u.alive))
+                    .collect();
+                let (next_turns, won) = crate::moon::check_lunar_vote_completion(
+                    &sq,
+                    active_pylons,
+                    self.lunar_turns_at_core,
+                );
+                self.lunar_turns_at_core = next_turns;
+                if won {
+                    self.phase = Phase::Victory;
+                    self.end_timer = 0.0;
+                    self.log("THE TENDERS MERGE AT THE CORE. THE REGISTRAR IS OVERRULED.", AMBER);
+                }
+            }
         }
 
         // 5. Panic check (`morale < 50`).
