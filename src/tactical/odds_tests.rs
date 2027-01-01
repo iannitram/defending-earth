@@ -188,6 +188,7 @@
             has_knife: false, has_scanner: false, wounds: 0, soldier_idx: 0, kills: 0, kills_by_kind: [0; 12], times_panicked: 0, shot_flash: 0.0, moved_this_turn: 0.0, reaction_used: false, mind_controlled: false,
             overwatch: false, status: CreatureStatus::default(),
             unit_fear: None, fears_fire: false, fear_triggered: false, worker_lost_id: None,
+            unit_species: crate::refugees::Species::Human, lash_pardon_mask: 0,
             vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
         }
     }
@@ -213,6 +214,7 @@
             uw_audio_timer: 0.0, gfx_ready: false, dbg_view: 0, lamp_dark: 0, lamp_bright: 0, active_flash_mask: 0, incidents: Vec::new(),
             withdrawn: false, withdraw_armed: false,
             active_hand_flares: Vec::new(), active_sky_flare_turns: 0,
+            glow_pools: Vec::new(), suppress_landing_craft: false,
         }
     }
 
@@ -2072,18 +2074,18 @@
             out_path: None,
         };
         let rep = crate::bench::run_bench(&cfg);
-        assert_eq!(rep.hearth_wins, 6);
-        assert_eq!(rep.total_turns, 33);
-        assert_eq!(rep.shots_fired, 347);
-        assert_eq!(rep.aimed_hits, 89);
-        assert_eq!(rep.stray_rounds, 221);
-        assert_eq!(rep.overwatch_reaction_shots, 33);
-        assert_eq!(rep.cinders_spawned, 2);
-        assert_eq!(rep.wild_remaining, 1);
-        assert_eq!(rep.maul_spikes_broken, 6);
-        assert_eq!(rep.corpses_eaten, 6);
-        assert_eq!(rep.radar_reveals, 2);
-        assert_eq!(rep.total_logged_rolls, 1121);
+        assert_eq!((rep.hearth_wins, rep.hearth_losses, rep.timeouts), (6, 0, 0));
+        assert_eq!(rep.total_turns, 27);
+        assert_eq!(rep.shots_fired, 274);
+        assert_eq!(rep.aimed_hits, 59);
+        assert_eq!(rep.stray_rounds, 160);
+        assert_eq!(rep.overwatch_reaction_shots, 23);
+        assert_eq!(rep.cinders_spawned, 4);
+        assert_eq!(rep.wild_remaining, 4);
+        assert_eq!(rep.maul_spikes_broken, 5);
+        assert_eq!(rep.corpses_eaten, 9);
+        assert_eq!(rep.radar_reveals, 3);
+        assert_eq!(rep.total_logged_rolls, 887);
         assert!(rep.spine_or_nacre_recovered > 0);
         assert!(rep.glow_or_brine_recovered > 0);
 
@@ -2861,4 +2863,98 @@
                 CoverThing { kind: CoverKind::Smoke, x: 5, y: 5 },
             ]
         );
+    }
+
+
+    #[test]
+    fn waves_23_27_multisquare_footprint_path_to_and_wall_clip_guard() {
+        let mut maul = unit(Side::Alien, 5, 5, 0);
+        maul.orig_side = Side::Alien;
+        maul.alien_kind = 3; // 2x2 Maul
+        maul.tu = 60.0;
+        maul.max_tu = 60.0;
+        let mut b = open_battle(2027, vec![maul]);
+        assert_eq!(b.occupied_squares_of(0).len(), 4);
+        // Moving 1 tile East to (6, 5) overlaps Maul's own (6,5) and (6,6) tiles — must succeed!
+        let p_east = b.path_to((5, 5), (6, 5), 60.0);
+        assert_eq!(p_east, vec![(6, 5)]);
+        // Place a wall at (7, 6) (non-anchor SE square of (6, 5) 2x2 footprint) — step to (6, 5) must be blocked!
+        b.tiles[tile_idx(7, 6)].obstacle = 4;
+        b.tiles[tile_idx(7, 6)].obstacle_hp = 120;
+        assert!(b.path_to((5, 5), (6, 5), 60.0).is_empty());
+    }
+
+    #[test]
+    fn waves_23_27_lathe_spawns_fresh_brooder_and_fuel_pump_chains() {
+        let data = GameData::load();
+        let mut lathe = unit(Side::Alien, 8, 8, 0);
+        lathe.orig_side = Side::Alien;
+        lathe.alien_kind = 6;
+        lathe.hp = 105;
+        lathe.max_hp = 105;
+        lathe.tu = 58.0;
+        lathe.max_tu = 58.0;
+        lathe.status.work_turns = 2; // next work turn (3rd) finishes a Brooder!
+        let player = unit(Side::Player, 2, 2, rifle(&data));
+        let mut b = open_battle(2027, vec![player, lathe]);
+        let _ = b.resolve_creature_ai_step(&data, 1);
+        assert_eq!(b.units.len(), 3);
+        let spawned = &b.units[2];
+        assert_eq!(spawned.alien_kind, 5);
+        let expected_brooder = alien_def(&data, false, 5, b.mission.tier);
+        assert_eq!(spawned.hp, expected_brooder.hp);
+        assert_eq!(spawned.max_tu, expected_brooder.tu as f32);
+        assert_eq!(spawned.armor_class, expected_brooder.armor_class);
+
+        // Fuel pump (obstacle 5) detonates secondary explosion when destroyed, and canopy (6) burns!
+        b.tiles[tile_idx(14, 14)].obstacle = 5;
+        b.tiles[tile_idx(14, 14)].obstacle_hp = 10;
+        b.tiles[tile_idx(15, 14)].obstacle = 6;
+        b.tiles[tile_idx(15, 14)].obstacle_hp = 10;
+        let ev = b.resolve_explosion(&data, 13, 14, 90, 2, Some(0));
+        assert_eq!(b.tiles[tile_idx(14, 14)].obstacle, 0);
+        assert_eq!(b.tiles[tile_idx(15, 14)].obstacle, 0);
+        assert!(b.tiles[tile_idx(15, 14)].fire >= 6);
+        assert!(ev.iter().filter(|e| matches!(e, ExplosionEvent::Detonated { .. })).count() >= 2);
+    }
+
+    #[test]
+    fn waves_26_refugee_regent_refuses_firearm_lash_pardons_once_and_tender_senses() {
+        let data = GameData::load();
+        let mut regent = unit(Side::Player, 4, 4, 0);
+        regent.unit_species = crate::refugees::Species::Regent;
+        regent.weapon = crate::refugees::NO_WEAPON_SLOT;
+        regent.psi_strength = 60;
+        regent.psi_skill = 38;
+        let mut lash = unit(Side::Player, 4, 6, rifle(&data));
+        lash.unit_species = crate::refugees::Species::Lash;
+        lash.tu = 80.0;
+        lash.max_tu = 80.0;
+        let mut tender = unit(Side::Player, 12, 12, 0);
+        tender.unit_species = crate::refugees::Species::Tender;
+        let mut machine = unit(Side::Alien, 18, 12, 0);
+        machine.orig_side = Side::Alien;
+        machine.alien_kind = 5;
+        let mut foe = unit(Side::Alien, 8, 6, 0);
+        foe.hp = 200;
+        foe.max_hp = 200;
+        let mut b = open_battle(2027, vec![regent, lash, tender, machine, foe]);
+        // Wall between Tender (12,12) and Brooder machine (18,12)
+        b.tiles[tile_idx(15, 12)].obstacle = 4;
+        b.tiles[tile_idx(15, 12)].obstacle_hp = 200;
+        b.compute_visibility();
+        assert!(b.tiles[tile_idx(18, 12)].visible);
+
+        // Regent refuses firearm shot
+        let rev = b.resolve_shot(&data, 0, 4, ShotMode::Snap);
+        assert!(matches!(rev.first(), Some(ShotEvent::Refused { .. })));
+
+        // Lash pays +12 TU pardon on first shot against target 4, then normal TU on second shot
+        let tu0 = b.units[1].tu;
+        let _ = b.resolve_shot(&data, 1, 4, ShotMode::Snap);
+        let cost1 = (tu0 - b.units[1].tu).round() as i32;
+        let tu1 = b.units[1].tu;
+        let _ = b.resolve_shot(&data, 1, 4, ShotMode::Snap);
+        let cost2 = (tu1 - b.units[1].tu).round() as i32;
+        assert_eq!(cost1 - cost2, crate::refugees::LASH_PARDON_EXTRA_TU);
     }

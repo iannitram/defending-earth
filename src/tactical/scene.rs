@@ -492,8 +492,21 @@ pub(super) fn build_scene(b: &Battle, g: &Game, cam: &Camera3D) -> SceneMeshes {
             mb.quad(vec3(bx - half, yy, bz + half), vec3(bx + half, yy, bz + half), vec3(bx + half, yy, bz - half), vec3(bx - half, yy, bz - half), Color::new(0.22, 0.68, 0.82, 0.22));
         }
     }
-    mb.mat = gfx::mat::HULL;
-    draw_landing_craft(&mut mb, b, sun, ambient, cam_pos, fog);
+    if !b.suppress_landing_craft {
+        mb.mat = gfx::mat::HULL;
+        draw_landing_craft(&mut mb, b, sun, ambient, cam_pos, fog);
+    }
+    for gp in &b.glow_pools {
+        if gp.turns_left > 0 && in_bounds(gp.x, gp.y) {
+            let t = tile_at(b, gp.x, gp.y);
+            if t.visible && t.h <= b.view_level {
+                let p = world_pos(gp.x as f32, gp.y as f32, t.h) + vec3(0.0, 0.03, 0.0);
+                mb.glow_gain = 1.0;
+                mb.bx(p, vec3(1.15, 0.04, 1.15), b.time * 0.4, Color::new(0.18, 0.92, 0.85, 0.88), 1.6);
+                mb.glow_gain = LAMP_GAIN;
+            }
+        }
+    }
     mb.mat = gfx::mat::BUILT;
     for u in &b.units {
         if !u.draw_alive() && u.status.consumed { continue; }
@@ -561,7 +574,7 @@ pub(super) fn build_scene(b: &Battle, g: &Game, cam: &Camera3D) -> SceneMeshes {
             draw_civilian(&mut mb, u, base, sun, ambient, cam_pos, fog);
         } else {
             mb.mat = gfx::mat::SKIN;
-            draw_alien(&mut mb, b, g, u, base, sun, ambient);
+            draw_alien(&mut mb, b, g, u, base, sun, ambient, cam_pos);
         }
     }
     draw_flare_solids(&mut mb, b, g, cam);
@@ -1021,7 +1034,63 @@ pub(super) const SOLDIER_HELMET_SIZE_Y: f32 = 0.18;
 pub(super) const SOLDIER_RAW_HEIGHT_M: f32 = SOLDIER_HELMET_CENTER_Y + SOLDIER_HELMET_SIZE_Y * 0.5;
 pub(super) const SOLDIER_SCALE: f32 = SOLDIER_HEIGHT_M / SOLDIER_RAW_HEIGHT_M;
 
-pub(super) fn draw_soldier(mb: &mut MB, _b: &Battle, g: &Game, u: &Unit, base: Vec3, sun: Vec3, ambient: f32, cam_pos: Vec3, fog: Color, lamp_on: bool) {
+fn append_dem_batch_to_mb(mb: &mut MB, batch: crate::dem_cache::DemTransformedBatch) {
+    if !batch.lit_verts.is_empty() && batch.lit_verts.len() <= MB_MAX {
+        let base_idx = mb.lit.room(batch.lit_verts.len());
+        mb.lit.v.extend(batch.lit_verts);
+        for idx in batch.lit_indices {
+            mb.lit.i.push(base_idx.saturating_add(idx));
+        }
+    }
+    if !batch.glow_verts.is_empty() && batch.glow_verts.len() <= MB_MAX {
+        let base_idx = mb.glow.room(batch.glow_verts.len());
+        mb.glow.v.extend(batch.glow_verts);
+        for idx in batch.glow_indices {
+            mb.glow.i.push(base_idx.saturating_add(idx));
+        }
+    }
+}
+
+pub(super) fn draw_soldier(mb: &mut MB, b: &Battle, g: &Game, u: &Unit, base: Vec3, sun: Vec3, ambient: f32, cam_pos: Vec3, fog: Color, lamp_on: bool) {
+    if u.unit_species != crate::refugees::Species::Human {
+        if let Some(ak_idx) = u.unit_species.alien_kind_index() {
+            let mut proxy = u.clone();
+            proxy.alien_kind = ak_idx;
+            draw_alien(mb, b, g, &proxy, base, sun, ambient, cam_pos);
+            return;
+        }
+    }
+    {
+        let mut cache = g.dem_models.borrow_mut();
+        if let Some(model) = cache.soldier() {
+            let cam_dist = base.distance(cam_pos);
+            let lod = crate::dem_cache::select_dem_lod(cam_dist, false, model);
+            let (clip, looped) = crate::dem_cache::select_dem_clip(crate::dem_cache::UnitAnimQuery {
+                is_soldier_rig: true,
+                moving: !u.path.is_empty(),
+                kneeling: u.kneeling,
+                attacking: u.muzzle > 0.05,
+                hurt: u.hit_flash > 0.05,
+                dead: !u.draw_alive(),
+            });
+            let arm_def = &ARMORS[u.armor as usize % ARMORS.len()];
+            let tint = if u.armor > 0 { arm_def.color } else { [0.85, 0.92, 0.86] };
+            let batch = crate::dem_cache::sample_transformed_dem_batch(
+                model,
+                clip,
+                b.time + u.anim_phase * 0.1,
+                looped,
+                lod,
+                base,
+                u.draw_facing(),
+                tint,
+            );
+            if !batch.lit_verts.is_empty() {
+                append_dem_batch_to_mb(mb, batch);
+                return;
+            }
+        }
+    }
     let armored = u.armor > 0;
     let arm_def = &ARMORS[u.armor as usize % ARMORS.len()];
     let uniform = if armored {
@@ -1252,7 +1321,36 @@ pub(super) fn draw_civilian(mb: &mut MB, u: &Unit, base: Vec3, sun: Vec3, ambien
     sbx(mb, vec3(0.0, 1.65 + bob, -0.02), vec3(0.36, 0.07, 0.32), apply(hair), 1.1);
 }
 
-pub(super) fn draw_alien(mb: &mut MB, b: &Battle, g: &Game, u: &Unit, base: Vec3, sun: Vec3, ambient: f32) {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_alien(mb: &mut MB, b: &Battle, g: &Game, u: &Unit, base: Vec3, sun: Vec3, ambient: f32, cam_pos: Vec3) {
+    if !b.underwater && !u.status.buried {
+        let mut cache = g.dem_models.borrow_mut();
+        if let Some(model) = cache.creature(u.alien_kind) {
+            let lod = crate::dem_cache::select_dem_lod(base.distance(cam_pos), false, model);
+            let (clip, looped) = crate::dem_cache::select_dem_clip(crate::dem_cache::UnitAnimQuery {
+                is_soldier_rig: u.alien_kind == 11,
+                moving: !u.path.is_empty(),
+                kneeling: false,
+                attacking: u.muzzle > 0.05,
+                hurt: u.hit_flash > 0.05,
+                dead: !u.draw_alive(),
+            });
+            let batch = crate::dem_cache::sample_transformed_dem_batch(
+                model,
+                clip,
+                b.time + u.anim_phase * 0.1,
+                looped,
+                lod,
+                base,
+                u.draw_facing(),
+                [1.0, 1.0, 1.0],
+            );
+            if !batch.lit_verts.is_empty() {
+                append_dem_batch_to_mb(mb, batch);
+                return;
+            }
+        }
+    }
     let ak = alien_def(&g.data, b.underwater, u.alien_kind as u8, b.mission.tier);
     let body = Color::new(ak.body[0], ak.body[1], ak.body[2], 1.0);
     let accent = Color::new(ak.accent[0], ak.accent[1], ak.accent[2], 1.0);
@@ -1557,4 +1655,3 @@ pub(super) fn draw_underwater_fx(b: &Battle, cam: &Camera3D) {
     }
 
 }
-

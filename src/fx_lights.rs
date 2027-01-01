@@ -1478,7 +1478,7 @@ pub fn build_battle_fx(
     sky_lamp: Option<gfx::SkyLamp>,
     hand_lamps: &[gfx::Lamp],
 ) -> FxSceneOutput {
-    let has_live_pools = !b.underwater && b.tiles.iter().any(|t| t.pool > 0);
+    let has_live_pools = !b.underwater && (!b.glow_pools.is_empty() || b.tiles.iter().any(|t| t.pool > 0));
     let has_live_fire = !b.underwater && b.tiles.iter().any(|t| t.fire > 0);
     if b.underwater || (g.dbg_fx & (FX_FIRE | FX_GLOW) == 0 && !has_live_pools && !has_live_fire) {
         return FxSceneOutput {
@@ -1518,6 +1518,22 @@ pub fn build_battle_fx(
                         seed,
                         tile_x: x,
                         tile_y: y,
+                    });
+                }
+            }
+        }
+        for gp in &b.glow_pools {
+            if gp.x >= 0 && gp.x < TW && gp.y >= 0 && gp.y < TH {
+                let idx = (gp.y * TW + gp.x) as usize;
+                if b.tiles[idx].pool == 0 {
+                    let seed = hash2_i32(gp.x, gp.y, 0x610A_BEEF);
+                    let base_y = b.tiles[idx].h as f32 * 0.62;
+                    pools.push(GlowPool {
+                        pos: vec3(gp.x as f32 * TILE, base_y, gp.y as f32 * TILE),
+                        width: gp.radius_m.clamp(0.8, 2.4),
+                        seed,
+                        tile_x: gp.x,
+                        tile_y: gp.y,
                     });
                 }
             }
@@ -2040,6 +2056,8 @@ mod tests {
             withdraw_armed: false,
             active_hand_flares: Vec::new(),
             active_sky_flare_turns: 0,
+            glow_pools: Vec::new(),
+            suppress_landing_craft: false,
         }
     }
 
@@ -2138,4 +2156,3 @@ mod tests {
         assert_eq!(arb.lamps.len(), 14);
     }
 }
-

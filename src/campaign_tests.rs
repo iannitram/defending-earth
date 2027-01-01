@@ -86,7 +86,7 @@
         // New live captive can now be admitted into the freed 8th slot.
         let (adm2, lost2) = base.admit_live_captives(vec![CapturedAlienSpec {
             kind: 2,
-            name: "Lash".into(),
+            name: "Lash".into() ,
             underwater: false,
             studied: false,
         }]);
@@ -350,9 +350,11 @@
         let ref_q = facility_def(FacilityType::RefugeeQuarters);
         assert_eq!((ref_q.name_surface, ref_q.name_water, ref_q.cost, ref_q.build_days, ref_q.upkeep, ref_q.refugee_cap), ("REFUGEE QUARTERS", "REFUGEE BERTHS", 400_000, 16, 11_000, 12));
 
-        assert_eq!(RESEARCH_SURFACE.len(), 21);
+        assert_eq!(RESEARCH_SURFACE.len(), 22);
         let af = RESEARCH_SURFACE.iter().find(|t| t.id == "ALIEN_FOOD").expect("ALIEN_FOOD");
         assert_eq!((af.name, af.points, af.prereqs, af.category), ("REFUGEE RATIONS", 150, &["STUDY_TENDER"][..], "Biology"));
+        let cr = RESEARCH_SURFACE.iter().find(|t| t.id == "CONTROL_REMOVAL").expect("CONTROL_REMOVAL");
+        assert_eq!((cr.name, cr.points, cr.category), ("CONTROL HARDWARE REMOVAL", 260, "Biology"));
     }
 
     #[test]
@@ -796,4 +798,3 @@
         assert_eq!(squad[0].ribbon_level(RibbonKind::Charmed), 1, "stray kill + 18% hit awards CHARMED L1");
         assert_eq!(squad[1].history.kia_mission, "LANDING SITE // BURR");
     }
-

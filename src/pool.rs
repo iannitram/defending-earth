@@ -29,6 +29,7 @@ pub struct PoolSoldier {
     pub nickname: String,
     pub bio: String,
     pub look: Look,
+    pub face_sliders: Option<crate::head_sliders::FaceSliders>,
     pub favoured_ribbon: Option<RibbonKind>,
     pub start_with_me: bool,
     pub deployments: u32,
@@ -38,12 +39,14 @@ impl PoolSoldier {
     pub fn new_random(pool_id: u64, rng: &mut Rng) -> Self {
         let look = Look::random(rng);
         let name = sanitize_pool_text(&look.name(rng), MAX_NAME_LEN);
+        let face_sliders = Some(crate::head_sliders::FaceSliders::from_look(&look));
         Self {
             pool_id,
             name,
             nickname: String::new(),
             bio: String::new(),
             look,
+            face_sliders,
             favoured_ribbon: None,
             start_with_me: true,
             deployments: 0,
@@ -258,7 +261,7 @@ pub fn pool_to_json(pool: &PoolFile) -> String {
         .soldiers
         .iter()
         .map(|ps| {
-            serde_json::json!({
+            let mut obj = serde_json::json!({
                 "pool_id": ps.pool_id,
                 "name": sanitize_pool_text(&ps.name, MAX_NAME_LEN),
                 "nickname": sanitize_pool_text(&ps.nickname, MAX_NICKNAME_LEN),
@@ -267,7 +270,11 @@ pub fn pool_to_json(pool: &PoolFile) -> String {
                 "start_with_me": ps.start_with_me,
                 "deployments": ps.deployments,
                 "look": look_to_json(&ps.look),
-            })
+            });
+            if let (Some(fs), Some(map)) = (&ps.face_sliders, obj.as_object_mut()) {
+                map.insert("face_sliders".to_string(), fs.to_json_value());
+            }
+            obj
         })
         .collect();
     let citations: Vec<&'static str> = pool.known_citations.iter().map(|c| c.id()).collect();
@@ -334,6 +341,9 @@ pub fn pool_from_json(raw: &str) -> Result<PoolFile, String> {
             .get("look")
             .ok_or_else(|| format!("soldiers[{}] missing look", idx))?;
         let look = look_from_json(look_val)?;
+        let face_sliders = sobj
+            .get("face_sliders")
+            .and_then(crate::head_sliders::FaceSliders::from_json_value);
 
         soldiers.push(PoolSoldier {
             pool_id: pid,
@@ -341,6 +351,7 @@ pub fn pool_from_json(raw: &str) -> Result<PoolFile, String> {
             nickname,
             bio,
             look,
+            face_sliders,
             favoured_ribbon,
             start_with_me,
             deployments,
@@ -437,9 +448,10 @@ fn apply_pool_entry_to_soldier(s: &mut Soldier, ps: &mut PoolSoldier) {
     s.history.deployments = ps.deployments;
     s.history.nickname = ps.nickname.clone();
     s.history.bio = ps.bio.clone();
+    s.history.face_sliders = ps.face_sliders;
     s.history.favoured_ribbon = ps.favoured_ribbon;
     s.history.ribbons = [0; 11];
-    s.history.ribbon_points = [0; 11];
+    s.history.ribbon_points = crate::head_sliders::favoured_ribbon_head_start(ps.favoured_ribbon);
     s.history.ribbon_history.clear();
     if let Some(rk) = ps.favoured_ribbon {
         let idx = rk.index();
@@ -525,6 +537,9 @@ pub struct PoolUiState {
     pub list_scroll: usize,
     pub active_field: Option<usize>, // 0 = name, 1 = nickname, 2 = bio
     pub show_citations_book: bool,
+    pub show_face_sliders: bool,
+    pub slider_page: usize,
+    pub dress_preview: bool,
     pub dirty: bool,
 }
 
@@ -818,7 +833,22 @@ pub fn draw_pool(g: &mut Game) {
         veteran_mark: ps_snapshot.deployments > 1,
         ..Default::default()
     };
-    ui::portrait_card(&g.ui, pr, ps_snapshot.look, g.elapsed, true, wear);
+    if let Some(fs) = &ps_snapshot.face_sliders {
+        let mut preview_ribbons = [0u8; 11];
+        if let Some(rk) = ps_snapshot.favoured_ribbon {
+            preview_ribbons[rk.index()] = 1;
+        }
+        crate::head_sliders::draw_slider_portrait_card(
+            pr,
+            &ps_snapshot.look,
+            fs,
+            wear,
+            g.pool_ui.dress_preview,
+            &preview_ribbons,
+        );
+    } else {
+        ui::portrait_card(&g.ui, pr, ps_snapshot.look, g.elapsed, true, wear);
+    }
 
     let mut cy = pr.bottom() + 20.0;
     g.ui.bold(pr.x, cy, 16.0, TEXT, &g.ui.fit(16.0, &ps_snapshot.name, card_w, true));
@@ -987,26 +1017,105 @@ pub fn draw_pool(g: &mut Game) {
     }
     fy += 54.0;
 
-    // Shared Look appearance form
-    let mut edited_look = g.pool.soldiers[sel].look;
-    let look_changed = crate::base::draw_look_controls(&g.ui, &mut edited_look, fx, fy, fw, (row - 3.0).max(23.0));
-    if look_changed {
+    if g.pool_ui.show_face_sliders {
+        let mut fs = g.pool.soldiers[sel]
+            .face_sliders
+            .unwrap_or_else(|| crate::head_sliders::FaceSliders::from_look(&g.pool.soldiers[sel].look));
+        let per_page = 9usize;
+        let pages = crate::head_sliders::SLIDER_COUNT.div_ceil(per_page);
+        let page = g.pool_ui.slider_page.min(pages.saturating_sub(1));
+        let start = page * per_page;
+        let end = (start + per_page).min(crate::head_sliders::SLIDER_COUNT);
+        g.ui.label(
+            fx,
+            fy + 10.0,
+            8.5,
+            AMBER,
+            &format!("26-SLIDER HEAD DESIGNER // PAGE {}/{}", page + 1, pages),
+        );
+        if button(&g.ui, Rect::new(fx + fw - 134.0, fy - 2.0, 62.0, 20.0), "< PREV", Btn::Ghost, page > 0) {
+            g.pool_ui.slider_page = page.saturating_sub(1);
+        }
+        if button(&g.ui, Rect::new(fx + fw - 66.0, fy - 2.0, 62.0, 20.0), "NEXT >", Btn::Ghost, page + 1 < pages) {
+            g.pool_ui.slider_page = page + 1;
+        }
+        let mut sy = fy + 24.0;
+        let mut changed_fs = false;
+        for idx in start..end {
+            let def = &crate::head_sliders::SLIDER_DEFS[idx];
+            let (smin, smax) = (-def.limit, def.limit);
+            let cur = fs.get(idx);
+            let step = ((smax - smin) * 0.10).max(0.05);
+            g.ui.text(fx, sy + 13.0, 8.0, TEXT, def.label);
+            if button(&g.ui, Rect::new(fx + 148.0, sy, 24.0, 19.0), "-", Btn::Ghost, cur > smin + 1e-4) {
+                fs.set(idx, cur - step);
+                changed_fs = true;
+            }
+            let frac = ((fs.get(idx) - smin) / (smax - smin).max(1e-4)).clamp(0.0, 1.0);
+            ui::bar(
+                Rect::new(fx + 176.0, sy + 6.0, (fw - 252.0).max(60.0), 7.0),
+                frac,
+                1.0,
+                CYAN,
+                Color { a: 0.35, ..BLACK },
+            );
+            if button(&g.ui, Rect::new(fx + fw - 70.0, sy, 24.0, 19.0), "+", Btn::Ghost, cur < smax - 1e-4) {
+                fs.set(idx, cur + step);
+                changed_fs = true;
+            }
+            g.ui.text(fx + fw - 42.0, sy + 13.0, 7.5, DIM, &format!("{:+.2}", fs.get(idx)));
+            sy += 22.0;
+        }
+        if changed_fs {
+            g.pool.soldiers[sel].face_sliders = Some(fs);
+            let _ = save_default_pool(&g.pool);
+            g.pool_ui.dirty = false;
+        }
+    } else {
+        // Shared Look appearance form
+        let mut edited_look = g.pool.soldiers[sel].look;
+        let look_changed = crate::base::draw_look_controls(&g.ui, &mut edited_look, fx, fy, fw, (row - 3.0).max(23.0));
+        if look_changed {
+            g.pool_ui.active_field = None;
+            g.pool.soldiers[sel].look = edited_look;
+            g.pool.soldiers[sel].face_sliders = Some(crate::head_sliders::FaceSliders::from_look(&edited_look));
+            let _ = save_default_pool(&g.pool);
+            g.pool_ui.dirty = false;
+        }
+    }
+
+    // Bottom randomize look + 26-slider / dress uniform toggles inside editor
+    let rand_look_r = Rect::new(fx + 86.0, right.bottom() - 38.0, 156.0, 28.0);
+    if button(&g.ui, rand_look_r, "RANDOMIZE FACE", Btn::Normal, true) {
         g.pool_ui.active_field = None;
-        g.pool.soldiers[sel].look = edited_look;
+        let mut rng = g.fx.clone();
+        let seed = u64::from(rng.next_u32()) << 32 | u64::from(rng.next_u32());
+        g.fx = rng.clone();
+        let new_look = Look::random(&mut rng);
+        g.pool.soldiers[sel].look = new_look;
+        g.pool.soldiers[sel].face_sliders = Some(crate::head_sliders::FaceSliders::from_seed(seed));
         let _ = save_default_pool(&g.pool);
         g.pool_ui.dirty = false;
     }
-
-    // Bottom randomize look button inside editor
-    let rand_look_r = Rect::new(fx + 86.0, right.bottom() - 38.0, 180.0, 28.0);
-    if button(&g.ui, rand_look_r, "RANDOMIZE APPEARANCE", Btn::Normal, true) {
-        g.pool_ui.active_field = None;
-        let mut rng = g.fx.clone();
-        let _ = rng.next_u32();
-        g.fx = rng.clone();
-        g.pool.soldiers[sel].look = Look::random(&mut rng);
-        let _ = save_default_pool(&g.pool);
-        g.pool_ui.dirty = false;
+    let slider_btn_r = Rect::new(rand_look_r.right() + 8.0, right.bottom() - 38.0, 138.0, 28.0);
+    if button(
+        &g.ui,
+        slider_btn_r,
+        if g.pool_ui.show_face_sliders { "PRESET LOOK" } else { "26-SLIDER FACE" },
+        if g.pool_ui.show_face_sliders { Btn::Primary } else { Btn::Normal },
+        true,
+    ) {
+        g.pool_ui.show_face_sliders = !g.pool_ui.show_face_sliders;
+    }
+    let dress_btn_r = Rect::new(slider_btn_r.right() + 8.0, right.bottom() - 38.0, 128.0, 28.0);
+    if button(
+        &g.ui,
+        dress_btn_r,
+        if g.pool_ui.dress_preview { "DRESS UNIFORM" } else { "FIELD KIT" },
+        if g.pool_ui.dress_preview { Btn::Primary } else { Btn::Ghost },
+        true,
+    ) {
+        g.pool_ui.dress_preview = !g.pool_ui.dress_preview;
     }
 }
 
@@ -1214,6 +1323,7 @@ mod tests {
                 hair_color: 4,
                 facial_hair: 0,
             },
+            face_sliders: None,
             favoured_ribbon: Some(RibbonKind::Scout),
             start_with_me: true,
             deployments: 3,
@@ -1237,6 +1347,7 @@ mod tests {
                 hair_color: 1,
                 facial_hair: 2,
             },
+            face_sliders: None,
             favoured_ribbon: None,
             start_with_me: false,
             deployments: 0,
@@ -1347,4 +1458,3 @@ mod tests {
         assert_eq!(buf.len(), 16);
     }
 }
-

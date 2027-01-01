@@ -290,6 +290,7 @@ impl SimulatedCampaign {
                     nickname: s.history.nickname.clone(),
                     bio: "Hearth Volunteer".to_string(),
                     look: s.look,
+                    face_sliders: None,
                     favoured_ribbon: Some(RibbonKind::Rifle),
                     start_with_me: true,
                     deployments: 1,

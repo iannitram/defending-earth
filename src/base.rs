@@ -236,7 +236,7 @@ fn draw_soldier_3d_preview(r: Rect, s: &Soldier, g: &Game) {
         draw_circle(rc.x, rc.y, 1.5, ui::WHITE);
     }
     // Dive rig thruster pack
-    if s.armor >= 3 {
+    if (3..=5).contains(&s.armor) {
         for side in [-1.0f32, 1.0] {
             let tp = project(side * 0.22, 1.10, -0.16);
             draw_rectangle(tp.x - 3.0, tp.y - 7.0, 6.0, 14.0, Color::new(0.25, 0.28, 0.32, 1.0));
@@ -566,7 +566,15 @@ fn draw_memorial_wall(g: &mut Game, list: Rect, d: Rect, entries: &[MemorialEntr
 
     let e = &entries[g.memorial_selected];
     let pr = Rect::new(d.x + 16.0, d.y + 16.0, 152.0, 212.0);
-    ui::portrait_card(&g.ui, pr, e.look, g.elapsed, true, e.wear);
+    if e.history.species == crate::refugees::Species::Human {
+        let fs = e
+            .history
+            .face_sliders
+            .unwrap_or_else(|| crate::head_sliders::FaceSliders::from_look(&e.look));
+        crate::head_sliders::draw_slider_portrait_card(pr, &e.look, &fs, e.wear, true, &e.history.ribbons);
+    } else {
+        ui::portrait_card(&g.ui, pr, e.look, g.elapsed, true, e.wear);
+    }
 
     let ix = pr.right() + 20.0;
     let avail = (d.right() - ix - 16.0).max(160.0);
@@ -771,7 +779,11 @@ fn draw_soldiers(g: &mut Game, c: Rect) {
     let Some(s) = s else { return; };
     let wear = s.portrait_wear();
     let pr = Rect::new(d.x + 10.0, d.y + 10.0, 108.0, 158.0);
-    ui::portrait_card(&g.ui, pr, s.look, g.elapsed, true, wear);
+    if let Some(fs) = &s.history.face_sliders {
+        crate::head_sliders::draw_slider_portrait_card(pr, &s.look, fs, wear, false, &s.history.ribbons);
+    } else {
+        ui::portrait_card(&g.ui, pr, s.look, g.elapsed, true, wear);
+    }
 
     let fig_r = Rect::new(d.x + 124.0, d.y + 10.0, 122.0, 158.0);
     draw_soldier_3d_preview(fig_r, &s, g);
@@ -847,11 +859,22 @@ fn draw_soldiers(g: &mut Game, c: Rect) {
     draw_rectangle(d.x + 14.0, eq_y - 8.0, d.w - 28.0, 1.0, Color { a: 0.35, ..CYAN_DIM });
     g.ui.label(d.x + 14.0, eq_y + 8.0, 10.0, CYAN, "TACTICAL LOADOUT");
 
-    let wsel = g.data.weapons[s.weapon].clone();
-    let clip_size = g.data.clip_size(&wsel);
+    let is_reach_only = s.history.species == crate::refugees::Species::Regent
+        || s.weapon >= g.data.weapons.len();
+    let wsel = g
+        .data
+        .weapons
+        .get(s.weapon)
+        .cloned()
+        .unwrap_or_else(|| g.data.weapons[0].clone());
+    let clip_size = if is_reach_only { 0 } else { g.data.clip_size(&wsel) };
     g.ui.text(d.x + 14.0, eq_y + 26.0, 9.5, DIM, "WEAPON:");
-    g.ui.bold(d.x + 74.0, eq_y + 26.0, 11.0, TEXT, wsel.name);
-    g.ui.text(d.x + 230.0, eq_y + 26.0, 9.5, DIM, &format!("AMMO {}/{} (x{} SPARE)", s.ammo, clip_size, s.spare));
+    if is_reach_only {
+        g.ui.bold(d.x + 74.0, eq_y + 26.0, 11.0, CYAN, "REACH ONLY (NO FIREARM)");
+    } else {
+        g.ui.bold(d.x + 74.0, eq_y + 26.0, 11.0, TEXT, wsel.name);
+        g.ui.text(d.x + 230.0, eq_y + 26.0, 9.5, DIM, &format!("AMMO {}/{} (x{} SPARE)", s.ammo, clip_size, s.spare));
+    }
 
     // Right side of tactical loadout: 3D Equipment Inspector
     let r_insp = Rect::new(d.x + d.w - 236.0, eq_y + 4.0, 224.0, 150.0);
@@ -861,7 +884,7 @@ fn draw_soldiers(g: &mut Game, c: Rect) {
     let idx = g.selected_soldier;
     let (gren, smoke, med) = (g.soldiers[idx].grenades, g.soldiers[idx].smoke_grenades, g.soldiers[idx].medkits);
 
-    let w_wt = g.data.item(wsel.game, wsel.item).weight as i32;
+    let w_wt = if is_reach_only { 0 } else { g.data.item(wsel.game, wsel.item).weight as i32 };
     let arm_wt = ARMORS[s.armor as usize % ARMORS.len()].weight;
     let total_wt = w_wt + arm_wt + (gren as i32 * 3) + (smoke as i32 * 2) + (med as i32 * 5) + (s.spare * 2) + if s.has_knife { 1 } else { 0 };
     let max_str = s.stats.strength;
@@ -917,11 +940,12 @@ fn draw_soldiers(g: &mut Game, c: Rect) {
         }
     }
 
-    // Weapon choice row
+    // Weapon choice row (filtered by environment and species capability)
     let water_base = g.bases.get(g.selected_base).map(|b| b.water).unwrap_or(false);
     let avail: Vec<usize> = g.available_weapons().into_iter().filter(|i| {
         let w = &g.data.weapons[*i];
-        if water_base { w.env != Env::Surface } else { w.env != Env::Underwater }
+        let env_ok = if water_base { w.env != Env::Surface } else { w.env != Env::Underwater };
+        env_ok && crate::refugees::can_species_use_weapon(s.history.species, w.name, w.cat)
     }).collect();
 
     let mut wx = d.x + 14.0;
@@ -1475,13 +1499,53 @@ fn draw_facilities(g: &mut Game, c: Rect) {
                 dy += 8.0;
                 let cap = b.holding_cap();
                 let held = b.live_captive_count();
+                let has_removal = g
+                    .researched_techs
+                    .iter()
+                    .any(|t| t == crate::refugees::CONTROL_REMOVAL_TECH_ID);
+                let ref_cap = b.refugee_capacity();
+                let ref_used = g
+                    .soldiers
+                    .iter()
+                    .filter(|s| !s.dead && s.history.species != crate::refugees::Species::Human)
+                    .count() as i32;
                 g.ui.bold(info_panel.x + 12.0, dy, 10.0, AMBER, &format!("HOLDING: {} / {} CAPTIVES", held, cap));
                 dy += 16.0;
-                for alien in b.captured_aliens.iter().filter(|a| !a.studied).take(5) {
-                    g.ui.text(info_panel.x + 16.0, dy, 8.5, CYAN, &format!("• {} // HELD LIVE // AWAITING STUDY", alien.name));
+                let mut free_action_idx: Option<(usize, crate::refugees::Species)> = None;
+                for (ci, alien) in b.captured_aliens.iter().enumerate() {
+                    if alien.studied {
+                        continue;
+                    }
+                    g.ui.text(info_panel.x + 16.0, dy, 8.5, CYAN, &format!("• {} // HELD LIVE", alien.name));
+                    if free_action_idx.is_none()
+                        && crate::refugees::can_free_captive(
+                            has_removal,
+                            b.water,
+                            alien.kind,
+                            alien.studied,
+                            ref_used,
+                            ref_cap,
+                        )
+                        .is_ok()
+                    {
+                        if let Some(sp) = crate::refugees::Species::from_captive_kind(b.water, alien.kind) {
+                            free_action_idx = Some((ci, sp));
+                        }
+                    }
                     dy += 15.0;
                 }
-                if held == 0 {
+                if let Some((ci, sp)) = free_action_idx {
+                    dy += 4.0;
+                    if button(
+                        &g.ui,
+                        Rect::new(info_panel.x + 14.0, dy, info_panel.w - 28.0, 28.0),
+                        &format!("FREE {} INTO SQUAD", sp.display_name()),
+                        Btn::Primary,
+                        true,
+                    ) {
+                        g.free_holding_captive(g.selected_base, ci, sp);
+                    }
+                } else if held == 0 {
                     g.ui.text(info_panel.x + 16.0, dy, 8.5, DIM, "Holding is empty. Stun a hostile in the field and bring it back alive.");
                 }
             }
@@ -2239,7 +2303,7 @@ fn draw_launch(g: &mut Game, c: Rect) {
         let nw = right.w * 0.42 - 32.0;
         g.ui.text(right.x + 28.0, y, 9.0, TEXT, &g.ui.fit(9.0, &s.name, nw, false));
         g.ui.text(right.x + right.w * 0.42, y, 8.0, DIM, &g.ui.fit(8.0, &g.data.weapons[s.weapon].name, right.w * 0.26, false));
-        g.ui.text(right.x + right.w * 0.70, y, 8.0, if ARMORS[s.armor as usize].underwater { CYAN } else { DIM }, &g.ui.fit(8.0, ARMORS[s.armor as usize].name, right.w * 0.22, false));
+        g.ui.text(right.x + right.w * 0.70, y, 8.0, if ARMORS[s.armor as usize % ARMORS.len()].underwater { CYAN } else { DIM }, &g.ui.fit(8.0, ARMORS[s.armor as usize % ARMORS.len()].name, right.w * 0.22, false));
         g.ui.text(right.x + right.w - 54.0, y, 8.0, DIM, &format!("G{} M{}", s.grenades, s.medkits));
         y += 19.0;
         if y > right.y + right.h - 120.0 { break; }
@@ -2485,7 +2549,11 @@ pub fn draw_editor(g: &mut Game) {
     let wear = s.portrait_wear();
     // --- left: framed 6-stage portrait and full service dossier
     let pr = Rect::new(24.0, 56.0, 252.0, 272.0);
-    ui::portrait_card(&g.ui, pr, s.look, g.elapsed, true, wear);
+    if let Some(fs) = &s.history.face_sliders {
+        crate::head_sliders::draw_slider_portrait_card(pr, &s.look, fs, wear, true, &s.history.ribbons);
+    } else {
+        ui::portrait_card(&g.ui, pr, s.look, g.elapsed, true, wear);
+    }
     let disp_name = if s.history.nickname.trim().is_empty() {
         s.name.clone()
     } else {
