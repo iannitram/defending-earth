@@ -62,7 +62,7 @@
       "group": "movement",
       "value": 4,
       "unit": "TU",
-      "source": "src/data.rs walk_cost"
+      "source": "src/tactical.rs walk_cost"
     },
     {
       "name": "level down extra",
