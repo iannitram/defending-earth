@@ -1,0 +1,267 @@
+{
+  "version": 1,
+  "source": "MPFB2 CC0 v2.0.18 (source_assets/mpfb2_cc0)",
+  "notes": "26 head sliders mapped to verified MPFB2 .target.gz morph files. Limits are conservative so extreme combinations never self-intersect.",
+  "sliders": [
+    {
+      "key": "head_width",
+      "name": "Head width",
+      "group": 1,
+      "group_name": "Head shape",
+      "neg_files": ["head/head-scale-horiz-decr.target.gz"],
+      "pos_files": ["head/head-scale-horiz-incr.target.gz"],
+      "limit_neg": 0.65,
+      "limit_pos": 0.65
+    },
+    {
+      "key": "head_height",
+      "name": "Head height",
+      "group": 1,
+      "group_name": "Head shape",
+      "neg_files": ["head/head-scale-vert-decr.target.gz"],
+      "pos_files": ["head/head-scale-vert-incr.target.gz"],
+      "limit_neg": 0.65,
+      "limit_pos": 0.65
+    },
+    {
+      "key": "head_depth",
+      "name": "Head depth",
+      "group": 1,
+      "group_name": "Head shape",
+      "neg_files": ["head/head-scale-depth-decr.target.gz"],
+      "pos_files": ["head/head-scale-depth-incr.target.gz"],
+      "limit_neg": 0.65,
+      "limit_pos": 0.65
+    },
+    {
+      "key": "head_taper",
+      "name": "Head taper",
+      "group": 1,
+      "group_name": "Head shape",
+      "neg_files": ["head/head-triangular.target.gz"],
+      "pos_files": ["head/head-invertedtriangular.target.gz"],
+      "limit_neg": 0.65,
+      "limit_pos": 0.65
+    },
+    {
+      "key": "brow_height",
+      "name": "Brow height",
+      "group": 2,
+      "group_name": "Brow and eyes",
+      "neg_files": ["eyebrows/eyebrows-trans-down.target.gz"],
+      "pos_files": ["eyebrows/eyebrows-trans-up.target.gz"],
+      "limit_neg": 0.70,
+      "limit_pos": 0.70
+    },
+    {
+      "key": "brow_ridge",
+      "name": "Brow ridge",
+      "group": 2,
+      "group_name": "Brow and eyes",
+      "neg_files": ["eyebrows/eyebrows-trans-backward.target.gz"],
+      "pos_files": ["eyebrows/eyebrows-trans-forward.target.gz"],
+      "limit_neg": 0.70,
+      "limit_pos": 0.70
+    },
+    {
+      "key": "eye_size",
+      "name": "Eye size",
+      "group": 2,
+      "group_name": "Brow and eyes",
+      "neg_files": ["eyes/l-eye-scale-decr.target.gz", "eyes/r-eye-scale-decr.target.gz"],
+      "pos_files": ["eyes/l-eye-scale-incr.target.gz", "eyes/r-eye-scale-incr.target.gz"],
+      "limit_neg": 0.65,
+      "limit_pos": 0.65
+    },
+    {
+      "key": "eye_spacing",
+      "name": "Eye spacing",
+      "group": 2,
+      "group_name": "Brow and eyes",
+      "neg_files": ["eyes/l-eye-trans-in.target.gz", "eyes/r-eye-trans-in.target.gz"],
+      "pos_files": ["eyes/l-eye-trans-out.target.gz", "eyes/r-eye-trans-out.target.gz"],
+      "limit_neg": 0.65,
+      "limit_pos": 0.65
+    },
+    {
+      "key": "nose_length",
+      "name": "Nose length",
+      "group": 3,
+      "group_name": "Nose",
+      "neg_files": ["nose/nose-scale-vert-decr.target.gz"],
+      "pos_files": ["nose/nose-scale-vert-incr.target.gz"],
+      "limit_neg": 0.70,
+      "limit_pos": 0.70
+    },
+    {
+      "key": "nose_width",
+      "name": "Nose width",
+      "group": 3,
+      "group_name": "Nose",
+      "neg_files": ["nose/nose-scale-horiz-decr.target.gz"],
+      "pos_files": ["nose/nose-scale-horiz-incr.target.gz"],
+      "limit_neg": 0.70,
+      "limit_pos": 0.70
+    },
+    {
+      "key": "nose_bridge",
+      "name": "Nose bridge",
+      "group": 3,
+      "group_name": "Nose",
+      "neg_files": ["nose/nose-hump-decr.target.gz"],
+      "pos_files": ["nose/nose-hump-incr.target.gz"],
+      "limit_neg": 0.70,
+      "limit_pos": 0.70
+    },
+    {
+      "key": "nose_tip",
+      "name": "Nose tip",
+      "group": 3,
+      "group_name": "Nose",
+      "neg_files": ["nose/nose-point-down.target.gz"],
+      "pos_files": ["nose/nose-point-up.target.gz"],
+      "limit_neg": 0.70,
+      "limit_pos": 0.70
+    },
+    {
+      "key": "mouth_width",
+      "name": "Mouth width",
+      "group": 4,
+      "group_name": "Mouth and lips",
+      "neg_files": ["mouth/mouth-scale-horiz-decr.target.gz"],
+      "pos_files": ["mouth/mouth-scale-horiz-incr.target.gz"],
+      "limit_neg": 0.70,
+      "limit_pos": 0.70
+    },
+    {
+      "key": "mouth_height",
+      "name": "Mouth height",
+      "group": 4,
+      "group_name": "Mouth and lips",
+      "neg_files": ["mouth/mouth-trans-down.target.gz"],
+      "pos_files": ["mouth/mouth-trans-up.target.gz"],
+      "limit_neg": 0.70,
+      "limit_pos": 0.70
+    },
+    {
+      "key": "upper_lip",
+      "name": "Upper lip",
+      "group": 4,
+      "group_name": "Mouth and lips",
+      "neg_files": ["mouth/mouth-upperlip-volume-decr.target.gz"],
+      "pos_files": ["mouth/mouth-upperlip-volume-incr.target.gz"],
+      "limit_neg": 0.70,
+      "limit_pos": 0.70
+    },
+    {
+      "key": "lower_lip",
+      "name": "Lower lip",
+      "group": 4,
+      "group_name": "Mouth and lips",
+      "neg_files": ["mouth/mouth-lowerlip-volume-decr.target.gz"],
+      "pos_files": ["mouth/mouth-lowerlip-volume-incr.target.gz"],
+      "limit_neg": 0.70,
+      "limit_pos": 0.70
+    },
+    {
+      "key": "jaw_width",
+      "name": "Jaw width",
+      "group": 5,
+      "group_name": "Jaw and chin",
+      "neg_files": ["chin/chin-width-decr.target.gz"],
+      "pos_files": ["chin/chin-width-incr.target.gz"],
+      "limit_neg": 0.65,
+      "limit_pos": 0.65
+    },
+    {
+      "key": "jaw_angle",
+      "name": "Jaw angle",
+      "group": 5,
+      "group_name": "Jaw and chin",
+      "neg_files": ["chin/chin-bones-decr.target.gz"],
+      "pos_files": ["chin/chin-bones-incr.target.gz"],
+      "limit_neg": 0.65,
+      "limit_pos": 0.65
+    },
+    {
+      "key": "chin_length",
+      "name": "Chin length",
+      "group": 5,
+      "group_name": "Jaw and chin",
+      "neg_files": ["chin/chin-height-decr.target.gz"],
+      "pos_files": ["chin/chin-height-incr.target.gz"],
+      "limit_neg": 0.65,
+      "limit_pos": 0.65
+    },
+    {
+      "key": "chin_forward",
+      "name": "Chin forward",
+      "group": 5,
+      "group_name": "Jaw and chin",
+      "neg_files": ["chin/chin-prominent-decr.target.gz"],
+      "pos_files": ["chin/chin-prominent-incr.target.gz"],
+      "limit_neg": 0.65,
+      "limit_pos": 0.65
+    },
+    {
+      "key": "cheekbones",
+      "name": "Cheekbones",
+      "group": 6,
+      "group_name": "Cheeks and ears",
+      "neg_files": ["cheek/l-cheek-bones-decr.target.gz", "cheek/r-cheek-bones-decr.target.gz"],
+      "pos_files": ["cheek/l-cheek-bones-incr.target.gz", "cheek/r-cheek-bones-incr.target.gz"],
+      "limit_neg": 0.65,
+      "limit_pos": 0.65
+    },
+    {
+      "key": "cheek_fullness",
+      "name": "Cheek fullness",
+      "group": 6,
+      "group_name": "Cheeks and ears",
+      "neg_files": ["cheek/l-cheek-volume-decr.target.gz", "cheek/r-cheek-volume-decr.target.gz"],
+      "pos_files": ["cheek/l-cheek-volume-incr.target.gz", "cheek/r-cheek-volume-incr.target.gz"],
+      "limit_neg": 0.65,
+      "limit_pos": 0.65
+    },
+    {
+      "key": "ear_size",
+      "name": "Ear size",
+      "group": 6,
+      "group_name": "Cheeks and ears",
+      "neg_files": ["ears/l-ear-scale-decr.target.gz", "ears/r-ear-scale-decr.target.gz"],
+      "pos_files": ["ears/l-ear-scale-incr.target.gz", "ears/r-ear-scale-incr.target.gz"],
+      "limit_neg": 0.65,
+      "limit_pos": 0.65
+    },
+    {
+      "key": "ear_angle",
+      "name": "Ear angle",
+      "group": 6,
+      "group_name": "Cheeks and ears",
+      "neg_files": ["ears/l-ear-rot-backward.target.gz", "ears/r-ear-rot-backward.target.gz"],
+      "pos_files": ["ears/l-ear-rot-forward.target.gz", "ears/r-ear-rot-forward.target.gz"],
+      "limit_neg": 0.65,
+      "limit_pos": 0.65
+    },
+    {
+      "key": "age",
+      "name": "Age",
+      "group": 7,
+      "group_name": "Whole head",
+      "neg_files": ["head/head-age-decr.target.gz"],
+      "pos_files": ["head/head-age-incr.target.gz"],
+      "limit_neg": 0.70,
+      "limit_pos": 0.70
+    },
+    {
+      "key": "weight",
+      "name": "Weight",
+      "group": 7,
+      "group_name": "Whole head",
+      "neg_files": ["head/head-fat-decr.target.gz"],
+      "pos_files": ["head/head-fat-incr.target.gz"],
+      "limit_neg": 0.65,
+      "limit_pos": 0.65
+    }
+  ]
+}
