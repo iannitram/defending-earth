@@ -1,6 +1,6 @@
 # Defending Earth — Root Roadmap
 
-Updated: 2026-12-30
+Updated: 2027-01-01
 
 > **Note:** This root file tracks structured `1.0` delivery milestones and platform packaging. For full design, lore, and systems detail, see `docs/ROADMAP.md` (Working Draft 5).
 
@@ -34,6 +34,9 @@ sections:
 | Wave 15 | `design_tokens.rs` Shared design system token pass, WCAG contrast, `12h` clock, relay modals, and Steam Deck `1280x800` + `1920x1080`/`4K` focus navigation | `design-pass` | Complete | Focus rings non-overlapping and contrast ratios verified |
 | Wave 16 | 3-OS packaging (`linux` AppImage + zip, `windows` zip, `macos` `.app`), `.github/workflows/release.yml`, `docs/hangar-depot-entry.json`, and `scripts/releasecheck.py` | `linux`, `windows`, `macos`, `save-relay-and-packaging` | Complete | Clean-folder `releasecheck.py` proves `--self-test` writes zero files into launch directory |
 | Wave 17 | `tests/soak_1_0.rs` integration soak suite, Carbon Gate B full reconciliation, and `docs/CODE_MAP.md` & `docs/STATUS.md` RC sync | `bench-and-dice`, `repo` | Complete | `cargo clippy --all-targets -- -D warnings` + `cargo test --all-targets` green |
+| Waves 18–22 | CC0 MPFB2 `v2.0.18` base provenance, `taker` (Brooder) & `builder` (Lathe) Blender models, 26-slider soldier head/portraits/dress/body_kit suite, and `DEM1` v1 `24 Hz` rigging (`166` tests) | `graphics-and-models`, `soldiers-and-pool` | Complete (`a8fe6d31`) | `check_sizes.py` 11/11 pass; `dem_assets_smoke` green |
+| Waves 23–27 (Train 1) | `machines_and_footprints.rs` (Brooder & Lathe 4-form AI, exposed core armor, Step B `2.0 m` multi-square footprints & single-hit dedup), `dem_cache.rs` (`DEM1` `24 Hz` runtime skinning + `LOD0`/`LOD1` `> 38 m`, `--clock` globe header, CRT overlay removal), `base_interior.rs` (`26x26` indoor `BaseDefense`) & `map_recipes.rs` (4 surface place recipes + `OnBreak::Explode` / `Burn`), `refugees.rs` (`CONTROL_REMOVAL`, freed `Tender`/`Lash`/`Regent` & harnesses), and `head_sliders.rs` (26-slider in-game character designer + `SaveEnvelope` `roster_meta`) | `creatures-and-tactical`, `graphics-and-models`, `soldiers-and-pool`, `campaign-and-base` | Complete | `228/228` tests + `clippy -D warnings` green; Carbon-A/B Train 1 fixes verified |
+| Waves 28–32 (Train 2) | `signposts.rs` (5 campaign signposts, `MissionGoal::Rescue`, Batch `1..=3` `kind = 11` workers, `Empath` disguise reveal, pool-face privacy), `worker_voice_and_ui.rs` (`22,050 Hz` procedural WAV calls, word-wrapped `SignpostStoryModal`, `ORDER TO CRAFT [V]`, `1280x800`/`1920x1080` HUD rects & kerning), `moon.rs` (`SEED_LOCATION` gating, far-side crater/4-pylon map, `LUNAR_CLIMB_TU_COST = 2`, Tender vote & `"There are many."`), `stories_and_agent.rs` (`Ranger`/`Breacher`/`Guardian`/`Ghost` perks, `ShieldingRecord`, `BondTable`, `Moment of the Battle`, `FootprintTracker`, `--agent-play` CLI & 3 calibration auditors), and Wave 32 codemap/roadmap/mechanics sync | `campaign-and-base`, `bench-and-dice`, `creatures-and-tactical`, `repo` | Complete | `237/237` tests + `--bench 20` + `--bench-campaigns 1000` + `--agent-play` + `releasecheck.py` green |
 
 ## Development Stages
 
@@ -43,4 +46,6 @@ sections:
 | Waves 1–7 Baseline | `2.0 m` grid, G3 fire, G4 Glow, G5 photo skies, Package 0 Slices 1–5 + `--bench`, Packages 1/2/3/4a-4b/5a/10a, `DEM1` v1 loader (117 unit tests) | Complete (`de28d236`) | `2026-12-18` |
 | Dev Loop (Waves 8–16) | Root docs, Q70–Q73 code, `lib.rs`, `breakable.rs`, `creatures_vis.rs`, `saves.rs`, `relay.rs` (`save-relay` `v1.0.0-rc.5`), `campaign_bench.rs` (`--bench-campaigns 1000`), 3-OS archives, `scripts/releasecheck.py` | Complete | `2026-12-30` |
 | Design Pass & RC Soak (Wave 17) | `design-pass` — `design_tokens.rs`, Shared design system tokens, relay modals, controller/keyboard focus, `tests/soak_1_0.rs`, `docs/CODE_MAP.md` & `docs/STATUS.md` RC sync | Complete | `2026-12-30` |
+| Blender & DEM1 Rigging (Waves 18–22) | `P1`, `C09`, `C10`, `S1`, `H1`–`H3`, `R2`, `rig_all.py`, `tests/dem_assets_smoke.rs` | Complete (`a8fe6d31`) | `2026-12-31` |
+| Systems, Signposts, Moon & Agent CLI (Waves 23–32) | Stacked Trains 1 & 2 (`machines_and_footprints`, `dem_cache`, `base_interior`, `map_recipes`, `refugees`, `head_sliders`, `signposts`, `worker_voice_and_ui`, `moon`, `stories_and_agent`, `--agent-play`, codemap & roadmaps synced) | Complete | `2027-01-01` |
 | Post-1.0 | `merged-land-and-sea` (`2.0`), `android-mobile` (`After 1.0`) | Deferred | After `1.0` |

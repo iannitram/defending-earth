@@ -1,11 +1,15 @@
 # Defending Earth — Status
 
-Updated 2026-12-31 (Waves 18–22 — Blender Asset Completion & DEM1 Rigging Pipeline). Where the work stands, so anyone (or any later
+Updated 2027-01-01 (Waves 23–32 — Stacked Trains 1 & 2: Full Systems, DEM1 Runtime Skinning, Refugees, 26-Slider Heads, Signposts, Moon Finale & Agent CLI). Where the work stands, so anyone (or any later
 session) can pick it up. Plans are in `ROADMAP.md` (phase 1 has a numbered
 work order), the code is explained in `CODE_MAP.md`, look in `ART_BIBLE.md`,
 story in `LORE.md`, names in `NAMES.md`.
 
-**Right now:** graphics phases 1 and 2 are finished. Phase 3 is under way: flashlights and flares are built; fire, glow and the skies are next (see `HANDOFF.md`). Lore: land roster settled and creature names
+**2027-01-01 (Waves 23–32 complete on `main`):** Both stacked 5-wave build trains (`Train 1` Waves 23–27 and `Train 2` Waves 28–32) are built, adversarially reviewed by Carbon-A and Carbon-B, and merged onto `main` with `237/237` passing tests, zero `clippy -D warnings`, clean `releasecheck.py`, deterministic `--bench 20` and `--bench-campaigns 1000`, and window-free `--agent-play`:
+- **Train 1 (Waves 23–27):** Brooder & Lathe 4-form machine AI + exposed core armor + Step B `2.0 m` multi-square footprints (`src/machines_and_footprints.rs`), lazy `DEM1` `24 Hz` runtime skinning + `> 38 m` `LOD1` + `--clock` globe header + tactical CRT removal (`src/dem_cache.rs`, `src/tactical/scene.rs`), `26x26` indoor `BaseDefense` facility converter (`src/base_interior.rs`) + 4 surface raid place recipes & `OnBreak::Explode`/`Burn` chains (`src/map_recipes.rs`), freed `Tender`/`Lash`/`Regent` squad operatives + `CONTROL_REMOVAL` + harnesses (`src/refugees.rs`), and 26-slider MPFB2 character designer + `SaveEnvelope` `roster_meta` persistence (`src/head_sliders.rs`, `src/pool.rs`, `src/saves.rs`).
+- **Train 2 (Waves 28–32):** 5 campaign signposts + `MissionGoal::Rescue` + Batch `1..=3` `kind = 11` workers + `Empath` disguise reveal + pool-face privacy (`src/signposts.rs`), procedural `22,050 Hz` worker call WAVs + word-wrapped `SignpostStoryModal` + `[V] ORDER TO CRAFT` + non-overlapping `1280x800`/`1920x1080` HUD rects & punctuation kerning (`src/worker_voice_and_ui.rs`), `SEED_LOCATION`-gated Lunar Far-Side 4-pylon crater finale + `LUNAR_CLIMB_TU_COST = 2` + once-per-turn freed-Tender vote + `"There are many."` ending (`src/moon.rs`), active `Ranger`/`Breacher`/`Guardian`/`Ghost` combat perks + `ShieldingRecord` + `BondTable` + `Moment of the Battle` + `FootprintTracker` + `--agent-play` + 3 calibration report auditors (`src/stories_and_agent.rs`, `src/bench.rs`), and full codemap/roadmap/mechanics sync.
+
+**Historical log (2026-11-13):** graphics phases 1 and 2 are finished. Phase 3 is under way: flashlights and flares are built; fire, glow and the skies are next (see `HANDOFF.md`). Lore: land roster settled and creature names
 final; sea campaign deferred by the user until the land campaign is much
 further along. A second and a third lore session were held on 2026-11-13
 (see the two notes below). The third closed most of the open questions and
@@ -239,7 +243,7 @@ See `ROADMAP.md`.
     there are many.
   - Multiplayer: join or be wiped out.
 - **Still open after the second session.** This is the list as it stood
-  then. The third session closed most of it; the current list is in the
+  then. The third session closed most of it; the current list in the
   third session note above.
   - Which of the eight starter traits are strengths and which are flaws,
     and their numbers. Which fears exist beyond water and sharks. Which

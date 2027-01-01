@@ -119,10 +119,23 @@ pub fn draw(g: &mut Game) {
             .filter(|&t| !b.units[t].status.buried
                 && tile_at(&b, b.units[t].x.round() as i32, b.units[t].y.round() as i32).visible);
         if let Some(ti) = hovered {
-            if b.units[ti].is_player_hostile() {
-                let (mx, my) = mouse_position();
+            let (target_rect, hint_rect) =
+                crate::worker_voice_and_ui::compute_field_target_and_hint_rects(w, h, true);
+            if b.units[ti].is_effective_civilian() {
+                panel(hint_rect, Color { a: 0.92, ..PANEL }, CYAN);
+                g.ui.bold(
+                    hint_rect.x + 10.0,
+                    hint_rect.y + 20.0,
+                    8.5,
+                    CYAN,
+                    &crate::worker_voice_and_ui::normalize_small_font_kerning_punctuation(
+                        "CIVILIAN // PRESS [V] ORDER TO CRAFT (8 TU)",
+                    ),
+                );
+            } else if b.units[ti].is_player_hostile() {
                 let u = b.units[b.selected].clone();
-                let wd = g.data.weapons[u.weapon].clone();
+                let safe_wpn = u.weapon.min(g.data.weapons.len() - 1);
+                let wd = g.data.weapons[safe_wpn].clone();
                 let it = g.data.item(wd.game, wd.item);
                 let mi = b.mode.idx();
                 let cost = it.tu[mi];
@@ -135,22 +148,24 @@ pub fn draw(g: &mut Game) {
                     draw_line(a.x, a.y, c.x, c.y, 1.0, line);
                     draw_circle_lines(c.x, c.y, 13.0, 1.5, line);
                 }
-                let rw = 224.0;
-                let r = Rect::new((mx + 18.0).min(w - rw - 8.0).max(8.0), (my + 16.0).min(h - 210.0).max(8.0), rw, 78.0);
+                let r = target_rect;
                 panel(r, Color { a: 0.94, ..PANEL }, if los { CYAN_DIM } else { ui::RED });
                 let target = b.units[ti].clone();
-                g.ui.bold(r.x + 10.0, r.y + 16.0, 8.0, ui::RED, &g.ui.fit(8.0, &target.name, rw - 20.0, true));
-                g.ui.text(r.x + 10.0, r.y + 29.0, 8.0, DIM, &format!("HP {}/{}   ARMOUR {}", target.hp.max(0), target.max_hp, target.armor));
-                draw_rectangle(r.x + 8.0, r.y + 35.0, rw - 16.0, 1.0, Color { a: 0.35, ..CYAN_DIM });
-                if !los {
-                    g.ui.bold(r.x + 10.0, r.y + 51.0, 10.0, ui::RED, "NO LINE OF FIRE");
-                    g.ui.text(r.x + 10.0, r.y + 65.0, 7.5, DIM, "MOVE TO A CLEAR LANE");
+                g.ui.bold(r.x + 10.0, r.y + 18.0, 8.5, ui::RED, &g.ui.fit(8.5, &target.name, r.w - 20.0, true));
+                g.ui.text(r.x + 10.0, r.y + 32.0, 8.0, DIM, &format!("HP {}/{}   ARMOUR {}", target.hp.max(0), target.max_hp, target.armor));
+                draw_rectangle(r.x + 8.0, r.y + 39.0, r.w - 16.0, 1.0, Color { a: 0.35, ..CYAN_DIM });
+                if u.unit_species == crate::refugees::Species::Regent {
+                    g.ui.bold(r.x + 10.0, r.y + 56.0, 10.0, CYAN, "REACH ONLY — NO FIREARM");
+                    g.ui.text(r.x + 10.0, r.y + 72.0, 7.5, DIM, "PRESS [P] TO OPEN REACH");
+                } else if !los {
+                    g.ui.bold(r.x + 10.0, r.y + 56.0, 10.0, ui::RED, "NO LINE OF FIRE");
+                    g.ui.text(r.x + 10.0, r.y + 72.0, 7.5, DIM, "MOVE TO A CLEAR LANE");
                 } else {
                     let ready = u.tu >= cost as f32 && (u.ammo > 0 || wd.infinite);
-                    g.ui.bold(r.x + 10.0, r.y + 53.0, 12.0, if ready { CYAN } else { DIM }, &format!("{}  {}", b.mode.label(), chance));
-                    g.ui.text(r.x + 92.0, r.y + 53.0, 8.0, if ready { TEXT } else { DIM }, &format!("{} TU", cost));
-                    g.ui.text(r.x + 140.0, r.y + 53.0, 8.0, DIM, &format!("{:.0} TILES", dist));
-                    g.ui.text(r.x + 10.0, r.y + 68.0, 7.5, DIM, if ready { "RIGHT CLICK TO FIRE" } else { "NOT ENOUGH TU OR AMMO" });
+                    g.ui.bold(r.x + 10.0, r.y + 57.0, 12.0, if ready { CYAN } else { DIM }, &format!("{}  {}", b.mode.label(), chance));
+                    g.ui.text(r.x + 96.0, r.y + 57.0, 8.0, if ready { TEXT } else { DIM }, &format!("{} TU", cost));
+                    g.ui.text(r.x + 146.0, r.y + 57.0, 8.0, DIM, &format!("{:.0} TILES", dist));
+                    g.ui.text(r.x + 10.0, r.y + 74.0, 7.5, DIM, if ready { "RIGHT CLICK TO FIRE" } else { "NOT ENOUGH TU OR AMMO" });
                 }
             }
         }
