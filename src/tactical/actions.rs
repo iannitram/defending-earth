@@ -1235,8 +1235,8 @@ impl Battle {
                 } else {
                     for &ri in &revealed {
                         let rp = self.chest_pos(ri);
-                        self.effects.push(Effect::Flash { p, t: 0.0, life: 0.65, color: AMBER, size: 2.4 });
-                        self.effects.push(Effect::Text { p, text: "DETECTED!".into(), color: AMBER, t: 0.0, life: 1.1 });
+                        self.effects.push(Effect::Flash { p: rp, t: 0.0, life: 0.65, color: AMBER, size: 2.4 });
+                        self.effects.push(Effect::Text { p: rp, text: "DETECTED!".into(), color: AMBER, t: 0.0, life: 1.1 });
                     }
                     self.log(format!("{} SWEEP: {} BURIED CONTACT(S) FLUSHED!", label, revealed.len()), CYAN);
                 }
