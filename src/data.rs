@@ -936,6 +936,9 @@ pub struct SoldierHistory {
     pub pre_battle_medkits: u8,
     pub pre_battle_grenades: u8,
     pub pre_battle_smoke: u8,
+    // Package 6 & Package 10b: freed refugee species & optional 26-slider MPFB2 face parameters
+    pub species: crate::refugees::Species,
+    pub face_sliders: Option<crate::head_sliders::FaceSliders>,
 }
 
 impl SoldierHistory {
@@ -1367,14 +1370,17 @@ pub struct ArmorDef {
     pub color: [f32; 3],
 }
 
-/// Soldier suits. Index order is fixed: 0..2 land, 3..5 dive.
-pub const ARMORS: [ArmorDef; 6] = [
+/// Soldier suits & freed refugee harnesses. Index order is fixed: 0..2 land, 3..5 dive, 6..8 refugee harnesses.
+pub const ARMORS: [ArmorDef; 9] = [
     ArmorDef { name: "COMBAT UNIFORM", front: 8, side: 6, rear: 5, under: 2, armor_class: 1, weight: 0, underwater: false, unlock: 0, color: [0.30, 0.34, 0.30] },
     ArmorDef { name: "SPINE CARRIER", front: 46, side: 30, rear: 36, under: 20, armor_class: 2, weight: 9, underwater: false, unlock: 2, color: [0.34, 0.42, 0.38] },
     ArmorDef { name: "SEALED FRAME", front: 90, side: 72, rear: 64, under: 50, armor_class: 3, weight: 18, underwater: false, unlock: 5, color: [0.40, 0.52, 0.58] },
     ArmorDef { name: "DIVE RIG", front: 40, side: 28, rear: 24, under: 16, armor_class: 2, weight: 14, underwater: true, unlock: 9, color: [0.14, 0.34, 0.42] },
     ArmorDef { name: "NACRE DIVE RIG", front: 84, side: 60, rear: 56, under: 40, armor_class: 3, weight: 17, underwater: true, unlock: 11, color: [0.12, 0.28, 0.40] },
     ArmorDef { name: "DEEP FRAME", front: 118, side: 88, rear: 80, under: 60, armor_class: 3, weight: 22, underwater: true, unlock: 13, color: [0.20, 0.26, 0.36] },
+    ArmorDef { name: "TENDER HARNESS", front: 22, side: 18, rear: 14, under: 10, armor_class: 1, weight: 4, underwater: false, unlock: 99, color: [0.50, 0.48, 0.40] },
+    ArmorDef { name: "LASH HARNESS", front: 36, side: 28, rear: 24, under: 18, armor_class: 2, weight: 7, underwater: false, unlock: 99, color: [0.44, 0.46, 0.38] },
+    ArmorDef { name: "REGENT HARNESS", front: 32, side: 26, rear: 22, under: 16, armor_class: 2, weight: 6, underwater: false, unlock: 99, color: [0.48, 0.44, 0.46] },
 ];
 
 // ---------------------------------------------------------------- aliens
@@ -1746,7 +1752,7 @@ pub struct ResearchTopic {
     pub unlocks: &'static str,
 }
 
-pub const RESEARCH_SURFACE: [ResearchTopic; 21] = [
+pub const RESEARCH_SURFACE: [ResearchTopic; 22] = [
     ResearchTopic { id: "CORED_WEAPONS", name: "CORED WEAPONS", game: 0, points: 140, prereqs: &[], category: "Weapons", description: "A recovered core holds a charge no battery can. Put one behind a barrel and it throws a discharge instead of a bullet.", unlocks: "Cored Pistol, Cored Rifle, Cored Heavy Gun" },
     ResearchTopic { id: "CORED_PISTOL", name: "CORED PISTOL", game: 0, points: 90, prereqs: &["CORED_WEAPONS"], category: "Weapons", description: "A service pistol frame rebuilt around a sealed core. No magazine to change.", unlocks: "Armoury: Cored Pistol" },
     ResearchTopic { id: "CORED_RIFLE", name: "CORED RIFLE", game: 0, points: 180, prereqs: &["CORED_WEAPONS"], category: "Weapons", description: "The service rifle's layout with a core where the magazine well was. Accurate, and it never runs dry.", unlocks: "Armoury: Cored Rifle" },
@@ -1768,6 +1774,7 @@ pub const RESEARCH_SURFACE: [ResearchTopic; 21] = [
     ResearchTopic { id: "STUDY_MAUL", name: "LIVE STUDY: MAUL", game: 0, points: 190, prereqs: &[], category: "Live Study", description: "A living Maul, observed until it stops.", unlocks: "Maul file" },
     ResearchTopic { id: "STUDY_REGENT", name: "LIVE STUDY: REGENT", game: 0, points: 310, prereqs: &[], category: "Live Study", description: "A living Regent, observed until it stops. Keep the Reach-sensitive staff away.", unlocks: "Regent file" },
     ResearchTopic { id: "ALIEN_FOOD", name: "REFUGEE RATIONS", game: 0, points: 150, prereqs: &["STUDY_TENDER"], category: "Biology", description: "What a freed creature can eat once cut off from the Registrar's vats. Cured Gorger flesh keeps them alive.", unlocks: "Mess Hall: refugee feeding" },
+    ResearchTopic { id: "CONTROL_REMOVAL", name: "CONTROL HARDWARE REMOVAL", game: 0, points: 260, prereqs: &["STUDY_TENDER", "LATTICE"], category: "Biology", description: "Cutting the Registrar's receiver out of a living captive without stopping the nervous system underneath.", unlocks: "Holding Block: Free Captive; Workshop: Refugee Harnesses" },
 ];
 
 pub const RESEARCH_WATER: [ResearchTopic; 20] = [
@@ -1808,7 +1815,7 @@ pub struct ProductionBlueprint {
     pub desc: &'static str,
 }
 
-pub const WORKSHOP_BLUEPRINTS: [ProductionBlueprint; 14] = [
+pub const WORKSHOP_BLUEPRINTS: [ProductionBlueprint; 17] = [
     ProductionBlueprint { id: "LATTICE_CARRIER", name: "SPINE CARRIER", game: 0, tech_req: "LATTICE_CARRIER", engineer_hours: 700, cost: 20_000, structure: 4, power: 0, slag: 0, desc: "Plate carrier with cut Spine plates." },
     ProductionBlueprint { id: "SEALED_FRAME", name: "SEALED FRAME", game: 0, tech_req: "SEALED_FRAME", engineer_hours: 1100, cost: 48_000, structure: 6, power: 4, slag: 0, desc: "Powered sealed shell on a Spine frame." },
     ProductionBlueprint { id: "CORED_PISTOL", name: "CORED PISTOL", game: 0, tech_req: "CORED_PISTOL", engineer_hours: 250, cost: 9_000, structure: 1, power: 0, slag: 0, desc: "Service pistol frame with a sealed core." },
@@ -1824,6 +1831,10 @@ pub const WORKSHOP_BLUEPRINTS: [ProductionBlueprint; 14] = [
     ProductionBlueprint { id: "CAV_RIFLE", name: "CAV RIFLE", game: 1, tech_req: "CAV_RIFLE", engineer_hours: 450, cost: 19_000, structure: 2, power: 0, slag: 0, desc: "Dive rifle layout with a cav barrel." },
     ProductionBlueprint { id: "CORMORANT", name: "CORMORANT ATTACK SUB", game: 1, tech_req: "SEA_HULL", engineer_hours: 4400, cost: 1_400_000, structure: 24, power: 14, slag: 0, desc: "Adapted attack sub around a recovered brine drive." },
     ProductionBlueprint { id: "EMPEROR", name: "EMPEROR TRANSPORT SUB", game: 1, tech_req: "VERITY_DEEP", engineer_hours: 9200, cost: 2_900_000, structure: 46, power: 36, slag: 0, desc: "Derived deep transport. Rated for Verity Deep." },
+    // Package 6: Freed alien refugee harnesses (appended at indices 14..=16)
+    ProductionBlueprint { id: "TENDER_HARNESS", name: "TENDER HARNESS", game: 0, tech_req: "CONTROL_REMOVAL", engineer_hours: 180, cost: 8_000, structure: 1, power: 0, slag: 0, desc: "Canvas and cut-Spine harness tailored for a freed Tender." },
+    ProductionBlueprint { id: "LASH_HARNESS", name: "LASH HARNESS", game: 0, tech_req: "CONTROL_REMOVAL", engineer_hours: 260, cost: 12_000, structure: 2, power: 0, slag: 0, desc: "Segmented trunk harness tailored for a freed Lash." },
+    ProductionBlueprint { id: "REGENT_HARNESS", name: "REGENT HARNESS", game: 0, tech_req: "CONTROL_REMOVAL", engineer_hours: 280, cost: 14_000, structure: 2, power: 1, slag: 0, desc: "Mantle collar-shield tailored for a freed Regent." },
 ];
 
 // ---------------------------------------------------------------- FUNDING NATIONS & BLOCS
@@ -2163,4 +2174,3 @@ pub struct MonthlyReport {
     pub promotions: Vec<String>,
     pub pact_warnings: Vec<String>,
 }
-
