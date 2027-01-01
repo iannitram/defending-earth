@@ -277,8 +277,9 @@ pub fn parse_campaign_bench_args(
                 let Some(val) = args.get(i + 1) else {
                     return Err("--seed requires a numeric seed value".to_string());
                 };
-                cfg.seed = parse_seed_input(val)
+                let parsed = parse_seed_input(val)
                     .ok_or_else(|| format!("--seed cannot parse '{val}'"))?;
+                cfg.seed = parsed;
                 i += 2;
             }
             "--bench-out" => {
@@ -313,8 +314,203 @@ fn fnv1a64_hex(bytes: &[u8]) -> String {
 
 /// Entry hook called at the top of `fn main()` before `macroquad::Window::from_config`.
 /// Returns `Some(exit_code)` if `--bench` or `--bench-campaigns` handled the invocation, or `None` for normal windowed launch.
+pub fn parse_agent_play_args(args: &[String]) -> Result<Option<u64>, String> {
+    if !args.iter().any(|a| a == "--agent-play") {
+        return Ok(None);
+    }
+    let mut seed = DEFAULT_BENCH_SEED;
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--agent-play" => {
+                i += 1;
+            }
+            "--seed" => {
+                let raw = args.get(i + 1).ok_or("--seed requires a value")?;
+                seed = parse_seed_input(raw).ok_or_else(|| format!("invalid --seed '{raw}'"))?;
+                i += 2;
+            }
+            other => return Err(format!("unknown --agent-play flag '{other}'")),
+        }
+    }
+    Ok(Some(seed))
+}
+
+/// Runs a deterministic window-free tactical session reading `AgentOrder` lines from `input`
+/// and writing plain-text state observations to `output` (`--agent-play`).
+pub fn run_agent_play_session<R: std::io::BufRead, W: std::io::Write>(
+    seed: u64,
+    mut input: R,
+    mut output: W,
+) -> std::io::Result<()> {
+    let data = GameData::load();
+    let mut camp_dice = Dice::from_seed(seed);
+    let mut next_id = 1usize;
+    let mut soldiers: Vec<Soldier> = (0..4)
+        .map(|_| make_soldier_with_dice(&mut camp_dice, &mut next_id, &data))
+        .collect();
+    for s in &mut soldiers {
+        s.assigned = true;
+    }
+    let aliens: Vec<u8> = (0..4)
+        .map(|_| roll_alien_with_dice(&mut camp_dice, false, 1))
+        .collect();
+    let spec = MissionSpec {
+        name: "AGENT-PLAY // SECTOR 01".into(),
+        lat: 39.7,
+        lon: -104.9,
+        underwater: false,
+        raid: false,
+        biome: 0,
+        aliens,
+        tier: 1,
+        site: None,
+        reward: 150_000,
+        final_mission: false,
+        month: Month::May,
+        minute_of_day: 780,
+        kind: crate::MissionKind::Normal,
+        gravity: crate::EARTH_GRAVITY,
+    };
+    let mut b = Battle::new_headless(&data, seed, 1, &soldiers, spec, BENCH_FX_SEED);
+    writeln!(
+        output,
+        "AGENT_PLAY READY seed={} turn={} phase={:?} squad={} hostiles={}",
+        seed,
+        b.turn,
+        b.phase,
+        b.alive_players(),
+        b.alive_aliens()
+    )?;
+    let mut line = String::new();
+    loop {
+        if matches!(b.phase, Phase::Victory | Phase::Defeat) {
+            writeln!(
+                output,
+                "BATTLE_END phase={:?} turn={} shots={} hits={}",
+                b.phase, b.turn, b.shots_fired, b.hits
+            )?;
+            break;
+        }
+        line.clear();
+        let n = input.read_line(&mut line)?;
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        match crate::stories_and_agent::parse_agent_order(trimmed) {
+            Err(e) => writeln!(output, "ERR {e}")?,
+            Ok(crate::stories_and_agent::AgentOrder::Quit) => {
+                writeln!(output, "BYE turn={}", b.turn)?;
+                break;
+            }
+            Ok(crate::stories_and_agent::AgentOrder::Look) => {
+                writeln!(
+                    output,
+                    "STATE turn={} phase={:?} alive_players={} alive_aliens={}",
+                    b.turn,
+                    b.phase,
+                    b.alive_players(),
+                    b.alive_aliens()
+                )?;
+            }
+            Ok(crate::stories_and_agent::AgentOrder::Units) => {
+                for (idx, u) in b.units.iter().enumerate() {
+                    if !u.alive {
+                        continue;
+                    }
+                    let (ux, uy) = (u.x.round() as i32, u.y.round() as i32);
+                    let vis = u.side == Side::Player
+                        || (ux >= 0 && uy >= 0 && ux < TW && uy < TH && b.tiles[(uy * TW + ux) as usize].visible);
+                    if vis {
+                        writeln!(
+                            output,
+                            "UNIT {} side={:?} name=\"{}\" pos=({},{}) hp={}/{} tu={:.0}",
+                            idx, u.side, u.name, ux, uy, u.hp, u.max_hp, u.tu
+                        )?;
+                    }
+                }
+            }
+            Ok(crate::stories_and_agent::AgentOrder::Move { unit, x, y }) => {
+                if unit < b.units.len() && b.units[unit].side == Side::Player && b.units[unit].alive {
+                    let start = (b.units[unit].x.round() as i32, b.units[unit].y.round() as i32);
+                    let p = b.path_to(start, (x, y), b.units[unit].tu);
+                    let mev = b.resolve_move(&data, unit, &p);
+                    writeln!(output, "OK move steps={} events={}", p.len(), mev.len())?;
+                } else {
+                    writeln!(output, "ERR invalid player unit")?;
+                }
+            }
+            Ok(crate::stories_and_agent::AgentOrder::Shoot { unit, target, mode }) => {
+                let sm = match mode {
+                    "aim" => ShotMode::Aimed,
+                    "auto" => ShotMode::Auto,
+                    _ => ShotMode::Snap,
+                };
+                let sev = b.resolve_shot(&data, unit, target, sm);
+                writeln!(output, "OK shoot events={}", sev.len())?;
+            }
+            Ok(crate::stories_and_agent::AgentOrder::Overwatch { unit }) => {
+                if unit < b.units.len() && b.units[unit].side == Side::Player && b.can_overwatch(&data, unit) {
+                    b.units[unit].overwatch = true;
+                    writeln!(output, "OK overwatch unit={unit}")?;
+                } else {
+                    writeln!(output, "ERR cannot overwatch")?;
+                }
+            }
+            Ok(crate::stories_and_agent::AgentOrder::Throw { unit, x, y, smoke }) => {
+                let tev = b.resolve_throw(&data, unit, x, y, smoke);
+                writeln!(output, "OK throw events={}", tev.len())?;
+            }
+            Ok(crate::stories_and_agent::AgentOrder::Withdraw) => {
+                let sum = b.resolve_withdraw();
+                writeln!(output, "OK withdraw boarded={}", sum.boarded.len())?;
+            }
+            Ok(crate::stories_and_agent::AgentOrder::EndTurn) => {
+                let _ = b.resolve_turn_start(Side::Alien);
+                for ai in 0..b.units.len() {
+                    if b.phase != Phase::Alien {
+                        break;
+                    }
+                    if b.units[ai].alive && b.units[ai].side == Side::Alien {
+                        let _ = b.resolve_creature_ai_step(&data, ai);
+                    }
+                }
+                b.check_end();
+                if b.phase == Phase::Alien {
+                    let _ = b.resolve_turn_start(Side::Player);
+                    b.check_end();
+                }
+                writeln!(output, "OK end_turn now_turn={} phase={:?}", b.turn, b.phase)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn try_run_cli_from_env() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
+    match parse_agent_play_args(&args) {
+        Ok(None) => {}
+        Err(err) => {
+            eprintln!("defending-earth --agent-play: {err}");
+            return Some(2);
+        }
+        Ok(Some(seed)) => {
+            let stdin = std::io::stdin();
+            let stdout = std::io::stdout();
+            return match run_agent_play_session(seed, stdin.lock(), stdout.lock()) {
+                Ok(()) => Some(0),
+                Err(e) => {
+                    eprintln!("defending-earth --agent-play I/O error: {e}");
+                    Some(1)
+                }
+            };
+        }
+    }
     match parse_campaign_bench_args(&args) {
         Ok(None) => {}
         Err(err) => {

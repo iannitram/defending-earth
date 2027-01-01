@@ -21,6 +21,7 @@ pub struct SoundEffects {
     pub uw_screech: Option<Sound>,
     pub sonar: Option<Sound>,
     pub bubbles: Option<Sound>,
+    pub worker_calls: [Option<Sound>; 3],
 }
 
 impl SoundEffects {
@@ -44,10 +45,14 @@ impl SoundEffects {
         let uw_screech = load_wav(&gen_uw_screech()).await;
         let sonar = load_wav(&gen_sonar()).await;
         let bubbles = load_wav(&gen_bubbles()).await;
+        let wc1 = load_wav(&crate::worker_voice_and_ui::gen_worker_call_wav(1, 11)).await;
+        let wc2 = load_wav(&crate::worker_voice_and_ui::gen_worker_call_wav(2, 23)).await;
+        let wc3 = load_wav(&crate::worker_voice_and_ui::gen_worker_call_wav(3, 37)).await;
 
         Self {
             rifle, cored, arc, explosion, demolish, screech, click, reload, scream, equip, psi,
             uw_rifle, uw_cav, uw_pressure, uw_explosion, uw_screech, sonar, bubbles,
+            worker_calls: [wc1, wc2, wc3],
         }
     }
 
@@ -70,6 +75,12 @@ impl SoundEffects {
     pub fn play_uw_screech(&self) { if let Some(s) = &self.uw_screech { play_sound_once(s); } else { self.play_screech(); } }
     pub fn play_sonar(&self) { if let Some(s) = &self.sonar { play_sound_once(s); } }
     pub fn play_bubbles(&self) { if let Some(s) = &self.bubbles { play_sound_once(s); } }
+    pub fn play_worker_call(&self, batch: u8) {
+        let idx = batch.saturating_sub(1).min(2) as usize;
+        if let Some(s) = &self.worker_calls[idx] {
+            play_sound_once(s);
+        }
+    }
 }
 
 async fn load_wav(bytes: &[u8]) -> Option<Sound> {
