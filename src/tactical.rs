@@ -395,6 +395,10 @@ pub struct Unit {
     pub fear_triggered: bool,
     /// Settled `Q72`: optional `LostSoldier.id` linked to a `kind = 11` human worker.
     pub worker_lost_id: Option<usize>,
+    /// Package 6 (`Wave 26`): squad operative species (`Human` or freed `Tender`/`Lash`/`Regent`).
+    pub unit_species: crate::refugees::Species,
+    /// Package 6 (`Wave 26`): bitmask of hostile targets already pardoned (+12 TU) by a freed Lash this battle.
+    pub lash_pardon_mask: u64,
     /// Drawing only: interpolated position while playing back a resolved move.
     pub(super) vis_pos: Option<(f32, f32)>,
     /// Drawing only: interpolated facing while playing back a resolved move.
@@ -561,6 +565,10 @@ pub struct Battle {
     pub active_hand_flares: Vec<(i32, i32, u8)>,
     /// Settled `Q70`: remaining turns of an active surface sky flare (`0` = none).
     pub active_sky_flare_turns: u8,
+    /// Wave 23: active Brooder Glow pools on the tactical floor.
+    pub glow_pools: Vec<crate::machines_and_footprints::GlowPool>,
+    /// Wave 25a: suppresses drawing the outdoor landing craft hull on indoor `BaseDefense` maps.
+    pub suppress_landing_craft: bool,
 }
 
 pub(super) fn tile_idx(x: i32, y: i32) -> usize { (y * TW + x) as usize }
@@ -596,7 +604,7 @@ pub(super) fn vnoise(x: f32, y: f32, seed: u32) -> f32 {
 }
 pub(super) fn fbm(x: f32, y: f32, seed: u32) -> f32 {
     let mut v = 0.0; let mut a = 0.5; let mut f = 1.0;
-    for i in 0..3 { v += vnoise(x * f, y * f, seed + i * 77) * a; a *= 0.5; f *= 2.03; }
+    for i in 0..3 { v += vnoise(x as f, y * f, seed + i * 77) * a; a *= 0.5; f *= 2.03; }
     v
 }
 
@@ -916,7 +924,7 @@ pub(super) struct LineSteps { x: i32, y: i32, x1: i32, y1: i32, dx: i32, dy: i32
 impl LineSteps {
     pub(super) fn new(x0: i32, y0: i32, x1: i32, y1: i32) -> Self {
         let dx = (x1 - x0).abs(); let dy = (y1 - y0).abs();
-        Self { x: x0, y: y0, x1, y1, dx, dy, sx: if x0 < x1 { 1 } else { -1 }, sy: if y0 < y1 { 1 } else { -1 }, err: dx - dy, done: x0 == x1 && y0 == y1 }
+        Self { x: x0, y: y0, x1: x1, y1: y1, dx, dy, sx: if x0 < x1 { 1 } else { -1 }, sy: if y0 < y1 { 1 } else { -1 }, err: dx - dy, done: x0 == x1 && y0 == y1 }
     }
 }
 impl Iterator for LineSteps {
@@ -1590,6 +1598,8 @@ impl Battle {
             withdraw_armed: false,
             active_hand_flares: Vec::new(),
             active_sky_flare_turns: 0,
+            glow_pools: Vec::new(),
+            suppress_landing_craft: false,
         };
         // soldiers
         let mut k = 0;
@@ -1597,19 +1607,21 @@ impl Battle {
             if !s.assigned || s.dead || s.wounded_days > 0 { continue; }
             if k >= ps.len() { break; }
             let (x, y) = ps[k];
-            let mut weapon = s.weapon;
+            let is_regent_refugee = s.history.species == crate::refugees::Species::Regent
+                || s.weapon >= data.weapons.len();
+            let mut weapon = if is_regent_refugee { 0 } else { s.weapon };
             let mut armor = s.armor;
             if spec.underwater {
-                if data.weapons[weapon].env == Env::Surface {
+                if !is_regent_refugee && data.weapons[weapon].env == Env::Surface {
                     weapon = weapon_idx("DIVE RIFLE");
                 }
-                if !ARMORS[armor as usize].underwater { armor = 3; }
+                if !ARMORS[armor as usize % ARMORS.len()].underwater { armor = 3; }
             } else {
                 // Dive gear is not worn on land.
-                if data.weapons[weapon].env == Env::Underwater {
+                if !is_regent_refugee && data.weapons[weapon].env == Env::Underwater {
                     weapon = weapon_idx("SERVICE RIFLE");
                 }
-                if ARMORS[armor as usize].underwater { armor = 0; }
+                if ARMORS[armor as usize % ARMORS.len()].underwater { armor = 0; }
             }
             let mut u = Unit {
                 side: Side::Player, orig_side: Side::Player, x: x as f32, y: y as f32, facing: 0.0,
@@ -1619,10 +1631,10 @@ impl Battle {
                 armor_cur: soldier_armor_cur(armor),
                 morale: starting_battle_morale(s.unfed_days),
                 bravery_mod: (11 - s.stats.bravery / 10).clamp(1, 10),
-                psi_strength: s.stats.psi_strength,
-                psi_skill: s.stats.psi_skill,
+                psi_strength: if is_regent_refugee { s.stats.psi_strength.max(60) } else { s.stats.psi_strength },
+                psi_skill: if is_regent_refugee { s.stats.psi_skill.max(38) } else { s.stats.psi_skill },
                 stun: 0,
-                weapon, ammo: if s.ammo <= 0 { data.clip_size(&data.weapons[weapon]) } else { s.ammo },
+                weapon, ammo: if is_regent_refugee { 0 } else if s.ammo <= 0 { data.clip_size(&data.weapons[weapon]) } else { s.ammo },
                 spare: s.spare, kneeling: false, alive: true, path: Vec::new(), anim_phase: b.fx.unit() * 6.28,
                 muzzle: 0.0, hit_flash: 0.0, death_t: 0.0, name: s.name.clone(), rank: s.rank, look: s.look,
                 alien_kind: 0, grenades: s.grenades, smoke_grenades: s.smoke_grenades, medkits: s.medkits, has_knife: s.has_knife,
@@ -1634,6 +1646,8 @@ impl Battle {
                 fears_fire: s.history.fear == Fear::Fire,
                 fear_triggered: false,
                 worker_lost_id: None,
+                unit_species: s.history.species,
+                lash_pardon_mask: 0,
                 vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
             };
             u.facing = facing_angle(1.0, 0.0);
@@ -1666,6 +1680,8 @@ impl Battle {
                 fears_fire: false,
                 fear_triggered: false,
                 worker_lost_id: None,
+                unit_species: crate::refugees::Species::Human,
+                lash_pardon_mask: 0,
                 vis_pos: None, vis_facing: None, vis_reactions: Vec::new(),
             };
             u.armor = ak.armor.min(255) as u8;
@@ -1777,8 +1793,13 @@ impl Battle {
 
     pub(crate) fn compute_visibility(&mut self) {
         for t in self.tiles.iter_mut() { t.visible = false; }
-        let players: Vec<(f32, f32)> = self.units.iter().filter(|u| u.side == Side::Player && u.alive).map(|u| (u.x, u.y)).collect();
-        for (px, py) in players {
+        let players: Vec<(f32, f32, crate::refugees::Species)> = self
+            .units
+            .iter()
+            .filter(|u| u.side == Side::Player && u.alive)
+            .map(|u| (u.x, u.y, u.unit_species))
+            .collect();
+        for (px, py, sp) in players {
             let cx = px.round() as i32; let cy = py.round() as i32;
             for dy in -12..=12 {
                 for dx in -12..=12 {
@@ -1789,6 +1810,21 @@ impl Battle {
                         let i = tile_idx(x, y);
                         self.tiles[i].visible = true;
                         self.tiles[i].explored = true;
+                    }
+                }
+            }
+            if sp == crate::refugees::Species::Tender {
+                for ei in 0..self.units.len() {
+                    if !self.units[ei].alive || self.units[ei].side == Side::Player || self.units[ei].status.buried {
+                        continue;
+                    }
+                    let (ex, ey) = (self.units[ei].x.round() as i32, self.units[ei].y.round() as i32);
+                    let psi = self.units[ei].psi_skill;
+                    let ak = self.units[ei].is_alien_species().then_some(self.units[ei].alien_kind);
+                    if crate::refugees::tender_senses_unit((cx, cy), (ex, ey), psi, ak) && in_bounds(ex, ey) {
+                        let tidx = tile_idx(ex, ey);
+                        self.tiles[tidx].visible = true;
+                        self.tiles[tidx].explored = true;
                     }
                 }
             }
@@ -1863,7 +1899,27 @@ impl Battle {
         let (cover, cover_things) = if lash_spotted {
             (LASH_SPOTTED_PENALTY, Vec::new())
         } else {
-            (cover_penalty(line.light, line.heavy), line.cover)
+            let mut seen_friends = 0u64;
+            let mut dedup_heavy = line.heavy;
+            let mut dedup_things = Vec::with_capacity(line.cover.len());
+            for ct in line.cover {
+                if let CoverKind::Friend(fi) = ct.kind {
+                    if fi == shooter || fi == target {
+                        dedup_heavy = (dedup_heavy - 1).max(0);
+                        continue;
+                    }
+                    if fi < 64 {
+                        let bit = 1u64 << fi;
+                        if seen_friends & bit != 0 {
+                            dedup_heavy = (dedup_heavy - 1).max(0);
+                            continue;
+                        }
+                        seen_friends |= bit;
+                    }
+                }
+                dedup_things.push(ct);
+            }
+            (cover_penalty(line.light, dedup_heavy), dedup_things)
         };
         (ShotOdds { percent: combine_odds(base, height, range, cover), blocked, base, height, range, cover }, cover_things)
     }
@@ -1882,8 +1938,89 @@ impl Battle {
         hit_chance(u.acc, wa, u.kneeling, u.hp, u.max_hp, u.wounds, false)
     }
 
+    /// Step B (`Wave 23`): returns all grid squares occupied by `unit_idx` (`2x2` Maul / working Lathe, `1x2` Lash, `1x5` surfaced Gorger).
+    pub fn occupied_squares_of(&self, unit_idx: usize) -> Vec<(i32, i32)> {
+        let Some(u) = self.units.get(unit_idx) else { return Vec::new(); };
+        let ax = u.x.round() as i32;
+        let ay = u.y.round() as i32;
+        if !u.is_alien_species() {
+            return vec![(ax, ay)];
+        }
+        let surfaced = !u.status.buried;
+        let lathe_working = u.alien_kind == 6 && u.status.work_turns > 0;
+        let fp = crate::machines_and_footprints::unit_footprint_squares(
+            self.underwater,
+            u.alien_kind,
+            surfaced,
+            lathe_working,
+        );
+        crate::machines_and_footprints::footprint_tiles(ax, ay, fp, TW, TH)
+    }
+
+    pub(super) fn unit_at_excluding(&self, x: i32, y: i32, exclude: Option<usize>) -> Option<usize> {
+        (0..self.units.len()).find(|&i| {
+            Some(i) != exclude && self.units[i].alive && self.occupied_squares_of(i).contains(&(x, y))
+        })
+    }
+
     pub(super) fn unit_at(&self, x: i32, y: i32) -> Option<usize> {
-        self.units.iter().position(|u| u.alive && u.x.round() as i32 == x && u.y.round() as i32 == y)
+        self.unit_at_excluding(x, y, None)
+    }
+
+    /// Wave 25a: stamps a `6x6` HEARTH base interior map over this battle and suppresses the outdoor landing craft.
+    pub fn apply_base_interior_layout(&mut self, cells: &[crate::base_interior::FacilityCell]) {
+        let imap = crate::base_interior::build_base_interior_map(cells);
+        self.suppress_landing_craft = imap.suppress_landing_craft;
+        for y in 0..TH {
+            for x in 0..TW {
+                if let Some(it) = imap.get(x, y) {
+                    let t = &mut self.tiles[tile_idx(x, y)];
+                    t.h = 0;
+                    t.obstacle = it.obstacle;
+                    t.obstacle_hp = it.obstacle_hp;
+                    t.fire = 0;
+                    t.set_smoke_and_choke(0, 0);
+                }
+            }
+        }
+        let mut p_idx = 0usize;
+        let mut a_idx = 0usize;
+        for u in &mut self.units {
+            if u.side == Side::Player {
+                if let Some(&(sx, sy)) = imap.player_spawns.get(p_idx) {
+                    u.x = sx as f32;
+                    u.y = sy as f32;
+                    p_idx += 1;
+                }
+            } else if u.is_player_hostile() {
+                if let Some(&(ax, ay)) = imap.alien_spawns.get(a_idx) {
+                    u.x = ax as f32;
+                    u.y = ay as f32;
+                    a_idx += 1;
+                }
+            }
+        }
+        self.compute_visibility();
+    }
+
+    /// Stamps a `Wave 25` surface place recipe (`RoadsideFuelStation`, `Farmstead`, `ResearchOutpost`,
+    /// or `TownCrossroads`) into the open south courtyard on campaign surface raid sites without
+    /// blocking the landing bay, UFO hull, or any unit's starting footprint.
+    pub fn apply_surface_raid_recipe(&mut self, seed: u64) {
+        if self.underwater || self.suppress_landing_craft {
+            return;
+        }
+        let rkind = crate::map_recipes::select_recipe_for_biome(self.biome, seed);
+        for (rx, ry, obs, hp) in crate::map_recipes::stamp_recipe_placements(rkind, 5, 16, TW, TH) {
+            if (rx >= 18 && ry <= 17) || self.unit_at(rx, ry).is_some() {
+                continue;
+            }
+            let ti = tile_idx(rx, ry);
+            self.tiles[ti].h = 0;
+            self.tiles[ti].obstacle = obs;
+            self.tiles[ti].obstacle_hp = hp;
+        }
+        self.compute_visibility();
     }
     pub(super) fn selected_unit(&self) -> Option<&Unit> { self.units.get(self.selected) }
 
@@ -1925,7 +2062,11 @@ impl Battle {
             let b = tile_at(self, cur.0, cur.1 + dy);
             if a.obstacle != 0 || b.obstacle != 0 { return false; }
         }
-        !self.unit_at(nx, ny).is_some()
+        let mover_at_cur = self
+            .units
+            .iter()
+            .position(|u| u.alive && (u.x.round() as i32, u.y.round() as i32) == cur);
+        self.unit_at_excluding(nx, ny, mover_at_cur).is_none()
     }
 
     pub fn path_to(&self, start: (i32, i32), goal: (i32, i32), max_tu: f32) -> Vec<(i32, i32)> {
@@ -2325,6 +2466,8 @@ impl Battle {
                 fears_fire: false,
                 fear_triggered: false,
                 worker_lost_id: None,
+                unit_species: crate::refugees::Species::Human,
+                lash_pardon_mask: 0,
                 vis_pos: None,
                 vis_facing: None,
                 vis_reactions: Vec::new(),
@@ -2502,8 +2645,45 @@ impl Battle {
         if self.underwater {
             return None;
         }
+        if !self.units.get(unit_idx)?.alive {
+            return None;
+        }
+        if self.units[unit_idx].unit_fear == Some(Fear::Glow) {
+            let uxy = (
+                self.units[unit_idx].x.round() as i32,
+                self.units[unit_idx].y.round() as i32,
+            );
+            let melting: Vec<(i32, i32)> = self
+                .units
+                .iter()
+                .filter(|m| m.alive && m.status.melt > 0)
+                .map(|m| (m.x.round() as i32, m.y.round() as i32))
+                .collect();
+            let pools = self.glow_pools.clone();
+            if crate::machines_and_footprints::fear_of_glow_triggered(
+                uxy,
+                &pools,
+                &melting,
+                |x0, y0, x1, y1| self.los(x0, y0, x1, y1),
+            ) {
+                let u = &mut self.units[unit_idx];
+                let before = u.morale;
+                let loss = crate::machines_and_footprints::FEAR_GLOW_MORALE_LOSS;
+                let after = (before - loss).max(0);
+                u.morale = after;
+                u.fear_triggered = true;
+                return Some(TurnEvent::FearMoraleLoss {
+                    unit: unit_idx,
+                    fear: Fear::Glow,
+                    loss,
+                    before,
+                    after,
+                });
+            }
+            return None;
+        }
         let u = self.units.get_mut(unit_idx)?;
-        if !u.alive || u.unit_fear != Some(Fear::Dark) {
+        if u.unit_fear != Some(Fear::Dark) {
             return None;
         }
         let loss = fear_of_dark_morale_loss(FEAR_DARK_MORALE_LOSS, steadying);
@@ -2643,6 +2823,7 @@ impl Battle {
         for i in 0..(TW * TH) as usize {
             self.tiles[i].set_smoke_and_choke(next_smoke[i], next_choke[i]);
         }
+        crate::machines_and_footprints::tick_glow_pools(&mut self.glow_pools);
     }
 
     /// Pure window-free turn-start resolution for `side`:
@@ -2733,8 +2914,14 @@ impl Battle {
             }
             let (ux, uy) = (self.units[i].x.round() as i32, self.units[i].y.round() as i32);
             if in_bounds(ux, uy) {
-                let tidx = tile_idx(ux, uy);
-                let fire = self.tiles[tidx].fire;
+                let occ = self.occupied_squares_of(i);
+                let fire = crate::machines_and_footprints::hottest_fire_under_unit(&occ, |fx, fy| {
+                    if in_bounds(fx, fy) {
+                        self.tiles[tile_idx(fx, fy)].fire
+                    } else {
+                        0
+                    }
+                });
                 if fire > 0 {
                     let burn = (fire as i32 / 2).max(2);
                     let dmg = (burn - self.units[i].armor_cur[4] / 3).max(1);
@@ -2926,4 +3113,3 @@ use lighting::*;
 
 #[cfg(test)]
 mod odds_tests;
-
