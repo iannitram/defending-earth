@@ -272,6 +272,9 @@ impl Battle {
             if h >= 2 { end = (x, y); struck = Struck::Ground; break; }
             smoke_total += smoke;
             if smoke_total >= 18 { end = (x, y); break; }
+            if let Some(h) = self.husk_nodes.iter_mut().find(|h| !h.neutralised && !h.burst && h.x == x && h.y == y) {
+                let _ = crate::husks_and_civilians::damage_husk(h, data.weapon_damage(wd));
+            }
             if let Some(u) = self.unit_at(x, y) {
                 // T2 (confirmed 2026-11-13): never the target, never the shooter, never a buried unit.
                 if u != shooter && u != target && !self.units[u].status.buried {
@@ -1235,8 +1238,8 @@ impl Battle {
                 } else {
                     for &ri in &revealed {
                         let rp = self.chest_pos(ri);
-                        self.effects.push(Effect::Flash { p, t: 0.0, life: 0.65, color: AMBER, size: 2.4 });
-                        self.effects.push(Effect::Text { p, text: "DETECTED!".into(), color: AMBER, t: 0.0, life: 1.1 });
+                        self.effects.push(Effect::Flash { p, rp, t: 0.0, life: 0.65, color: AMBER, size: 2.4 });
+                        self.effects.push(Effect::Text { p: rp, text: "DETECTED!".into(), color: AMBER, t: 0.0, life: 1.1 });
                     }
                     self.log(format!("{} SWEEP: {} BURIED CONTACT(S) FLUSHED!", label, revealed.len()), CYAN);
                 }
@@ -1300,6 +1303,17 @@ impl Battle {
 
                 if dtype != 5 && falloff > 0.35 {
                     self.tiles[idx].scorched = true;
+                }
+                if !self.husk_nodes.is_empty() && tile_power > 0 {
+                    for h in &mut self.husk_nodes {
+                        if !h.neutralised && !h.burst && h.x == x && h.y == y {
+                            if dtype == 1 {
+                                let _ = crate::husks_and_civilians::neutralise_husk_with_spray_or_fire(h);
+                            } else {
+                                let _ = crate::husks_and_civilians::damage_husk(h, tile_power);
+                            }
+                        }
+                    }
                 }
 
                 if dtype != 5 && self.tiles[idx].obstacle != 0 {
@@ -2881,7 +2895,10 @@ impl Battle {
             if self.phase != Phase::Alien {
                 return;
             }
-            let _ = self.step_all_civilians_raid_ai();
+            let boarded = self.step_all_civilians_raid_ai();
+            if boarded > 0 {
+                self.log(format!("{boarded} CIVILIAN(S) BOARDED THE TRANSPORT CRAFT."), CYAN);
+            }
             if self.has_wild_turn_units() {
                 self.flush_move_visuals(g);
                 let wev = self.resolve_turn_start(Side::Wild);
@@ -3488,6 +3505,82 @@ impl Battle {
             }
             if !ordered_civ {
                 self.throw_smoke(g, self.selected, h.0, h.1);
+            }
+        }
+        if self.phase == Phase::Player && is_key_pressed(KeyCode::Y) {
+            self.withdraw_armed = false;
+            let (hx, hy) = self.hover;
+            match self.resolve_launch_sky_flare(self.selected, hx, hy) {
+                Ok(z) => {
+                    g.audio.play_click();
+                    self.log(format!("SKY FLARE LAUNCHED AT ({}, {}) — {} TURNS.", z.x, z.y, z.turns_left), AMBER);
+                }
+                Err(e) => self.log(format!("SKY FLARE: {}", e.to_ascii_uppercase()), DIM),
+            }
+        }
+        if self.phase == Phase::Player && is_key_pressed(KeyCode::U) {
+            self.withdraw_armed = false;
+            let (hx, hy) = self.hover;
+            match self.resolve_use_neutralising_spray(self.selected, hx, hy) {
+                Ok(res) => {
+                    g.audio.play_click();
+                    self.log(
+                        format!(
+                            "SPRAY DEPLOYED AT ({}, {}): {} POOLS, {} FIRES QUENCHED.",
+                            hx, hy, res.pools_cleared, res.fires_quenched
+                        ),
+                        CYAN,
+                    );
+                }
+                Err(e) => self.log(format!("SPRAY: {}", e.to_ascii_uppercase()), DIM),
+            }
+        }
+        if self.phase == Phase::Player && is_key_pressed(KeyCode::M) {
+            self.withdraw_armed = false;
+            let (hx, hy) = self.hover;
+            let within = self.units.get(self.selected).is_some_and(|u| {
+                let dx = u.x.round() as i32 - hx;
+                let dy = u.y.round() as i32 - hy;
+                (dx * dx + dy * dy) <= 2
+            });
+            if !within {
+                self.log("TRIP MINE: TARGET MUST BE ADJACENT (<= 1.5 TILES).", DIM);
+            } else {
+                match self.resolve_place_trip_mine(self.selected, hx, hy) {
+                    Ok(m) => {
+                        g.audio.play_click();
+                        self.log(format!("TRIP MINE ARMED AT ({}, {}).", m.x, m.y), AMBER);
+                    }
+                    Err(e) => self.log(format!("TRIP MINE: {}", e.to_ascii_uppercase()), DIM),
+                }
+            }
+        }
+        if self.phase == Phase::Player && is_key_pressed(KeyCode::J) {
+            self.withdraw_armed = false;
+            let sel = self.selected;
+            let doses = self.units.get(sel).map(|u| u.status.stim_doses_used).unwrap_or(0);
+            match self.resolve_use_combat_stim(sel, doses) {
+                Ok(out) => {
+                    g.audio.play_click();
+                    if out.toxicity_applied {
+                        self.log(
+                            format!(
+                                "COMBAT STIM #{}: TU {:.0}, STUN {}, MORALE {} (OVERDOSE TOXICITY!).",
+                                out.doses_used, out.new_tu, out.new_stun, out.new_morale
+                            ),
+                            AMBER,
+                        );
+                    } else {
+                        self.log(
+                            format!(
+                                "COMBAT STIM #{}: TU {:.0}, STUN {}, MORALE {}.",
+                                out.doses_used, out.new_tu, out.new_stun, out.new_morale
+                            ),
+                            ui::GREEN,
+                        );
+                    }
+                }
+                Err(e) => self.log(format!("COMBAT STIM: {}", e.to_ascii_uppercase()), DIM),
             }
         }
         if is_key_pressed(KeyCode::Q) { self.cam_yaw -= 0.22; }
@@ -4227,6 +4320,7 @@ pub(super) fn finalize(g: &mut Game, mut b: Battle) {
     let mission_name = b.mission.name.clone();
     g.last_shots = b.shots_fired;
     g.last_hits = b.hits;
+    g.last_civilians_saved = b.civilians_saved;
     g.last_mission = mission_name.clone();
     g.last_roll_log = b.dice.take_log();
     g.last_incidents = std::mem::take(&mut b.incidents);
