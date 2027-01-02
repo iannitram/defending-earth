@@ -563,3 +563,11 @@ set with the test bench, then checked by playing, once the systems exist.
 - **Freed operative species (`Species`):** `HUMAN`, `TENDER`, `LASH`, `REGENT` (`FREE TENDER INTO SQUAD`, `FREE LASH INTO SQUAD`, `FREE REGENT INTO SQUAD`).
 - **Five campaign signposts (`SignpostId`):** `FIRST WORDS`, `THE SPLIT VOTE`, `THE SAME FACE`, `ROLL CALL`, `THE OPEN DOOR`.
 - **Lunar Far-Side ending (`Screen::End`):** `THE MOON IS SILENT` — *"There are many."*
+
+### Canonical names & CLI orders wired across Waves 33–52 (2027-01-01)
+
+- **Ordnance & medical items (Workshop `+2` batch yields):** `SKY FLARE` (`SKY_FLARE`, hotkey `[Y]`), `NEUTRALISING SPRAY` (`NEUTRALISING_SPRAY`, hotkey `[U]`), `TRIP MINE` (hotkey `[M]`), `COMBAT STIM` (`COMBAT_STIM`, hotkey `[J]`).
+- **Intact machine cores (`credit_battle_loot_to_base`):** `BROODER CUBE CORE`, `LATHE SPHERE CORE`.
+- **Registrar field hazard (`src/husks_and_civilians.rs`):** `HuskNode` (Registrar Husk spore pod, `32 HP` / `10` armour, `2`-sq choke burst `+18` stun).
+- **`--agent-play` tactical CLI orders (`src/bench.rs`):** `flare`, `spray`, `mine`, `stim`, `evac` (plus extended `look` telemetry reporting active flares, mines, husks, and stim doses).
+- **External photo-fit import folder (Package `10c`):** `<user_data>/import` under external OS user-data directories (`$XDG_DATA_HOME/defending-earth/import`, `%APPDATA%\DefendingEarth\import`, `~/Library/Application Support/DefendingEarth/import`) — never inside the repository or `cwd`.
