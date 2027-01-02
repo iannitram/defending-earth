@@ -2,6 +2,8 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -17,9 +19,9 @@ permissions:
   contents: write
 
 jobs:
-  build-and-test:
-    name: Build & Test (PR)
-    if: github.event_name == 'pull_request'
+  ci:
+    name: CI (Linux)
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -44,17 +46,20 @@ jobs:
             xvfb
 
       - name: Run Clippy
-        run: cargo clippy --lib --bins --tests -- -D warnings
+        run: cargo clippy --all-targets -- -D warnings
 
       - name: Run unit and integration tests
         run: cargo test --all-targets
 
-      - name: Syntax check releasecheck.py
-        run: python3 -P -m py_compile scripts/releasecheck.py
+      - name: Run headless tactical bench smoke
+        run: cargo run --release -- --bench 4 --seed 2027
+
+      - name: Run releasecheck
+        run: python3 -P scripts/releasecheck.py --binary target/release/defending_earth --repo-root .
 
   release-matrix:
     name: Package & Verify (${{ matrix.os }})
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
