@@ -1235,8 +1235,8 @@ impl Battle {
                 } else {
                     for &ri in &revealed {
                         let rp = self.chest_pos(ri);
-                        self.effects.push(Effect::Flash { p: rp, t: 0.0, life: 0.65, color: AMBER, size: 2.4 });
-                        self.effects.push(Effect::Text { p: rp, text: "DETECTED!".into(), color: AMBER, t: 0.0, life: 1.1 });
+                        self.effects.push(Effect::Flash { p, t: 0.0, life: 0.65, color: AMBER, size: 2.4 });
+                        self.effects.push(Effect::Text { p, text: "DETECTED!".into(), color: AMBER, t: 0.0, life: 1.1 });
                     }
                     self.log(format!("{} SWEEP: {} BURIED CONTACT(S) FLUSHED!", label, revealed.len()), CYAN);
                 }
@@ -1474,6 +1474,7 @@ impl Battle {
                     ev.push(ExplosionEvent::FriendlyMorale { victim: i, harm, loss: loss.max(1) });
                 }
                 if dies {
+                    self.units[i].status.killed_by_explosion = true;
                     let mut kev = Vec::new();
                     self.kill_unit(i, attacker, &mut kev);
                     for ke in kev {
@@ -2880,6 +2881,7 @@ impl Battle {
             if self.phase != Phase::Alien {
                 return;
             }
+            let _ = self.step_all_civilians_raid_ai();
             if self.has_wild_turn_units() {
                 self.flush_move_visuals(g);
                 let wev = self.resolve_turn_start(Side::Wild);
@@ -3087,6 +3089,41 @@ impl Battle {
             });
             prev = (tx, ty);
 
+            // Wave 34: Armed Trip Mine proximity trigger.
+            if !self.armed_trip_mines.is_empty() {
+                if let Some(mine) = crate::ordnance_and_cores::check_trip_mine_trigger(
+                    &mut self.armed_trip_mines,
+                    mover_side,
+                    tx,
+                    ty,
+                ) {
+                    let _ = self.resolve_explosion(data, tx, ty, mine.power, 2, None);
+                    if !self.units[mover].alive || self.units[mover].is_stun_knockout() {
+                        ev.push(MoveEvent::Stopped { unit: mover, at: (tx, ty) });
+                        break;
+                    }
+                }
+            }
+            // Wave 36: Registrar Husk proximity choke-spore burst against unsealed living units.
+            if !self.husk_nodes.is_empty() && self.units[mover].alive {
+                let sealed = self.units[mover].armor_class >= 3;
+                let choke_stun = crate::husks_and_civilians::check_husk_proximity_burst(
+                    &mut self.husk_nodes,
+                    tx,
+                    ty,
+                    sealed,
+                );
+                if choke_stun > 0 {
+                    self.units[mover].stun += choke_stun;
+                    if self.units[mover].is_stun_knockout() {
+                        let mut kev = Vec::new();
+                        self.kill_unit(mover, None, &mut kev);
+                        ev.push(MoveEvent::Stopped { unit: mover, at: (tx, ty) });
+                        break;
+                    }
+                }
+            }
+
             if self.units[mover].status.buried || ghost_suppress_react {
                 continue;
             }
@@ -3107,6 +3144,19 @@ impl Battle {
                     continue;
                 }
                 let (rx, ry) = self.square_of(i);
+                if self.weather_sight_rules_enabled {
+                    let r_bonus = crate::stories_and_agent::ranger_sight_bonus_sq(
+                        &self.units[i].unit_citations,
+                    );
+                    let eff_r = self.effective_sight_radius_to_tile(tx, ty, r_bonus);
+                    if !crate::sight_and_detection::overwatch_within_effective_sight(
+                        (rx, ry),
+                        (tx, ty),
+                        eff_r,
+                    ) {
+                        continue;
+                    }
+                }
                 if !self.los(rx, ry, tx, ty) {
                     continue;
                 }
@@ -3904,6 +3954,27 @@ impl Battle {
                         7 => {
                             loot.gorger_meat += GORGER_MEAT_PER_CORPSE;
                         }
+                        5 | 6 => {
+                            let overkill = (-u.hp).max(0);
+                            let exposed_core_hit = u.status.work_turns > 0;
+                            if let Some(core_name) =
+                                crate::ordnance_and_cores::recover_intact_machine_core(
+                                    false,
+                                    u.alien_kind as u8,
+                                    u.status.killed_by_explosion,
+                                    exposed_core_hit,
+                                    overkill,
+                                )
+                            {
+                                if core_name == "BROODER CUBE CORE" {
+                                    loot.intact_brooder_cores =
+                                        loot.intact_brooder_cores.saturating_add(1);
+                                } else if core_name == "LATHE SPHERE CORE" {
+                                    loot.intact_lathe_cores =
+                                        loot.intact_lathe_cores.saturating_add(1);
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -4010,6 +4081,141 @@ impl Battle {
     pub fn resolve_post_battle(&self, soldiers: &mut [Soldier]) -> (bool, u32, u32, Vec<CapturedAlienSpec>, Vec<usize>) {
         let out = self.resolve_post_battle_outcome(soldiers);
         (out.victory, out.kills, out.lost, out.live_captured, out.deployed_survivors)
+    }
+
+    /// Launches a Wave 34 Sky Flare shell at `(tx, ty)`, illuminating a 13-square radius for 4 turns.
+    pub fn resolve_launch_sky_flare(
+        &mut self,
+        unit_idx: usize,
+        tx: i32,
+        ty: i32,
+    ) -> Result<crate::ordnance_and_cores::SkyFlareZone, &'static str> {
+        if !in_bounds(tx, ty) {
+            return Err("target tile out of bounds");
+        }
+        let Some(u) = self.units.get_mut(unit_idx) else {
+            return Err("invalid unit index");
+        } ;
+        if !u.alive {
+            return Err("unit is not alive");
+        }
+        let cost = crate::ordnance_and_cores::SKY_FLARE_TU as f32;
+        if u.tu < cost {
+            return Err("not enough TU to launch sky flare");
+        }
+        u.tu -= cost;
+        let zone = crate::ordnance_and_cores::SkyFlareZone::launch(tx, ty);
+        self.sky_flare_zones.push(zone);
+        self.compute_visibility();
+        Ok(zone)
+    }
+
+    /// Deploys Wave 34 Neutralising Spray onto `(tx, ty)` and its 4 cardinal neighbors,
+    /// quenching Glow pools, burning fire, and live Registrar Husks.
+    pub fn resolve_use_neutralising_spray(
+        &mut self,
+        unit_idx: usize,
+        tx: i32,
+        ty: i32,
+    ) -> Result<crate::ordnance_and_cores::NeutralisingSprayResult, &'static str> {
+        if !in_bounds(tx, ty) {
+            return Err("target tile out of bounds");
+        }
+        let Some(u) = self.units.get_mut(unit_idx) else {
+            return Err("invalid unit index");
+        };
+        if !u.alive {
+            return Err("unit is not alive");
+        }
+        let cost = crate::ordnance_and_cores::SPRAY_TU as f32;
+        if u.tu < cost {
+            return Err("not enough TU for neutralising spray");
+        }
+        u.tu -= cost;
+        let res = crate::ordnance_and_cores::apply_neutralising_spray(self, tx, ty);
+        let cross = [(tx, ty), (tx + 1, ty), (tx - 1, ty), (tx, ty + 1), (tx, ty - 1)];
+        for h in &mut self.husk_nodes {
+            if cross.contains(&(h.x, h.y)) {
+                let _ = crate::husks_and_civilians::neutralise_husk_with_spray_or_fire(h);
+            }
+        }
+        Ok(res)
+    }
+
+    /// Arms and places a Wave 34 Trip Mine on `(tx, ty)`.
+    pub fn resolve_place_trip_mine(
+        &mut self,
+        unit_idx: usize,
+        tx: i32,
+        ty: i32,
+    ) -> Result<crate::ordnance_and_cores::ArmedTripMine, &'static str> {
+        let Some(u) = self.units.get(unit_idx) else {
+            return Err("invalid unit index");
+        };
+        if !u.alive {
+            return Err("unit is not alive");
+        }
+        let cost = crate::ordnance_and_cores::TRIP_MINE_PLACE_TU as f32;
+        if u.tu < cost {
+            return Err("not enough TU to place trip mine");
+        }
+        let side = u.side;
+        let mine =
+            crate::ordnance_and_cores::try_place_trip_mine(&mut self.armed_trip_mines, side, tx, ty)?;
+        self.units[unit_idx].tu -= cost;
+        Ok(mine)
+    }
+
+    /// Steps all living `Side::Civilian` units deterministically during a raid turn (zero `Dice` draws).
+    /// Returns the number of civilians who boarded the craft this turn.
+    pub fn step_all_civilians_raid_ai(&mut self) -> u32 {
+        let has_civs = self
+            .units
+            .iter()
+            .any(|u| u.alive && u.side == Side::Civilian);
+        if !has_civs {
+            return 0;
+        }
+        let hostiles: Vec<(i32, i32)> = self
+            .units
+            .iter()
+            .filter(|u| u.alive && matches!(u.side, Side::Alien | Side::Wild) && !u.status.buried)
+            .map(|u| (u.x.round() as i32, u.y.round() as i32))
+            .collect();
+        let mut boarded = 0u32;
+        for idx in 0..self.units.len() {
+            if !self.units[idx].alive || self.units[idx].side != Side::Civilian {
+                continue;
+            }
+            let cx = self.units[idx].x.round() as i32;
+            let cy = self.units[idx].y.round() as i32;
+            let ordered = self.units[idx].status.ordered_to_craft;
+            let step = crate::husks_and_civilians::step_civilian_raid_ai(
+                cx,
+                cy,
+                ordered,
+                &hostiles,
+                |nx, ny| {
+                    in_bounds(nx, ny)
+                        && !obstacle_blocks(self.tiles[tile_idx(nx, ny)].obstacle)
+                        && self.unit_at(nx, ny).is_none()
+                },
+            );
+            match step {
+                crate::husks_and_civilians::CivilianEvacStep::Hold => {}
+                crate::husks_and_civilians::CivilianEvacStep::MoveTo(nx, ny) => {
+                    self.units[idx].facing = facing_angle((nx - cx) as f32, (ny - cy) as f32);
+                    self.units[idx].x = nx as f32;
+                    self.units[idx].y = ny as f32;
+                }
+                crate::husks_and_civilians::CivilianEvacStep::BoardedCraft => {
+                    self.units[idx].alive = false;
+                    self.civilians_saved = self.civilians_saved.saturating_add(1);
+                    boarded += 1;
+                }
+            }
+        }
+        boarded
     }
 }
 

@@ -72,6 +72,8 @@ pub struct CreatureStatus {
     pub growth: u8,
     pub burst_done: bool,
     pub consumed: bool,
+    pub killed_by_explosion: bool,
+    pub ordered_to_craft: bool,
 }
 
 impl CreatureStatus {
@@ -128,6 +130,8 @@ pub struct BattleLoot {
     pub gorger_meat: i32,
     pub pool_tiles_collected: u32,
     pub corpses_by_kind: [u32; 12],
+    pub intact_brooder_cores: u32,
+    pub intact_lathe_cores: u32,
 }
 
 /// Maps `(underwater, alien_kind)` to the fixed-order species corpse/wreck item name (`50..=60` land, `50..=58` sea).
@@ -598,6 +602,10 @@ pub struct Battle {
     pub footprints: crate::stories_and_agent::FootprintTracker,
     pub breached_tiles: Vec<(i32, i32)>,
     pub split_vote_armed: bool,
+    pub weather_sight_rules_enabled: bool,
+    pub sky_flare_zones: Vec<crate::ordnance_and_cores::SkyFlareZone>,
+    pub armed_trip_mines: Vec<crate::ordnance_and_cores::ArmedTripMine>,
+    pub husk_nodes: Vec<crate::husks_and_civilians::HuskNode>,
 }
 
 pub(super) fn tile_idx(x: i32, y: i32) -> usize { (y * TW + x) as usize }
@@ -1638,6 +1646,10 @@ impl Battle {
             footprints: crate::stories_and_agent::FootprintTracker::default(),
             breached_tiles: Vec::new(),
             split_vote_armed: false,
+            weather_sight_rules_enabled: false,
+            sky_flare_zones: Vec::new(),
+            armed_trip_mines: Vec::new(),
+            husk_nodes: Vec::new(),
         };
         // soldiers
         let mut k = 0;
@@ -1667,7 +1679,16 @@ impl Battle {
                 acc: s.stats.firing, throwing: s.stats.throwing, reactions: s.stats.reactions, armor,
                 armor_class: ARMORS[armor as usize % ARMORS.len()].armor_class,
                 armor_cur: soldier_armor_cur(armor),
-                morale: starting_battle_morale(s.unfed_days),
+                morale: if matches!(
+                    s.history.species,
+                    crate::refugees::Species::Tender
+                        | crate::refugees::Species::Lash
+                        | crate::refugees::Species::Regent
+                ) {
+                    (100 - crate::refugee_upkeep_and_stims::refugee_unfed_morale_penalty(s.unfed_days.into())).max(0)
+                } else {
+                    starting_battle_morale(s.unfed_days)
+                },
                 bravery_mod: (11 - s.stats.bravery / 10).clamp(1, 10),
                 psi_strength: if is_regent_refugee { s.stats.psi_strength.max(60) } else { s.stats.psi_strength },
                 psi_skill: if is_regent_refugee { s.stats.psi_skill.max(38) } else { s.stats.psi_skill },
@@ -1786,6 +1807,8 @@ impl Battle {
             .sum::<i32>() as usize;
         b.assign_owned_scanners(owned_scanners);
         b.dbg_view = g.dbg_view;
+        b.weather_sight_rules_enabled = true;
+        b.compute_visibility();
         b
     }
 
@@ -1849,6 +1872,73 @@ impl Battle {
         })
     }
 
+    /// Computes the Wave 33 effective sight radius (in squares) for a watcher with `sight_bonus`
+    /// observing target tile `(tx, ty)`.
+    pub fn effective_sight_radius_to_tile(&self, tx: i32, ty: i32, sight_bonus: i32) -> i32 {
+        let sun_elev_deg = if self.underwater {
+            -90.0
+        } else {
+            sky::Moment::new(
+                2027,
+                self.mission.month as i32 + 1,
+                15,
+                self.mission.minute_of_day as f32,
+            )
+            .sun_at(self.mission.lat, self.mission.lon)
+            .elevation
+            .to_degrees()
+        };
+        let weather_code = if !self.underwater && self.weather > 0 && weather_heavy(self) {
+            self.weather | 16
+        } else {
+            self.weather
+        };
+        let is_moon = self.mission.kind == MissionKind::Moon;
+        let pylon_or_core_lit = is_moon && {
+            let mut near_beacon = (tx - TW / 2).pow(2) + (ty - TH / 2).pow(2) <= 36;
+            if !near_beacon {
+                for py_y in (ty - 6).max(0)..=(ty + 6).min(TH - 1) {
+                    for py_x in (tx - 6).max(0)..=(tx + 6).min(TW - 1) {
+                        if self.tiles[tile_idx(py_x, py_y)].obstacle == 13
+                            && (py_x - tx).pow(2) + (py_y - ty).pow(2) <= 36
+                        {
+                            near_beacon = true;
+                            break;
+                        }
+                    }
+                    if near_beacon {
+                        break;
+                    }
+                }
+            }
+            near_beacon
+        };
+        let flashlights: Vec<(f32, f32, f32)> = self
+            .units
+            .iter()
+            .filter(|u| u.alive && u.side == Side::Player && u.is_hearth_soldier())
+            .map(|u| (u.x, u.y, u.facing))
+            .collect();
+        let target_lit = crate::sight_and_detection::is_square_illuminated_for_sight(
+            tx,
+            ty,
+            &self.active_hand_flares,
+            &self.sky_flare_zones,
+            self.active_sky_flare_turns,
+            |fx, fy| in_bounds(fx, fy) && self.tiles[tile_idx(fx, fy)].fire > 0,
+            pylon_or_core_lit,
+            &flashlights,
+        );
+        crate::sight_and_detection::effective_sight_radius_sq(
+            sun_elev_deg,
+            weather_code,
+            self.underwater,
+            is_moon,
+            target_lit,
+            sight_bonus,
+        )
+    }
+
     pub(crate) fn compute_visibility(&mut self) {
         for t in self.tiles.iter_mut() { t.visible = false; }
         let players: Vec<(f32, f32, crate::refugees::Species, Option<Strength>, i32)> = self
@@ -1873,7 +1963,13 @@ impl Battle {
                 for dx in -rad..=rad {
                     let x = cx + dx; let y = cy + dy;
                     if !in_bounds(x, y) { continue; }
-                    if dx * dx + dy * dy > max_d2 { continue; }
+                    let d2 = dx * dx + dy * dy;
+                    if self.weather_sight_rules_enabled {
+                        let eff_r = self.effective_sight_radius_to_tile(x, y, sight_bonus);
+                        if d2 > eff_r * eff_r { continue; }
+                    } else if d2 > max_d2 {
+                        continue;
+                    }
                     if self.los(cx, cy, x, y) {
                         let i = tile_idx(x, y);
                         self.tiles[i].visible = true;
@@ -2722,7 +2818,9 @@ impl Battle {
                     return LightSteadying::Full;
                 }
             }
-            if self.active_sky_flare_turns > 0 {
+            if self.active_sky_flare_turns > 0
+                || crate::ordnance_and_cores::is_lit_by_sky_flares(&self.sky_flare_zones, ux, uy)
+            {
                 return LightSteadying::Full;
             }
             let flare_r2 = HAND_FLARE_STEADY_SQUARES * HAND_FLARE_STEADY_SQUARES;
@@ -2796,10 +2894,43 @@ impl Battle {
     /// Advances active hand-flare and sky-flare timers by one player turn.
     pub fn tick_active_flares(&mut self) {
         self.active_sky_flare_turns = self.active_sky_flare_turns.saturating_sub(1);
+        crate::ordnance_and_cores::step_sky_flares(&mut self.sky_flare_zones);
         for flare in &mut self.active_hand_flares {
             flare.2 = flare.2.saturating_sub(1);
         }
         self.active_hand_flares.retain(|f| f.2 > 0);
+    }
+
+    /// Applies one Wave 35 Combat Stim auto-injector dose to `unit_idx` (zero `Dice` draws).
+    pub fn resolve_use_combat_stim(
+        &mut self,
+        unit_idx: usize,
+        doses_used_this_battle: u8,
+    ) -> Result<crate::refugee_upkeep_and_stims::CombatStimOutcome, &'static str> {
+        let Some(u) = self.units.get_mut(unit_idx) else {
+            return Err("invalid unit index");
+        };
+        if !u.alive {
+            return Err("operative is not conscious");
+        }
+        let (new_tu, new_stun, new_morale, new_doses) =
+            crate::refugee_upkeep_and_stims::apply_combat_stim(
+                u.tu,
+                u.max_tu,
+                u.stun,
+                u.morale,
+                doses_used_this_battle,
+            )?;
+        u.tu = new_tu;
+        u.stun = new_stun;
+        u.morale = new_morale;
+        Ok(crate::refugee_upkeep_and_stims::CombatStimOutcome {
+            new_tu,
+            new_stun,
+            new_morale,
+            doses_used: new_doses,
+            toxicity_applied: doses_used_this_battle >= 2,
+        })
     }
 
     /// Settled `Q70` surface fear-of-the-dark turn-start morale loss (zero dice draws).
