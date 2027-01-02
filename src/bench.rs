@@ -152,6 +152,137 @@ pub struct BenchReport {
 /// Parses command-line arguments to detect `--bench` mode before any window opens.
 /// Returns `Ok(None)` when `--bench` is not requested, `Ok(Some(cfg))` when valid,
 /// or `Err(reason)` on malformed `--bench*` arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillBenchConfig {
+    pub battles: usize,
+    pub seed: u64,
+    pub tier: Option<u32>,
+    pub underwater: bool,
+    pub max_turns: u32,
+    pub skill: crate::skill_bots::SkillSelection,
+    pub out_path: Option<String>,
+}
+
+/// Parses `--bench [N] --skill <rookie|regular|veteran|commander|all>` CLI invocations
+/// (Carbon `F-9`: rejects empty or `--`-prefixed flag values on `--skill` and `--bench-out`).
+pub fn parse_skill_bench_args(args: &[String]) -> Result<Option<SkillBenchConfig>, String> {
+    let has_skill = args.iter().skip(1).any(|a| a == "--skill");
+    if !has_skill {
+        return Ok(None);
+    }
+    let has_bench = args.iter().skip(1).any(|a| a == "--bench");
+    if !has_bench {
+        return Err("--skill requires --bench".to_string());
+    }
+    let mut battles = DEFAULT_BENCH_BATTLES;
+    let mut seed = DEFAULT_BENCH_SEED;
+    let mut tier = None;
+    let mut underwater = false;
+    let mut max_turns = DEFAULT_BENCH_MAX_TURNS;
+    let mut skill_opt: Option<crate::skill_bots::SkillSelection> = None;
+    let mut out_path = None;
+
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--bench" => {
+                if let Some(next) = args.get(i + 1) {
+                    if !next.starts_with("--") {
+                        let n = next
+                            .parse::<usize>()
+                            .map_err(|_| format!("--bench expects a battle count, got '{}'", next))?;
+                        if n == 0 {
+                            return Err("--bench battle count must be at least 1".to_string());
+                        }
+                        battles = n;
+                        i += 2;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+            "--skill" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err("--skill requires rookie|regular|veteran|commander|all".to_string());
+                };
+                if val.is_empty() || val.starts_with("--") {
+                    return Err("--skill requires rookie|regular|veteran|commander|all".to_string());
+                }
+                let parsed = crate::skill_bots::SkillSelection::parse(val).ok_or_else(|| {
+                    format!("--skill expects rookie|regular|veteran|commander|all, got '{}'", val)
+                })?;
+                skill_opt = Some(parsed);
+                i += 2;
+            }
+            "--seed" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err("--seed requires a numeric seed value".to_string());
+                };
+                let parsed = parse_seed_input(val)
+                    .ok_or_else(|| format!("--seed expects decimal or 0x hex u64, got '{}'", val))?;
+                seed = parsed;
+                i += 2;
+            }
+            "--bench-tier" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err("--bench-tier requires a tier in 1..=6".to_string());
+                };
+                let t = val
+                    .parse::<u32>()
+                    .map_err(|_| format!("--bench-tier expects 1..=6, got '{}'", val))?;
+                if !(1..=6).contains(&t) {
+                    return Err(format!("--bench-tier must be in 1..=6, got {}", t));
+                }
+                tier = Some(t);
+                i += 2;
+            }
+            "--bench-sea" => {
+                underwater = true;
+                i += 1;
+            }
+            "--bench-max-turns" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err("--bench-max-turns requires a positive turn limit".to_string());
+                };
+                let mt = val
+                    .parse::<u32>()
+                    .map_err(|_| format!("--bench-max-turns expects a positive integer, got '{}'", val))?;
+                if mt == 0 {
+                    return Err("--bench-max-turns must be at least 1".to_string());
+                }
+                max_turns = mt;
+                i += 2;
+            }
+            "--bench-out" => {
+                let Some(val) = args.get(i + 1) else {
+                    return Err("--bench-out requires an output JSON file path".to_string());
+                };
+                if val.is_empty() || val.starts_with("--") {
+                    return Err("--bench-out requires an output JSON file path".to_string());
+                }
+                out_path = Some(val.clone());
+                i += 2;
+            }
+            other if other.starts_with("--bench-") => {
+                return Err(format!("unknown bench flag '{}'", other));
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    let skill = skill_opt.ok_or_else(|| "--skill requires a tier value".to_string())?;
+    Ok(Some(SkillBenchConfig {
+        battles,
+        seed,
+        tier,
+        underwater,
+        max_turns,
+        skill,
+        out_path,
+    }))
+}
+
 pub fn parse_bench_args(args: &[String]) -> Result<Option<BenchConfig>, String> {
     let has_bench = args.iter().skip(1).any(|a| a == "--bench");
     let has_bench_sub = args
@@ -547,6 +678,73 @@ pub fn try_run_cli_from_env() -> Option<i32> {
             return Some(if report.all_gates_passed { 0 } else { 1 });
         }
     }
+    match parse_skill_bench_args(&args) {
+        Ok(None) => {}
+        Err(err) => {
+            eprintln!("defending-earth --bench --skill: {}", err);
+            return Some(2);
+        }
+        Ok(Some(cfg)) => {
+            let data = GameData::load();
+            let report = match cfg.skill {
+                crate::skill_bots::SkillSelection::All => {
+                    crate::skill_bots::run_skill_calibration_matrix(
+                        &data,
+                        cfg.battles,
+                        cfg.seed,
+                        cfg.tier,
+                        cfg.underwater,
+                        cfg.max_turns,
+                    )
+                }
+                crate::skill_bots::SkillSelection::Single(sk) => {
+                    let row = crate::skill_bots::run_skill_tier_bench(
+                        &data,
+                        cfg.battles,
+                        cfg.seed,
+                        cfg.tier,
+                        cfg.underwater,
+                        cfg.max_turns,
+                        sk,
+                    );
+                    crate::skill_bots::SkillMatrixReport {
+                        seed: cfg.seed,
+                        underwater: cfg.underwater,
+                        tier: cfg.tier,
+                        max_turns: cfg.max_turns,
+                        battles_per_skill: cfg.battles,
+                        tiers: vec![row],
+                    }
+                }
+            };
+            print!("{}", crate::skill_bots::format_skill_matrix_report(&report));
+            if let Some(out_path) = &cfg.out_path {
+                let json = crate::skill_bots::skill_matrix_report_to_json(&report);
+                let p = Path::new(out_path);
+                if let Some(parent) = p.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        if let Err(e) = std::fs::create_dir_all(parent) {
+                            eprintln!(
+                                "defending-earth --bench --skill: cannot create '{}': {}",
+                                parent.display(),
+                                e
+                            );
+                            return Some(1);
+                        }
+                    }
+                }
+                if let Err(e) = std::fs::write(p, json) {
+                    eprintln!(
+                        "defending-earth --bench --skill: cannot write '{}': {}",
+                        p.display(),
+                        e
+                    );
+                    return Some(1);
+                }
+            }
+            return Some(0);
+        }
+    }
     match parse_bench_args(&args) {
         Ok(None) => None,
         Err(err) => {
@@ -578,7 +776,7 @@ pub fn try_run_cli_from_env() -> Option<i32> {
 }
 
 #[derive(Default)]
-struct RoundEventCounter {
+pub(crate) struct RoundEventCounter {
     cover_hits_friend: u32,
     cover_hits_scenery: u32,
     stray_rounds: u32,
@@ -588,12 +786,12 @@ struct RoundEventCounter {
     choke_stuns: u32,
     maul_spikes_broken: u32,
     corpses_eaten: u32,
-    radar_reveals: u32,
+    pub(crate) radar_reveals: u32,
     wild_turns: u32,
 }
 
 impl RoundEventCounter {
-    fn observe_shots(&mut self, events: &[ShotEvent]) {
+    pub(crate) fn observe_shots(&mut self, events: &[ShotEvent]) {
         for e in events {
             match *e {
                 ShotEvent::Round { outcome, struck, .. } => match outcome {
@@ -626,7 +824,7 @@ impl RoundEventCounter {
         }
     }
 
-    fn observe_moves(&mut self, events: &[MoveEvent]) {
+    pub(crate) fn observe_moves(&mut self, events: &[MoveEvent]) {
         for e in events {
             if let MoveEvent::ReactionShot { events: sev, .. } = e {
                 self.observe_shots(sev);
@@ -634,7 +832,7 @@ impl RoundEventCounter {
         }
     }
 
-    fn observe_turn_events(&mut self, events: &[TurnEvent]) {
+    pub(crate) fn observe_turn_events(&mut self, events: &[TurnEvent]) {
         for e in events {
             if matches!(e, TurnEvent::Choked { .. }) {
                 self.choke_stuns += 1;
@@ -642,7 +840,7 @@ impl RoundEventCounter {
         }
     }
 
-    fn observe_explosions(&mut self, events: &[crate::tactical::ExplosionEvent]) {
+    pub(crate) fn observe_explosions(&mut self, events: &[crate::tactical::ExplosionEvent]) {
         for e in events {
             match *e {
                 crate::tactical::ExplosionEvent::BloatBurst { .. } => self.bloat_bursts += 1,
@@ -746,7 +944,7 @@ fn find_matching_site(data: &GameData, lat: f32, lon: f32, want_water: bool) -> 
     (lat, lon)
 }
 
-fn build_bench_setup(
+pub(crate) fn build_bench_setup(
     data: &GameData,
     setup_dice: &mut Dice,
     next_id: &mut usize,
@@ -816,7 +1014,7 @@ fn build_bench_setup(
     (soldiers, spec)
 }
 
-fn mode_tu_cost(data: &GameData, b: &Battle, unit_idx: usize, mode: ShotMode) -> Option<i32> {
+pub(crate) fn mode_tu_cost(data: &GameData, b: &Battle, unit_idx: usize, mode: ShotMode) -> Option<i32> {
     let u = b.units.get(unit_idx)?;
     let wd = data.weapons.get(u.weapon)?;
     let it = data.item(wd.game, wd.item);
@@ -827,7 +1025,7 @@ fn mode_tu_cost(data: &GameData, b: &Battle, unit_idx: usize, mode: ShotMode) ->
     Some(tu_cost(u.max_tu as i32, it.tu[mode.idx()]))
 }
 
-fn friendly_near_tile(b: &Battle, side: Side, tx: i32, ty: i32, safe_dist: f32) -> bool {
+pub(crate) fn friendly_near_tile(b: &Battle, side: Side, tx: i32, ty: i32, safe_dist: f32) -> bool {
     let r2 = safe_dist * safe_dist;
     b.units.iter().any(|u| {
         u.alive
@@ -837,7 +1035,7 @@ fn friendly_near_tile(b: &Battle, side: Side, tx: i32, ty: i32, safe_dist: f32) 
 }
 
 /// True when a living squadmate stands directly on the integer Bresenham ray from `shooter` to `(tx, ty)`.
-fn friend_on_ray(b: &Battle, shooter: usize, tx: i32, ty: i32) -> bool {
+pub(crate) fn friend_on_ray(b: &Battle, shooter: usize, tx: i32, ty: i32) -> bool {
     let s = &b.units[shooter];
     let (mut x, mut y) = (s.x.round() as i32, s.y.round() as i32);
     if (x, y) == (tx, ty) {
@@ -879,7 +1077,7 @@ fn friend_on_ray(b: &Battle, shooter: usize, tx: i32, ty: i32) -> bool {
     false
 }
 
-fn visible_enemies_for(b: &Battle, unit_idx: usize) -> Vec<(usize, f32)> {
+pub(crate) fn visible_enemies_for(b: &Battle, unit_idx: usize) -> Vec<(usize, f32)> {
     let u = &b.units[unit_idx];
     let (ux, uy) = (u.x.round() as i32, u.y.round() as i32);
     let mut list = Vec::new();
@@ -1273,7 +1471,7 @@ pub fn step_alien_ai_headless(b: &mut Battle, data: &GameData) {
     step_alien_ai_with_counter(b, data, &mut dummy);
 }
 
-fn step_wild_ai_with_counter(b: &mut Battle, data: &GameData, counter: &mut RoundEventCounter) {
+pub(crate) fn step_wild_ai_with_counter(b: &mut Battle, data: &GameData, counter: &mut RoundEventCounter) {
     if b.phase != Phase::Alien {
         return;
     }
@@ -1296,7 +1494,7 @@ fn step_wild_ai_with_counter(b: &mut Battle, data: &GameData, counter: &mut Roun
     }
 }
 
-fn step_alien_ai_with_counter(b: &mut Battle, data: &GameData, counter: &mut RoundEventCounter) {
+pub(crate) fn step_alien_ai_with_counter(b: &mut Battle, data: &GameData, counter: &mut RoundEventCounter) {
     if b.phase != Phase::Alien {
         return;
     }
@@ -2261,5 +2459,48 @@ mod tests {
         assert_eq!(cfg.campaigns, 25);
         assert_eq!(cfg.seed, 2027);
         assert_eq!(cfg.out_path.as_deref(), Some("out.json"));
+    }
+
+    #[test]
+    fn parse_skill_bench_args_enforces_carbon_f9_flag_validation() {
+        let ok = parse_skill_bench_args(&svec(&[
+            "defending_earth",
+            "--bench",
+            "8",
+            "--skill",
+            "all",
+            "--seed",
+            "2027",
+            "--bench-out",
+            "/tmp/skill_out/matrix.json",
+        ]))
+        .expect("valid")
+        .expect("some");
+        assert_eq!(ok.battles, 8);
+        assert_eq!(ok.seed, 2027);
+        assert_eq!(ok.skill, crate::skill_bots::SkillSelection::All);
+        assert_eq!(ok.out_path.as_deref(), Some("/tmp/skill_out/matrix.json"));
+
+        // Carbon F-9: missing/flag-prefixed `--bench-out` or `--skill` must error cleanly.
+        assert!(parse_skill_bench_args(&svec(&["defending_earth", "--skill", "all"])).is_err());
+        assert!(parse_skill_bench_args(&svec(&["defending_earth", "--bench", "4", "--skill", "--seed"])).is_err());
+        assert!(parse_skill_bench_args(&svec(&[
+            "defending_earth",
+            "--bench",
+            "4",
+            "--skill",
+            "veteran",
+            "--bench-out",
+            "--seed",
+        ])).is_err());
+        assert!(parse_skill_bench_args(&svec(&[
+            "defending_earth",
+            "--bench",
+            "4",
+            "--skill",
+            "veteran",
+            "--bench-out",
+            "",
+        ])).is_err());
     }
 }
