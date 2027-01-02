@@ -2067,6 +2067,10 @@ mod tests {
             footprints: crate::stories_and_agent::FootprintTracker::default(),
             breached_tiles: Vec::new(),
             split_vote_armed: false,
+            weather_sight_rules_enabled: false,
+            sky_flare_zones: Vec::new(),
+            armed_trip_mines: Vec::new(),
+            husk_nodes: Vec::new(),
         }
     }
 
