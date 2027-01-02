@@ -243,7 +243,20 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
         // weapon block
         let wx = 240.0;
         let wdef = g.data.weapons[u.weapon].clone();
-        g.ui.bold(wx, y0 + 20.0, 13.0, AMBER, wdef.name);
+        // Wave 48: 2D vector weapon silhouette icon
+        let ico_r = Rect::new(wx, y0 + 8.0, 40.0, 22.0);
+        draw_rectangle(ico_r.x, ico_r.y, ico_r.w, ico_r.h, Color { r: 0.015, g: 0.032, b: 0.044, a: 0.90 });
+        draw_rectangle_lines(ico_r.x, ico_r.y, ico_r.w, ico_r.h, 0.75, Color { a: 0.35, ..CYAN_DIM });
+        for rc in crate::gear_and_base_visuals::build_weapon_icon(wdef.name) {
+            draw_rectangle(
+                ico_r.x + rc.x * ico_r.w,
+                ico_r.y + rc.y * ico_r.h,
+                (rc.w * ico_r.w).max(1.5),
+                (rc.h * ico_r.h).max(1.5),
+                Color::new(rc.color[0], rc.color[1], rc.color[2], rc.color[3]),
+            );
+        }
+        g.ui.bold(wx + 46.0, y0 + 20.0, 12.5, AMBER, wdef.name);
         g.ui.text(wx, y0 + 35.0, 8.0, DIM, &format!("{} // DMG{}", g.data.ammo_name(&wdef), g.data.weapon_damage(&wdef)));
         g.ui.text(wx, y0 + 51.0, 11.0, if u.ammo > 0 { TEXT } else { ui::RED }, &format!("AMMO {}/{}", u.ammo, g.data.clip_size(&wdef)));
         g.ui.text(wx + 108.0, y0 + 51.0, 8.0, DIM, &format!("SPARE {}", u.spare));
@@ -325,20 +338,91 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
                 g.ui.text(r.x + 5.0, r.y + 40.0, 6.5, DIM, &format!("{}/{}", u.hp.max(0), u.max_hp));
                 if hover && is_mouse_button_released(MouseButton::Left) { b.withdraw_armed = false; b.selected = *pi; b.refresh_move_tiles(); }
             }
-            // equipment + OVERWATCH state under the strip
+            // equipment + OVERWATCH state + Wave 48 FLARE / SPRAY / MINE buttons under the strip
             let can_ow = b.can_overwatch(&g.data, b.selected);
             let on_ow = b.units.get(b.selected).map(|u| u.alive && u.overwatch).unwrap_or(false) && can_ow;
             let sy = y0 + 78.0;
             let ex = sq_x + 4.0;
-            g.ui.text(ex, sy, 7.5, DIM, &format!("GRENADES {}   SMOKE {}   TRAUMA KITS {}", b.units[b.selected].grenades, b.units[b.selected].smoke_grenades, b.units[b.selected].medkits));
-            let (ow_col, ow_txt) = if on_ow {
-                (AMBER, "OVERWATCH ACTIVE [O]")
-            } else if can_ow {
-                (CYAN, "OVERWATCH READY [O]")
+            let can_ord = b.phase == Phase::Player && u.alive && !b.inventory_open && !b.psi_open;
+            let (hx, hy) = if in_bounds(b.hover.0, b.hover.1) {
+                b.hover
             } else {
-                (DIM, "NO SNAP TU / AMMO")
+                (u.x.round() as i32, u.y.round() as i32)
             };
-            g.ui.text(ex + 184.0, sy, 7.5, ow_col, ow_txt);
+            if button(&g.ui, Rect::new(ex, y0 + 64.0, 44.0, 22.0), "FLR [Y]", Btn::Amber, can_ord && !b.underwater) {
+                b.withdraw_armed = false;
+                let sel = b.selected;
+                match b.resolve_launch_sky_flare(sel, hx, hy) {
+                    Ok(z) => {
+                        g.audio.play_click();
+                        b.log(format!("SKY FLARE LAUNCHED AT ({}, {}) — {} TURNS.", z.x, z.y, z.turns_left), AMBER);
+                    }
+                    Err(e) => b.log(format!("SKY FLARE: {}", e.to_ascii_uppercase()), DIM),
+                }
+            }
+            if button(&g.ui, Rect::new(ex + 46.0, y0 + 64.0, 44.0, 22.0), "SPR [U]", Btn::Primary, can_ord) {
+                b.withdraw_armed = false;
+                let sel = b.selected;
+                let (ux, uy) = (u.x.round() as i32, u.y.round() as i32);
+                match b.resolve_use_neutralising_spray(sel, ux, uy) {
+                    Ok(res) => {
+                        g.audio.play_click();
+                        b.log(
+                            format!("SPRAY DEPLOYED AT ({}, {}): {} POOLS, {} FIRES QUENCHED.", ux, uy, res.pools_cleared, res.fires_quenched),
+                            CYAN,
+                        );
+                    }
+                    Err(e) => b.log(format!("SPRAY: {}", e.to_ascii_uppercase()), DIM),
+                }
+            }
+            if button(&g.ui, Rect::new(ex + 92.0, y0 + 64.0, 44.0, 22.0), "MIN [M]", Btn::Normal, can_ord) {
+                b.withdraw_armed = false;
+                let sel = b.selected;
+                let within = b.units.get(sel).is_some_and(|su| {
+                    let dx = su.x.round() as i32 - hx;
+                    let dy = su.y.round() as i32 - hy;
+                    (dx * dx + dy * dy) <= 2
+                });
+                if !within {
+                    b.log("TRIP MINE: TARGET MUST BE ADJACENT (<= 1.5 TILES).", DIM);
+                } else {
+                    match b.resolve_place_trip_mine(sel, hx, hy) {
+                        Ok(m) => {
+                            g.audio.play_click();
+                            b.log(format!("TRIP MINE ARMED AT ({}, {}).", m.x, m.y), AMBER);
+                        }
+                        Err(e) => b.log(format!("TRIP MINE: {}", e.to_ascii_uppercase()), DIM),
+                    }
+                }
+            }
+            if button(&g.ui, Rect::new(ex + 138.0, y0 + 64.0, 44.0, 22.0), "STM [J]", Btn::Normal, can_ord) {
+                b.withdraw_armed = false;
+                let sel = b.selected;
+                let doses = b.units.get(sel).map(|su| su.status.stim_doses_used).unwrap_or(0);
+                match b.resolve_use_combat_stim(sel, doses) {
+                    Ok(out) => {
+                        g.audio.play_click();
+                        let col = if out.toxicity_applied { AMBER } else { ui::GREEN };
+                        let sfx = if out.toxicity_applied { " (OVERDOSE TOXICITY!)" } else { "" };
+                        b.log(
+                            format!("COMBAT STIM #{}: TU {:.0}, STUN {}, MORALE {}{}.", out.doses_used, out.new_tu, out.new_stun, out.new_morale, sfx),
+                            col,
+                        );
+                    }
+                    Err(e) => b.log(format!("COMBAT STIM: {}", e.to_ascii_uppercase()), DIM),
+                }
+            }
+            if let Some(su) = b.units.get(b.selected) {
+                g.ui.text(ex + 186.0, sy, 6.8, DIM, &format!("G{} S{} K{}", su.grenades, su.smoke_grenades, su.medkits));
+            }
+            let (ow_col, ow_txt) = if on_ow {
+                (AMBER, "OW [O]")
+            } else if can_ow {
+                (CYAN, "OW RDY [O]")
+            } else {
+                (DIM, "NO OW")
+            };
+            g.ui.text(ex + 236.0, sy, 6.8, ow_col, ow_txt);
         }
 
         // operation / overwatch / withdraw / end turn (right)
@@ -353,12 +437,24 @@ pub(super) fn draw_hud(g: &mut Game, b: &mut Battle) {
         };
         g.ui.text(rx, y0 + 44.0, 7.5, if b.underwater { CYAN } else { DIM }, &g.ui.fit(7.5, &env, 292.0, false));
         let wild_n = b.alive_wild();
-        let hostiles_line = if wild_n > 0 {
-            format!("TURN {}  HOSTILES {} (+{} WILD)  REACTIONS {}", b.turn, b.alive_aliens(), wild_n, b.reaction_shots)
+        let flares_n = b.sky_flare_zones.iter().filter(|z| z.turns_left > 0).count();
+        let mines_n = b.armed_trip_mines.len();
+        let husks_n = b.husk_nodes.iter().filter(|h| !h.burst && !h.neutralised).count();
+        let mut hostiles_line = if wild_n > 0 {
+            format!("T{} HOST {} (+{}W) REA {}", b.turn, b.alive_aliens(), wild_n, b.reaction_shots)
         } else {
-            format!("TURN {}  HOSTILES {}  REACTIONS {}", b.turn, b.alive_aliens(), b.reaction_shots)
+            format!("T{} HOST {} REA {}", b.turn, b.alive_aliens(), b.reaction_shots)
         };
-        g.ui.text(rx, y0 + 56.0, 8.0, DIM, &hostiles_line);
+        if flares_n > 0 {
+            hostiles_line.push_str(&format!(" FLR:{}", flares_n));
+        }
+        if mines_n > 0 {
+            hostiles_line.push_str(&format!(" MIN:{}", mines_n));
+        }
+        if husks_n > 0 {
+            hostiles_line.push_str(&format!(" HSK:{}", husks_n));
+        }
+        g.ui.text(rx, y0 + 56.0, 7.5, DIM, &g.ui.fit(7.5, &hostiles_line, 292.0, false));
         let can_cmd = b.phase == Phase::Player && !b.inventory_open && !b.psi_open;
         let can_ow_btn = can_cmd
             && b.units.get(b.selected).map(|su| su.alive && (su.overwatch || b.can_overwatch(&g.data, b.selected))).unwrap_or(false);

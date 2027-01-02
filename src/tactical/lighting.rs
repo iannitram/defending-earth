@@ -411,10 +411,19 @@ pub(super) fn hand_flare_candidates(b: &Battle, flares: &[HandFlare]) -> Vec<cra
 
 /// The sky flare hanging over this battlefield, if there is one (`b.active_sky_flare_turns > 0` or `--fx skyflare`).
 pub(super) fn sky_flare(b: &Battle, g: &Game) -> Option<SkyFlare> {
-    if b.underwater || (b.active_sky_flare_turns == 0 && g.dbg_fx & FX_SKYFLARE == 0) { return None; }
+    if b.underwater {
+        return None;
+    }
+    let live_zone = b.sky_flare_zones.iter().rev().find(|z| z.turns_left > 0);
+    if live_zone.is_none() && b.active_sky_flare_turns == 0 && g.dbg_fx & FX_SKYFLARE == 0 {
+        return None;
+    }
     let age0 = (SKY_START_H - SKY_DEBUG_H) / SKY_SINK;
     let age = age0 + b.time;
-    let (cx, cy) = (TW / 2, TH / 2);
+    let (cx, cy) = match live_zone {
+        Some(z) => (z.x.clamp(0, TW - 1), z.y.clamp(0, TH - 1)),
+        None => (TW / 2, TH / 2),
+    };
     let mid = world_pos(cx as f32, cy as f32, b.tiles[tile_idx(cx, cy)].h);
     let wind = wind_dir(b);
     let side = vec3(-wind.z, 0.0, wind.x);
@@ -613,6 +622,38 @@ pub(super) fn scene_light(b: &Battle, g: &Game) -> gfx::Light {
             glow: Vec3::ZERO, haze: 0.0055, diffusion: 0.55,
         };
         return gfx::Light::new(vec3(-0.16, 0.95, 0.10).normalize(), look, vec3(0.03, 0.12, 0.13));
+    }
+    if b.mission.final_mission {
+        // Wave 50: AD-08 airless Lunar Far-Side lighting rig (pitch-black vacuum zenith, cold Earthshine rim,
+        // warm Registrar amber pylon glow, zero atmospheric haze).
+        let rig = crate::craft_and_lunar_scene::lunar_farside_lighting(4, b.time);
+        let look = gfx::SkyLook {
+            sun: vec3(
+                rig.pylon_amber_rgb[0] * rig.pylon_intensity * 0.25,
+                rig.pylon_amber_rgb[1] * rig.pylon_intensity * 0.25,
+                rig.pylon_amber_rgb[2] * rig.pylon_intensity * 0.25,
+            ),
+            zenith: vec3(rig.sky_rgb[0], rig.sky_rgb[1], rig.sky_rgb[2]),
+            horizon: vec3(
+                rig.earthshine_rim_rgb[0],
+                rig.earthshine_rim_rgb[1],
+                rig.earthshine_rim_rgb[2],
+            ),
+            glow: vec3(
+                rig.core_radiance_rgb[0] * 0.12,
+                rig.core_radiance_rgb[1] * 0.12,
+                rig.core_radiance_rgb[2] * 0.12,
+            ),
+            haze: 0.0,
+            diffusion: 0.0,
+        };
+        let mut l = gfx::Light::new(
+            vec3(0.28, 0.34, -0.90).normalize(),
+            look,
+            vec3(0.05, 0.055, 0.065),
+        );
+        l.time = b.time;
+        return l;
     }
     let (year, day) = g.dbg_clock.map(|c| (c.year, c.day)).unwrap_or((g.date.year, g.date.day));
     let m = sky::Moment::new(year, b.mission.month as i32 + 1, day.clamp(1, 28), b.mission.minute_of_day as f32);
