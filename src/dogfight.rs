@@ -417,7 +417,7 @@ impl DogfightState {
                     self.add_log("SHOT MISSED TARGET.", DIM);
                 }
             } else {
-                let hit = game.dice.range(&self.ufo_name, "contact shot", 0, 100) > 40;
+                let hit = crate::sight_and_detection::resolve_ufo_return_fire_hit(game.dice.range(&self.ufo_name, "contact shot", 0, 100), self.ufo_weapon_accuracy);
                 if hit {
                     game.audio.play_explosion();
                     let dmg_roll = game.dice.range(&self.ufo_name, "contact damage", 0, self.ufo_weapon_damage).max(10);
