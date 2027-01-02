@@ -541,11 +541,14 @@ pub fn run_agent_play_session<R: std::io::BufRead, W: std::io::Write>(
             Ok(crate::stories_and_agent::AgentOrder::Look) => {
                 writeln!(
                     output,
-                    "STATE turn={} phase={:?} alive_players={} alive_aliens={}",
+                    "STATE turn={} phase={:?} alive_players={} alive_aliens={} flares={} mines={} husks={}",
                     b.turn,
                     b.phase,
                     b.alive_players(),
-                    b.alive_aliens()
+                    b.alive_aliens(),
+                    b.sky_flare_zones.len(),
+                    b.armed_trip_mines.len(),
+                    b.husk_nodes.iter().filter(|h| !h.neutralised && !h.burst).count()
                 )?;
             }
             Ok(crate::stories_and_agent::AgentOrder::Units) => {
@@ -596,6 +599,47 @@ pub fn run_agent_play_session<R: std::io::BufRead, W: std::io::Write>(
                 let tev = b.resolve_throw(&data, unit, x, y, smoke);
                 writeln!(output, "OK throw events={}", tev.len())?;
             }
+            Ok(crate::stories_and_agent::AgentOrder::Flare { unit, x, y }) => {
+                match b.resolve_launch_sky_flare(unit, x, y) {
+                    Ok(z) => writeln!(output, "OK flare unit={unit} at=({},{}) turns={}", z.x, z.y, z.turns_left)?,
+                    Err(e) => writeln!(output, "ERR {e}")?,
+                }
+            }
+            Ok(crate::stories_and_agent::AgentOrder::Spray { unit, x, y }) => {
+                match b.resolve_use_neutralising_spray(unit, x, y) {
+                    Ok(r) => writeln!(output, "OK spray unit={unit} pools={} fires={}", r.pools_cleared, r.fires_quenched)?,
+                    Err(e) => writeln!(output, "ERR {e}")?,
+                }
+            }
+            Ok(crate::stories_and_agent::AgentOrder::Mine { unit, x, y }) => {
+                match b.resolve_place_trip_mine(unit, x, y) {
+                    Ok(m) => writeln!(output, "OK mine unit={unit} at=({},{}) power={}", m.x, m.y, m.power)?,
+                    Err(e) => writeln!(output, "ERR {e}")?,
+                }
+            }
+            Ok(crate::stories_and_agent::AgentOrder::Stim { unit }) => {
+                let doses = b.units.get(unit).map(|u| u.status.stim_doses_used).unwrap_or(0);
+                match b.resolve_use_combat_stim(unit, doses) {
+                    Ok(out) => writeln!(
+                        output,
+                        "OK stim unit={unit} tu={:.0} stun={} morale={} doses={}",
+                        out.new_tu, out.new_stun, out.new_morale, out.doses_used
+                    )?,
+                    Err(e) => writeln!(output, "ERR {e}")?,
+                }
+            }
+            Ok(crate::stories_and_agent::AgentOrder::Evac { civilian }) => {
+                if let Some(u) = b.units.get_mut(civilian) {
+                    if u.alive && u.side == Side::Civilian {
+                        u.status.ordered_to_craft = true;
+                        writeln!(output, "OK evac civilian={civilian}")?;
+                    } else {
+                        writeln!(output, "ERR invalid civilian unit")?;
+                    }
+                } else {
+                    writeln!(output, "ERR invalid civilian unit")?;
+                }
+            }
             Ok(crate::stories_and_agent::AgentOrder::Withdraw) => {
                 let sum = b.resolve_withdraw();
                 writeln!(output, "OK withdraw boarded={}", sum.boarded.len())?;
@@ -610,6 +654,7 @@ pub fn run_agent_play_session<R: std::io::BufRead, W: std::io::Write>(
                         let _ = b.resolve_creature_ai_step(&data, ai);
                     }
                 }
+                let _ = b.step_all_civilians_raid_ai();
                 b.check_end();
                 if b.phase == Phase::Alien {
                     let _ = b.resolve_turn_start(Side::Player);
