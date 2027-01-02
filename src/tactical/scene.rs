@@ -376,6 +376,21 @@ pub(super) fn build_scene(b: &Battle, g: &Game, cam: &Camera3D) -> SceneMeshes {
                 }
             }
             mb.mat = gfx::mat::GROUND;
+            let wave49_biome = biome_kind_for(b.biome);
+            let wave49_season = season_kind_for(season_at(b.mission.month, b.mission.lat));
+            let wave49_pal = crate::biome_props_and_dress::biome_season_palette(wave49_biome, wave49_season);
+            if !b.underwater && t.kind == 1 && t.obstacle == 0 && t.visible {
+                for off in crate::biome_props_and_dress::crop_row_offsets(x, y, wave49_season) {
+                    let rc = mixc(Color::new(wave49_pal.foliage_rgb[0], wave49_pal.foliage_rgb[1], wave49_pal.foliage_rgb[2], 1.0), c, 0.35);
+                    mb.bx(
+                        vec3(bx + off[0] * 0.45, base_y + 0.02 + off[1] * 0.25, bz + off[2] * 0.45),
+                        vec3(0.18, 0.04 + off[1].abs() * 0.10, 0.85),
+                        0.0,
+                        mulc(rc, vis),
+                        1.02,
+                    );
+                }
+            }
             for (dx, dz) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
                 let nx = x + dx; let ny = y + dz;
                 let nh = if in_bounds(nx, ny) { b.tiles[tile_idx(nx, ny)].h as f32 * 0.62 } else { base_y - 0.62 };
@@ -388,6 +403,21 @@ pub(super) fn build_scene(b: &Battle, g: &Game, cam: &Camera3D) -> SceneMeshes {
                     let ym = y0 + (y1 - y0) * 0.58;
                     face_quad(&mut mb, bx, bz, half, dx, dz, ym, y1, mulc(col, 1.04));
                     face_quad(&mut mb, bx, bz, half, dx, dz, y0, ym, mulc(col, 0.70));
+                    let h_diff = ((y1 - y0) / 0.62).round().clamp(1.0, 4.0) as i32;
+                    if !b.underwater && dist < 44.0 {
+                        for cb in crate::biome_props_and_dress::build_beveled_cliff_boxes(h_diff, wave49_biome).into_iter().take(2) {
+                            let ox = dx as f32 * (half - 0.06) + dz as f32 * cb.offset[0] * 0.28;
+                            let oz = dz as f32 * (half - 0.06) + dx as f32 * cb.offset[0] * 0.28;
+                            let cc = Color::new(cb.color[0] * vis, cb.color[1] * vis, cb.color[2] * vis, 1.0);
+                            mb.bx(
+                                vec3(bx + ox, y0 + (cb.offset[1] * 0.35).clamp(0.08, (y1 - y0) * 0.85), bz + oz),
+                                vec3(cb.size[0].min(0.45), cb.size[1].min(0.45), cb.size[2].min(0.45)),
+                                cb.yaw,
+                                cc,
+                                1.0,
+                            );
+                        }
+                    }
                 }
             }
             if t.scorched {
@@ -507,6 +537,67 @@ pub(super) fn build_scene(b: &Battle, g: &Game, cam: &Camera3D) -> SceneMeshes {
             }
         }
     }
+    // Wave 48: Armed trip mines, Registrar Husk nodes, and descending Sky Flares
+    for mine in &b.armed_trip_mines {
+        if in_bounds(mine.x, mine.y) {
+            let t = tile_at(b, mine.x, mine.y);
+            if t.h <= b.view_level {
+                let base = world_pos(mine.x as f32, mine.y as f32, t.h);
+                mb.mat = gfx::mat::METAL;
+                for gb in crate::gear_and_base_visuals::build_material_or_ordnance_mesh("TRIP MINE") {
+                    let boost = if gb.emissive > 0.1 { 2.2 } else { 1.15 };
+                    mb.bx(
+                        base + vec3(gb.offset[0], gb.offset[1] + 0.03, gb.offset[2]),
+                        vec3(gb.size[0], gb.size[1], gb.size[2]),
+                        gb.yaw,
+                        Color::new(gb.color[0], gb.color[1], gb.color[2], gb.color[3]),
+                        boost,
+                    );
+                }
+            }
+        }
+    }
+    for h in &b.husk_nodes {
+        if !h.burst && in_bounds(h.x, h.y) {
+            let t = tile_at(b, h.x, h.y);
+            if t.h <= b.view_level {
+                let base = world_pos(h.x as f32, h.y as f32, t.h);
+                let pulse = 0.88 + (b.time * 2.4 + h.x as f32 * 0.7).sin() * 0.12;
+                let (pod_col, vent_col, vent_boost) = if h.neutralised {
+                    (Color::new(0.20, 0.19, 0.18, 1.0), Color::new(0.32, 0.30, 0.28, 1.0), 1.0)
+                } else {
+                    let gl = crate::craft_and_lunar_scene::GLOW_LIME_RGB;
+                    (Color::new(0.26, 0.20, 0.16, 1.0), Color::new(gl[0], gl[1], gl[2], 1.0), 2.1 * pulse)
+                };
+                mb.mat = gfx::mat::BUILT;
+                mb.bx(base + vec3(0.0, 0.42, 0.0), vec3(0.68, 0.84, 0.62), 0.35, pod_col, 1.12);
+                mb.bx(base + vec3(0.0, 0.90, 0.0), vec3(0.46, 0.34, 0.42), -0.4, mulc(pod_col, 1.18), 1.18);
+                mb.glow_gain = 1.0;
+                mb.bx(base + vec3(0.18, 0.62, 0.22), vec3(0.16, 0.24, 0.14), 0.2, vent_col, vent_boost);
+                mb.bx(base + vec3(-0.18, 0.56, -0.20), vec3(0.14, 0.20, 0.14), -0.2, vent_col, vent_boost);
+                mb.glow_gain = LAMP_GAIN;
+            }
+        }
+    }
+    for zone in &b.sky_flare_zones {
+        if zone.turns_left > 0 && in_bounds(zone.x, zone.y) {
+            let t = tile_at(b, zone.x, zone.y);
+            let hover_y = 3.2 + (b.time * 0.9 + zone.x as f32).sin().abs() * 0.55;
+            let base = world_pos(zone.x as f32, zone.y as f32, t.h) + vec3(0.0, hover_y, 0.0);
+            mb.glow_gain = 1.0;
+            for gb in crate::gear_and_base_visuals::build_material_or_ordnance_mesh("SKY FLARE") {
+                let boost = if gb.emissive > 0.1 { 2.8 } else { 1.15 };
+                mb.bx(
+                    base + vec3(gb.offset[0], gb.offset[1], gb.offset[2]),
+                    vec3(gb.size[0].max(0.09), gb.size[1].max(0.09), gb.size[2].max(0.09)),
+                    gb.yaw + b.time * 0.4,
+                    Color::new(gb.color[0], gb.color[1], gb.color[2], gb.color[3]),
+                    boost,
+                );
+            }
+            mb.glow_gain = LAMP_GAIN;
+        }
+    }
     mb.mat = gfx::mat::BUILT;
     for u in &b.units {
         if !u.draw_alive() && u.status.consumed { continue; }
@@ -571,7 +662,7 @@ pub(super) fn build_scene(b: &Battle, g: &Game, cam: &Camera3D) -> SceneMeshes {
         if u.is_hearth_soldier() {
             draw_soldier(&mut mb, b, g, u, base, sun, ambient, cam_pos, fog, flashlight_on(b, g.dbg_lights, ui));
         } else if u.is_civilian() {
-            draw_civilian(&mut mb, u, base, sun, ambient, cam_pos, fog);
+            draw_civilian(&mut mb, b, u, base, sun, ambient, cam_pos, fog);
         } else {
             mb.mat = gfx::mat::SKIN;
             draw_alien(&mut mb, b, g, u, base, sun, ambient, cam_pos);
@@ -631,6 +722,29 @@ pub(super) fn cone(mb: &mut MB, base: Vec3, r: f32, h: f32, col: Color, sides: u
     }
 }
 
+pub(super) fn biome_kind_for(biome: u8) -> crate::biome_props_and_dress::BiomeKind {
+    use crate::biome_props_and_dress::BiomeKind;
+    match biome {
+        1 => BiomeKind::Temperate,
+        2 | 6 => BiomeKind::Tropical,
+        4 | 7 | 8 => BiomeKind::Arid,
+        5 | 11 => BiomeKind::Boreal,
+        9 => BiomeKind::Tundra,
+        3 => BiomeKind::Industrial,
+        _ => BiomeKind::Urban,
+    }
+}
+
+pub(super) fn season_kind_for(season: u8) -> crate::biome_props_and_dress::SeasonKind {
+    use crate::biome_props_and_dress::SeasonKind;
+    match season {
+        0 => SeasonKind::Winter,
+        1 => SeasonKind::Spring,
+        2 => SeasonKind::Summer,
+        _ => SeasonKind::Autumn,
+    }
+}
+
 /// Rocks, trees, blocks and walls, dressed for the biome and the season.
 /// What stands where is the map's business; this only decides how it looks.
 pub(super) fn draw_prop(mb: &mut MB, b: &Battle, kind: u8, base: Vec3, x: i32, y: i32) {
@@ -651,17 +765,37 @@ pub(super) fn draw_prop(mb: &mut MB, b: &Battle, kind: u8, base: Vec3, x: i32, y
     };
     let sc = (0.85 + r2 * 0.35) * dmg_scale;
     let biome = if b.underwater { 0 } else { b.biome };
+    let bkind = biome_kind_for(biome);
+    let skind = season_kind_for(season_at(b.mission.month, b.mission.lat));
+    let pal = crate::biome_props_and_dress::biome_season_palette(bkind, skind);
+    let reg = crate::biome_props_and_dress::regional_dress_for_latlon(b.mission.lat, b.mission.lon);
+    let storm_level = if b.weather >= 2 { 2 } else { b.weather };
+    let sway_xz = crate::biome_props_and_dress::tree_wind_sway_offset(b.time, x, y, storm_level);
+    let sway = vec3(sway_xz[0], 0.0, sway_xz[1]);
+    let spec_clamp = crate::biome_props_and_dress::clamped_foliage_specular(32.0, 1.30).max(1.0);
     let d = dress(biome);
     mb.mat = gfx::mat::BUILT;
     match kind {
         1 => {
             let big = if biome == 5 { 1.18 } else { 1.0 };
             let s = sc * big;
-            mb.bx(base + vec3(0.0, 0.30 * s, 0.0), vec3(0.92 * s, 0.60 * s, 0.86 * s), 0.15 + yaw, d.rock, 1.28);
-            mb.bx(base + vec3(0.20, 0.62 * s, -0.10), vec3(0.48 * s, 0.30 * s, 0.44 * s), 0.55 + yaw, mulc(d.rock, 1.12), 1.20);
-            match d.moss {
-                Some(m) => mb.bx(base + vec3(-0.10, 0.60 * s + 0.03, 0.06), vec3(0.55 * s, 0.05, 0.50 * s), 0.2 + yaw, m, 1.05),
-                None => mb.bx(base + vec3(-0.42, 0.16, 0.36), vec3(0.40, 0.32, 0.36), yaw * 2.0, mulc(d.rock, 0.90), 1.1),
+            for fb in crate::biome_props_and_dress::faceted_boulder_boxes(hs, bkind).into_iter().take(4) {
+                let fc = Color::new(
+                    (fb.color[0] * 0.55 + d.rock.r * 0.45).clamp(0.0, 1.0),
+                    (fb.color[1] * 0.55 + d.rock.g * 0.45).clamp(0.0, 1.0),
+                    (fb.color[2] * 0.55 + d.rock.b * 0.45).clamp(0.0, 1.0),
+                    1.0,
+                );
+                mb.bx(
+                    base + vec3(fb.offset[0] * s, fb.offset[1] * s, fb.offset[2] * s),
+                    vec3(fb.size[0] * s, fb.size[1] * s, fb.size[2] * s),
+                    fb.yaw + yaw,
+                    fc,
+                    1.15,
+                );
+            }
+            if let Some(m) = d.moss {
+                mb.bx(base + vec3(-0.10, 0.56 * s + 0.03, 0.06), vec3(0.50 * s, 0.05, 0.46 * s), 0.2 + yaw, m, 1.05);
             }
         }
         2 => {
@@ -669,21 +803,22 @@ pub(super) fn draw_prop(mb: &mut MB, b: &Battle, kind: u8, base: Vec3, x: i32, y
                 mb.bx(base + vec3(0.0, 0.60, 0.0), vec3(0.22, 1.25, 0.22), 0.0, c(0.10, 0.20, 0.18), 1.10);
                 mb.mat = gfx::mat::FOLIAGE;
                 let green = c(0.09, 0.40, 0.33);
-                mb.bx(base + vec3(0.0, 1.37, 0.0), vec3(1.30, 0.56, 1.18), 0.18, green, 1.30);
-                mb.bx(base + vec3(0.16, 1.72, 0.04), vec3(0.96, 0.44, 0.90), -0.42, mulc(green, 1.14), 1.32);
-                mb.bx(base + vec3(-0.20, 1.58, -0.10), vec3(0.82, 0.40, 0.78), 0.62, mulc(green, 0.86), 1.22);
+                mb.bx(base + vec3(0.0, 1.37, 0.0) + sway * 0.6, vec3(1.30, 0.56, 1.18), 0.18, green, spec_clamp);
+                mb.bx(base + vec3(0.16, 1.72, 0.04) + sway, vec3(0.96, 0.44, 0.90), -0.42, mulc(green, 1.14), spec_clamp);
+                mb.bx(base + vec3(-0.20, 1.58, -0.10) + sway * 0.8, vec3(0.82, 0.40, 0.78), 0.62, mulc(green, 0.86), spec_clamp);
                 return;
             }
             let season = season_at(b.mission.month, b.mission.lat);
+            let pal_leaf = c(pal.foliage_rgb[0], pal.foliage_rgb[1], pal.foliage_rgb[2]);
             match biome {
                 5 | 11 => {
                     // conifer: pine on the mountain, narrow spruce in the north
-                    let (r, h, green) = if biome == 11 { (0.50, 2.7, c(0.07, 0.17, 0.11)) } else { (0.64, 2.4, c(0.09, 0.21, 0.12)) };
+                    let (r, h, green) = if biome == 11 { (0.50, 2.7, mixc(c(0.07, 0.17, 0.11), pal_leaf, 0.35)) } else { (0.64, 2.4, mixc(c(0.09, 0.21, 0.12), pal_leaf, 0.35)) };
                     mb.bx(base + vec3(0.0, 0.25, 0.0), vec3(0.18, 0.50, 0.18), yaw, c(0.22, 0.15, 0.10), 1.10);
                     mb.mat = gfx::mat::FOLIAGE;
                     for k in 0..3 {
                         let f = k as f32;
-                        cone(mb, base + vec3(0.0, (0.32 + f * h * 0.25) * sc, 0.0), r * (1.0 - f * 0.27) * sc, h * 0.44 * sc, mulc(green, 1.0 + f * 0.10), 7, yaw + f * 0.4);
+                        cone(mb, base + vec3(0.0, (0.32 + f * h * 0.25) * sc, 0.0) + sway * (0.4 + f * 0.3), r * (1.0 - f * 0.27) * sc, h * 0.44 * sc, mulc(green, 1.0 + f * 0.10), 7, yaw + f * 0.4);
                     }
                 }
                 2 | 6 => {
@@ -691,11 +826,11 @@ pub(super) fn draw_prop(mb: &mut MB, b: &Battle, kind: u8, base: Vec3, x: i32, y
                     mb.bx(base + vec3(0.0, 1.15 * sc, 0.0), vec3(0.26, 2.3 * sc, 0.26), yaw, c(0.30, 0.25, 0.18), 1.10);
                     mb.bx(base + vec3(0.0, 0.20, 0.0), vec3(0.52, 0.40, 0.52), yaw + 0.6, c(0.26, 0.21, 0.15), 1.10);
                     mb.mat = gfx::mat::FOLIAGE;
-                    let green = c(0.07, 0.26, 0.09);
-                    mb.bx(base + vec3(0.0, 2.45 * sc, 0.0), vec3(1.75, 0.60, 1.60), yaw, green, 1.30);
-                    mb.bx(base + vec3(0.22, 2.90 * sc, 0.06), vec3(1.25, 0.50, 1.20), yaw - 0.5, mulc(green, 1.18), 1.32);
-                    mb.bx(base + vec3(-0.30, 2.70 * sc, -0.16), vec3(1.05, 0.45, 1.00), yaw + 0.6, mulc(green, 0.84), 1.22);
-                    mb.bx(base + vec3(0.38, 0.30, -0.32), vec3(0.70, 0.45, 0.60), yaw * 3.0, c(0.11, 0.33, 0.11), 1.2);
+                    let green = mixc(c(0.07, 0.26, 0.09), pal_leaf, 0.35);
+                    mb.bx(base + vec3(0.0, 2.45 * sc, 0.0) + sway * 0.7, vec3(1.75, 0.60, 1.60), yaw, green, spec_clamp);
+                    mb.bx(base + vec3(0.22, 2.90 * sc, 0.06) + sway, vec3(1.25, 0.50, 1.20), yaw - 0.5, mulc(green, 1.18), spec_clamp);
+                    mb.bx(base + vec3(-0.30, 2.70 * sc, -0.16) + sway * 0.8, vec3(1.05, 0.45, 1.00), yaw + 0.6, mulc(green, 0.84), spec_clamp);
+                    mb.bx(base + vec3(0.38, 0.30, -0.32), vec3(0.70, 0.45, 0.60), yaw * 3.0, c(0.11, 0.33, 0.11), spec_clamp);
                 }
                 4 | 7 | 8 => {
                     if r3 < 0.35 {
@@ -709,9 +844,9 @@ pub(super) fn draw_prop(mb: &mut MB, b: &Battle, kind: u8, base: Vec3, x: i32, y
                         // thorn tree: thin trunk, flat crown
                         mb.bx(base + vec3(0.0, 0.55 * sc, 0.0), vec3(0.14, 1.10 * sc, 0.14), yaw, c(0.36, 0.28, 0.20), 1.10);
                         mb.mat = gfx::mat::FOLIAGE;
-                        let green = c(0.33, 0.36, 0.19);
-                        mb.bx(base + vec3(0.0, 1.16 * sc, 0.0), vec3(1.35, 0.16, 1.20), yaw, green, 1.2);
-                        mb.bx(base + vec3(0.15, 1.31 * sc, 0.05), vec3(0.85, 0.14, 0.80), yaw + 0.5, mulc(green, 1.15), 1.2);
+                        let green = mixc(c(0.33, 0.36, 0.19), pal_leaf, 0.35);
+                        mb.bx(base + vec3(0.0, 1.16 * sc, 0.0) + sway * 0.7, vec3(1.35, 0.16, 1.20), yaw, green, spec_clamp);
+                        mb.bx(base + vec3(0.15, 1.31 * sc, 0.05) + sway, vec3(0.85, 0.14, 0.80), yaw + 0.5, mulc(green, 1.15), spec_clamp);
                     }
                 }
                 9 => {
@@ -726,25 +861,25 @@ pub(super) fn draw_prop(mb: &mut MB, b: &Battle, kind: u8, base: Vec3, x: i32, y
                     mb.bx(base + vec3(0.0, 0.60 * sc, 0.0), vec3(0.22, 1.25 * sc, 0.22), yaw, bark, 1.10);
                     let leaf = match season {
                         0 => None,
-                        1 => Some(c(0.20, 0.40, 0.13)),
-                        2 => Some(if biome == 1 { c(0.17, 0.34, 0.13) } else { c(0.14, 0.33, 0.13) }),
-                        _ => Some([c(0.52, 0.30, 0.09), c(0.58, 0.46, 0.12), c(0.40, 0.20, 0.09), c(0.30, 0.36, 0.13)][((hs >> 24) & 3) as usize]),
+                        1 => Some(mixc(c(0.20, 0.40, 0.13), pal_leaf, 0.40)),
+                        2 => Some(mixc(if biome == 1 { c(0.17, 0.34, 0.13) } else { c(0.14, 0.33, 0.13) }, pal_leaf, 0.40)),
+                        _ => Some(mixc([c(0.52, 0.30, 0.09), c(0.58, 0.46, 0.12), c(0.40, 0.20, 0.09), c(0.30, 0.36, 0.13)][((hs >> 24) & 3) as usize], pal_leaf, 0.35)),
                     };
                     match leaf {
                         Some(green) => {
                             mb.mat = gfx::mat::FOLIAGE;
-                            mb.bx(base + vec3(0.0, 1.37 * sc, 0.0), vec3(1.30 * sc, 0.56, 1.18 * sc), 0.18 + yaw, green, 1.30);
-                            mb.bx(base + vec3(0.16, 1.72 * sc, 0.04), vec3(0.96 * sc, 0.44, 0.90 * sc), -0.42 + yaw, mulc(green, 1.14), 1.32);
-                            mb.bx(base + vec3(-0.20, 1.58 * sc, -0.10), vec3(0.82 * sc, 0.40, 0.78 * sc), 0.62 + yaw, mulc(green, 0.86), 1.22);
+                            mb.bx(base + vec3(0.0, 1.37 * sc, 0.0) + sway * 0.6, vec3(1.30 * sc, 0.56, 1.18 * sc), 0.18 + yaw, green, spec_clamp);
+                            mb.bx(base + vec3(0.16, 1.72 * sc, 0.04) + sway, vec3(0.96 * sc, 0.44, 0.90 * sc), -0.42 + yaw, mulc(green, 1.14), spec_clamp);
+                            mb.bx(base + vec3(-0.20, 1.58 * sc, -0.10) + sway * 0.8, vec3(0.82 * sc, 0.40, 0.78 * sc), 0.62 + yaw, mulc(green, 0.86), spec_clamp);
                         }
                         None => {
                             for k in 0..7 {
                                 let a = yaw + k as f32 * 0.898;
                                 let hgt = (1.05 + k as f32 * 0.13) * sc;
                                 let len = 0.95 - k as f32 * 0.09;
-                                mb.bx(base + vec3(a.cos() * len * 0.3, hgt, -a.sin() * len * 0.3), vec3(len, 0.06, 0.06), a, bark, 1.1);
+                                mb.bx(base + vec3(a.cos() * len * 0.3, hgt, -a.sin() * len * 0.3) + sway * 0.25, vec3(len, 0.06, 0.06), a, bark, 1.1);
                             }
-                            mb.bx(base + vec3(0.0, 1.55 * sc, 0.0), vec3(0.12, 0.9 * sc, 0.12), yaw, bark, 1.1);
+                            mb.bx(base + vec3(0.0, 1.55 * sc, 0.0) + sway * 0.2, vec3(0.12, 0.9 * sc, 0.12), yaw, bark, 1.1);
                         }
                     }
                 }
@@ -776,17 +911,53 @@ pub(super) fn draw_prop(mb: &mut MB, b: &Battle, kind: u8, base: Vec3, x: i32, y
                 mb.bx(base + vec3(0.18, 0.74, -0.08), vec3(0.60, 0.22, 0.56), yaw - 0.3, mulc(d.block, 1.10), 1.15);
             }
             _ => {
-                mb.bx(base + vec3(0.0, 0.38, 0.0), vec3(0.92, 0.76, 0.88), 0.12, d.block, 1.22);
-                mb.bx(base + vec3(0.0, 0.80, 0.0), vec3(0.96, 0.12, 0.92), 0.12, mulc(d.block, 1.20), 1.10);
+                // Town/industrial scatter clutter props
+                for cb in crate::biome_props_and_dress::build_clutter_prop_boxes((hs as usize) % 30).into_iter().take(4) {
+                    mb.bx(
+                        base + vec3(cb.offset[0] * 0.65, cb.offset[1] * 0.65, cb.offset[2] * 0.65),
+                        vec3(cb.size[0] * 0.75, cb.size[1] * 0.75, cb.size[2] * 0.75),
+                        cb.yaw + yaw * 0.25,
+                        Color::new(cb.color[0], cb.color[1], cb.color[2], 1.0),
+                        1.15,
+                    );
+                }
             }
         },
         _ => {
-            mb.bx(base + vec3(0.0, 0.92, 0.0), vec3(1.46, 1.84, 0.50), 0.0, d.wall, 1.18);
-            mb.bx(base + vec3(0.0, 1.90, 0.0), vec3(1.60, 0.12, 0.64), 0.0, d.roof, 1.10);
-            for sxx in [-0.42f32, 0.42] {
-                for syy in [0.62f32, 1.22] {
-                    mb.bx(base + vec3(sxx, syy, 0.26), vec3(0.24, 0.30, 0.04), 0.0, d.window, 1.45);
+            // Regional wall segment with breakable damage state & street sign strokes
+            let ws = crate::biome_props_and_dress::wall_visual_state(kind, tile_hp);
+            let wall_rgb = [
+                (d.wall.r * 0.55 + reg.wall_rgb[0] * 0.45).clamp(0.0, 1.0),
+                (d.wall.g * 0.55 + reg.wall_rgb[1] * 0.45).clamp(0.0, 1.0),
+                (d.wall.b * 0.55 + reg.wall_rgb[2] * 0.45).clamp(0.0, 1.0),
+            ];
+            let roof_rgb = [
+                (d.roof.r * 0.55 + reg.roof_rgb[0] * 0.45).clamp(0.0, 1.0),
+                (d.roof.g * 0.55 + reg.roof_rgb[1] * 0.45).clamp(0.0, 1.0),
+                (d.roof.b * 0.55 + reg.roof_rgb[2] * 0.45).clamp(0.0, 1.0),
+            ];
+            for wb in crate::biome_props_and_dress::build_wall_segment_boxes(ws, wall_rgb, roof_rgb).into_iter().take(4) {
+                mb.bx(
+                    base + vec3(wb.offset[0], wb.offset[1], wb.offset[2]),
+                    vec3(wb.size[0], wb.size[1], wb.size[2]),
+                    wb.yaw,
+                    Color::new(wb.color[0], wb.color[1], wb.color[2], 1.0),
+                    1.15,
+                );
+            }
+            if (x + y) % 5 == 0 {
+                let sbg = Color::new(reg.sign_bg_rgb[0], reg.sign_bg_rgb[1], reg.sign_bg_rgb[2], 1.0);
+                mb.bx(base + vec3(0.0, 1.48, 0.28), vec3(0.66, 0.22, 0.04), 0.0, sbg, 1.12);
+                for st in crate::biome_props_and_dress::build_street_sign_strokes(reg.script).into_iter().take(4) {
+                    let cx = (st[0] + st[2]) * 0.5 - 0.5;
+                    let cy = 0.5 - (st[1] + st[3]) * 0.5;
+                    let lw = ((st[2] - st[0]).abs() * 0.56).max(0.03);
+                    let lh = ((st[3] - st[1]).abs() * 0.16).max(0.025);
+                    mb.bx(base + vec3(cx * 0.56, 1.48 + cy * 0.16, 0.305), vec3(lw, lh, 0.015), 0.0, c(0.95, 0.95, 0.92), 1.2);
                 }
+            }
+            for sxx in [-0.42f32, 0.42] {
+                mb.bx(base + vec3(sxx, 0.85, 0.26), vec3(0.24, 0.30, 0.04), 0.0, d.window, 1.45);
             }
         }
     }
@@ -1013,6 +1184,85 @@ pub(super) fn draw_landing_craft(mb: &mut MB, b: &Battle, sun: Vec3, ambient: f3
     let barrier_col = if b.underwater { Color::new(0.15, 0.85, 0.9, 0.35) } else { Color::new(0.8, 0.3, 0.95, 0.35) };
     let barrier_flick = (b.time * 6.0).sin() * 0.08 + 0.35;
     mb.bx(vec3(gate_x, 1.15, acz), vec3(0.08, 2.20, 2.0 * TILE), 0.0, Color { a: barrier_flick, ..barrier_col }, 1.8);
+
+    // Wave 50: Phase 9 procedural player transport accent (Heron / Gannet), botanical enemy craft hull,
+    // regional civilian vehicle on urban/raid maps, and 0.166 g lunar dust motes on Lunar finale.
+    let p_type = if b.underwater { crate::data::CraftType::Gannet } else { crate::data::CraftType::Heron };
+    for cb in crate::craft_and_lunar_scene::build_player_craft_mesh(p_type, 1.0, b.time * 8.0).into_iter().take(6) {
+        let boost = if cb.emissive > 0.1 { 2.0 } else { 1.1 };
+        mb.bx(
+            vec3(pcx + cb.offset[0] * 0.85, 0.20 + cb.offset[1] * 0.65, pcz + cb.offset[2] * 0.85),
+            vec3(cb.size[0] * 0.55, cb.size[1] * 0.55, cb.size[2] * 0.55),
+            cb.yaw,
+            apply_p(Color::new(cb.color[0], cb.color[1], cb.color[2], cb.color[3])),
+            boost,
+        );
+    }
+    let ufo_kind = match b.mission.tier {
+        0 | 1 => crate::UfoKind::Spore,
+        2 => crate::UfoKind::Burr,
+        3 => crate::UfoKind::Thorn,
+        4 => crate::UfoKind::Rhizome,
+        _ => crate::UfoKind::Taproot,
+    };
+    let hull_state = if b.mission.raid {
+        crate::craft_and_lunar_scene::CraftHullState::Landed
+    } else {
+        crate::craft_and_lunar_scene::CraftHullState::Crashed
+    };
+    for eb in crate::craft_and_lunar_scene::build_enemy_craft_mesh(ufo_kind, hull_state, b.time).into_iter().take(6) {
+        let boost = if eb.emissive > 0.1 { 2.2 } else { 1.12 };
+        mb.bx(
+            vec3(acx + eb.offset[0] * 0.72, 0.22 + eb.offset[1] * 0.65, acz + eb.offset[2] * 0.72),
+            vec3(eb.size[0] * 0.55, eb.size[1] * 0.55, eb.size[2] * 0.55),
+            eb.yaw,
+            apply_a(Color::new(eb.color[0], eb.color[1], eb.color[2], eb.color[3])),
+            boost,
+        );
+    }
+    if !b.underwater && !b.mission.final_mission && (b.biome == 0 || b.biome == 3 || b.mission.raid) {
+        let reg = crate::biome_props_and_dress::regional_dress_for_latlon(b.mission.lat, b.mission.lon);
+        let vx = 10.5 * TILE;
+        let vz = match reg.drive_side {
+            crate::biome_props_and_dress::DriveSide::Left => 9.6 * TILE,
+            crate::biome_props_and_dress::DriveSide::Right => 10.6 * TILE,
+        };
+        let vkind = crate::craft_and_lunar_scene::ALL_CIVILIAN_VEHICLES_8
+            [((b.mission.tier as usize) + (b.biome as usize)) % crate::craft_and_lunar_scene::ALL_CIVILIAN_VEHICLES_8.len()];
+        for vb in crate::craft_and_lunar_scene::build_civilian_vehicle_mesh(
+            vkind,
+            crate::craft_and_lunar_scene::VehicleState::Parked,
+            reg.drive_side,
+        ).into_iter().take(6) {
+            let boost = if vb.emissive > 0.1 { 1.9 } else { 1.1 };
+            mb.bx(
+                vec3(vx + vb.offset[0] * 0.8, 0.08 + vb.offset[1] * 0.8, vz + vb.offset[2] * 0.8),
+                vec3(vb.size[0] * 0.8, vb.size[1] * 0.8, vb.size[2] * 0.8),
+                vb.yaw,
+                Color::new(vb.color[0], vb.color[1], vb.color[2], vb.color[3]),
+                boost,
+            );
+        }
+    }
+    if b.mission.final_mission && !b.underwater {
+        let amber = crate::craft_and_lunar_scene::REGISTRAR_AMBER_RGB;
+        mb.glow_gain = 1.0;
+        for di in 0..8u32 {
+            let t = (b.time * 0.45 + di as f32 * 0.37).rem_euclid(2.4);
+            let ang = di as f32 * 0.785;
+            let origin = [pcx + ang.cos() * 2.2, 0.25, pcz + ang.sin() * 2.2];
+            let vel = [ang.cos() * 0.9, 1.45 + (di % 3) as f32 * 0.25, ang.sin() * 0.9];
+            let dp = crate::craft_and_lunar_scene::lunar_dust_pos(origin, vel, t);
+            mb.bx(
+                vec3(dp[0], dp[1].max(0.05), dp[2]),
+                vec3(0.09, 0.09, 0.09),
+                t * 1.2,
+                Color::new(amber[0], amber[1], amber[2], 0.75),
+                1.2,
+            );
+        }
+        mb.glow_gain = LAMP_GAIN;
+    }
 }
 
 pub(super) fn skin_color(i: u8) -> Color {
@@ -1163,6 +1413,16 @@ pub(super) fn draw_soldier(mb: &mut MB, b: &Battle, g: &Game, u: &Unit, base: Ve
             sbx(mb, vec3(0.0, 1.18 + bob, -0.26), vec3(0.70, 0.08, 0.14), apply(Color::new(0.28, 0.34, 0.45, 1.0)), 1.2);
         }
     }
+    for ab in crate::gear_and_base_visuals::build_armor_mesh(u.armor as usize).into_iter().take(4) {
+        let boost = if ab.emissive > 0.1 { 2.0 } else { 1.18 };
+        sbx(
+            mb,
+            vec3(ab.offset[0] * 0.55, 0.55 + ab.offset[1] * 0.50 + bob, ab.offset[2] * 0.55),
+            vec3(ab.size[0] * 0.50, ab.size[1] * 0.50, ab.size[2] * 0.50),
+            apply(Color::new(ab.color[0], ab.color[1], ab.color[2], ab.color[3])),
+            boost,
+        );
+    }
 
     // 3. ARMS & SHOULDERS
     let aim = if u.muzzle > 0.0 || u.shot_flash > 0.0 { 1.0 } else { 0.0 };
@@ -1210,54 +1470,27 @@ pub(super) fn draw_soldier(mb: &mut MB, b: &Battle, g: &Game, u: &Unit, base: Ve
         sbx(mb, mbox + vec3(-0.042, 0.0, 0.0), vec3(0.01, 0.03, 0.09), Color::new(0.88, 0.15, 0.15, 1.0), 1.4);
     }
 
-    // 6. EQUIPPED WEAPON 3D MODEL
+    // 6. EQUIPPED WEAPON 3D MODEL (Wave 48: gear_and_base_visuals 4-step DesignStep mesh)
     mb.mat = gfx::mat::METAL;
     let wdef = &g.data.weapons[u.weapon % g.data.weapons.len()];
     let wp = vec3(0.20, 1.05 + bob, 0.33 + aim * 0.3);
     let tracer_c = Color::new(wdef.tracer[0], wdef.tracer[1], wdef.tracer[2], 1.0);
-    let dark_metal = apply(Color::new(0.18, 0.19, 0.20, 1.0));
-
-    match wdef.cat {
-        Cat::Pistol => {
-            sbx(mb, wp, vec3(0.08, 0.10, 0.34), dark_metal, 1.1);
-            sbx(mb, wp + vec3(0.0, 0.03, 0.06), vec3(0.07, 0.05, 0.22), apply(Color::new(0.32, 0.34, 0.36, 1.0)), 1.2);
-            sbx(mb, wp + vec3(0.0, 0.02, 0.20), vec3(0.05, 0.05, 0.08), tracer_c, 1.5);
+    let wmesh = crate::gear_and_base_visuals::build_weapon_mesh(wdef.name);
+    if !wmesh.is_empty() {
+        for wb in wmesh.into_iter().take(6) {
+            let boost = if wb.emissive > 0.1 { 2.2 } else { 1.18 };
+            sbx(
+                mb,
+                wp + vec3(wb.offset[0] * 0.85, wb.offset[1] * 0.85, wb.offset[2] * 0.85),
+                vec3(wb.size[0].max(0.03) * 0.9, wb.size[1].max(0.03) * 0.9, wb.size[2].max(0.04) * 0.9),
+                apply(Color::new(wb.color[0], wb.color[1], wb.color[2], wb.color[3])),
+                boost,
+            );
         }
-        Cat::Rifle => {
-            sbx(mb, wp, vec3(0.09, 0.13, 0.68), dark_metal, 1.15);
-            sbx(mb, wp + vec3(0.0, 0.03, 0.40), vec3(0.06, 0.06, 0.22), apply(Color::new(0.35, 0.36, 0.38, 1.0)), 1.25);
-            sbx(mb, wp + vec3(0.0, -0.10, 0.08), vec3(0.05, 0.14, 0.10), apply(Color::new(0.25, 0.26, 0.27, 1.0)), 1.1);
-            sbx(mb, wp + vec3(0.0, 0.09, 0.04), vec3(0.06, 0.06, 0.20), apply(Color::new(0.12, 0.12, 0.14, 1.0)), 1.3);
-            sbx(mb, wp + vec3(0.0, 0.09, 0.14), vec3(0.05, 0.05, 0.02), Color::new(0.2, 0.8, 1.0, 1.0), 1.8);
-        }
-        Cat::Cannon => {
-            sbx(mb, wp, vec3(0.14, 0.16, 0.74), dark_metal, 1.2);
-            sbx(mb, wp + vec3(0.0, 0.02, 0.44), vec3(0.10, 0.10, 0.26), apply(Color::new(0.38, 0.40, 0.42, 1.0)), 1.3);
-            sbx(mb, wp + vec3(0.0, -0.12, 0.10), vec3(0.16, 0.16, 0.18), apply(Color::new(0.24, 0.25, 0.26, 1.0)), 1.15);
-            sbx(mb, wp + vec3(0.0, 0.11, 0.14), vec3(0.05, 0.07, 0.22), apply(Color::new(0.15, 0.15, 0.16, 1.0)), 1.2);
-        }
-        Cat::Launcher => {
-            sbx(mb, wp + vec3(0.0, 0.08, 0.0), vec3(0.16, 0.16, 0.86), dark_metal, 1.25);
-            sbx(mb, wp + vec3(0.0, 0.08, -0.44), vec3(0.20, 0.20, 0.08), apply(Color::new(0.30, 0.32, 0.34, 1.0)), 1.3);
-            sbx(mb, wp + vec3(0.0, 0.08, 0.46), vec3(0.13, 0.13, 0.16), Color::new(0.85, 0.45, 0.15, 1.0), 1.8);
-        }
-        Cat::Heavy => {
-            sbx(mb, wp, vec3(0.14, 0.16, 0.76), dark_metal, 1.2);
-            sbx(mb, wp + vec3(0.0, 0.02, 0.10), vec3(0.10, 0.10, 0.28), tracer_c, 2.5);
-            for vi in 0..3 {
-                let vz = 0.02 + vi as f32 * 0.08;
-                sbx(mb, wp + vec3(0.08, 0.04, vz), vec3(0.03, 0.09, 0.04), apply(Color::new(0.4, 0.45, 0.5, 1.0)), 1.3);
-            }
-        }
-        Cat::Melee => {
-            sbx(mb, wp, vec3(0.06, 0.06, 0.62), apply(Color::new(0.25, 0.26, 0.28, 1.0)), 1.1);
-            for pi in [-0.035f32, 0.035f32] {
-                sbx(mb, wp + vec3(pi, 0.0, 0.34), vec3(0.02, 0.02, 0.14), Color::new(0.4, 0.85, 1.0, 1.0), 2.8);
-            }
-        }
-        _ => {
-            sbx(mb, wp, vec3(0.10, 0.12, 0.40), dark_metal, 1.1);
-        }
+        sbx(mb, wp + vec3(0.0, 0.02, 0.24), vec3(0.04, 0.04, 0.06), tracer_c, 1.6);
+    } else {
+        let dark_metal = apply(Color::new(0.18, 0.19, 0.20, 1.0));
+        sbx(mb, wp, vec3(0.10, 0.12, 0.40), dark_metal, 1.1);
     }
 
     // 7. FLASHLIGHT. The light itself is a `gfx::Lamp` (see `flashlights`);
@@ -1287,13 +1520,22 @@ pub(super) fn draw_soldier(mb: &mut MB, b: &Battle, g: &Game, u: &Unit, base: Ve
     sbx(mb, vec3(0.0, 1.78 + bob, 0.0), vec3(0.10, 0.10, 0.10), Color::new(0.3, 0.9, 1.0, 1.0), 2.0);
 }
 
-pub(super) fn draw_civilian(mb: &mut MB, u: &Unit, base: Vec3, sun: Vec3, ambient: f32, cam_pos: Vec3, fog: Color) {
+pub(super) fn draw_civilian(mb: &mut MB, b: &Battle, u: &Unit, base: Vec3, sun: Vec3, ambient: f32, cam_pos: Vec3, fog: Color) {
+    let reg = crate::biome_props_and_dress::regional_dress_for_latlon(b.mission.lat, b.mission.lon);
     let jacket = match u.look.hair_color % 4 {
-        0 => Color::new(0.24, 0.34, 0.46, 1.0),
+        0 => Color::new(
+            (0.24 * 0.5 + reg.wall_rgb[0] * 0.5).clamp(0.0, 1.0),
+            (0.34 * 0.5 + reg.roof_rgb[1] * 0.5).clamp(0.0, 1.0),
+            (0.46 * 0.5 + reg.sign_bg_rgb[2] * 0.5).clamp(0.0, 1.0),
+            1.0,
+        ),
         1 => Color::new(0.46, 0.36, 0.24, 1.0),
         2 => Color::new(0.30, 0.38, 0.30, 1.0),
         _ => Color::new(0.44, 0.26, 0.24, 1.0),
     };
+    let near_glow = b.glow_pools.iter().any(|gp| gp.turns_left > 0 && (gp.x - u.x.round() as i32).abs() <= 1 && (gp.y - u.y.round() as i32).abs() <= 1)
+        || b.husk_nodes.iter().any(|h| !h.burst && h.neutralised && (h.x - u.x.round() as i32).abs() <= 1 && (h.y - u.y.round() as i32).abs() <= 1);
+    let melt_stacks = if near_glow { 2 } else { 0 };
     let trousers = Color::new(0.16, 0.18, 0.22, 1.0);
     let skin = skin_color(u.look.skin);
     let moving = !u.path.is_empty();
@@ -1311,6 +1553,20 @@ pub(super) fn draw_civilian(mb: &mut MB, u: &Unit, base: Vec3, sun: Vec3, ambien
         sbx(mb, p + vec3(0.0, -0.36, 0.04), vec3(0.19, 0.14, 0.30), apply(Color::new(0.10, 0.09, 0.08, 1.0)), 1.0);
     }
     sbx(mb, vec3(0.0, 0.94 + bob, 0.0), vec3(0.46, 0.64, 0.28), apply(jacket), 1.12);
+    for ob in crate::biome_props_and_dress::build_civilian_outfit_boxes(u.look.hair_color % 4, melt_stacks).into_iter().take(4) {
+        let boost = if ob.emissive > 0.1 { 1.8 } else { 1.1 };
+        sbx(
+            mb,
+            vec3(ob.offset[0] * 0.65, 0.45 + ob.offset[1] * 0.60 + bob, ob.offset[2] * 0.65),
+            vec3(ob.size[0] * 0.72, ob.size[1] * 0.72, ob.size[2] * 0.72),
+            apply(Color::new(ob.color[0], ob.color[1], ob.color[2], ob.color[3])),
+            boost,
+        );
+    }
+    if melt_stacks > 0 {
+        let gm = crate::biome_props_and_dress::GLOW_MELT_RGBA;
+        sbx(mb, vec3(0.0, 0.96 + bob, 0.17), vec3(0.32, 0.28, 0.04), Color::new(gm[0], gm[1], gm[2], gm[3]), 1.9);
+    }
     for side in [-1.0f32, 1.0] {
         sbx(mb, vec3(side * 0.31, 0.96 + bob, 0.04), vec3(0.13, 0.56, 0.13), apply(mulc(jacket, 0.92)), 1.08);
     }
@@ -1654,4 +1910,40 @@ pub(super) fn draw_underwater_fx(b: &Battle, cam: &Camera3D) {
         draw_circle(x % w, y, r, Color { r: 0.75, g: 0.95, b: 1.0, a: core_alpha });
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wave_51_mb_max_vertex_budget_and_auto_flush() {
+        const {
+            assert!(MB_MAX <= 60_000);
+            assert!(MB_MAX < u16::MAX as usize);
+        }
+        let mut mb = MB::new();
+        // Stress test: player craft, enemy craft, civilian vehicles, regional props, soldier gear & ordnance.
+        for _ in 0..160 {
+            for cb in crate::craft_and_lunar_scene::build_player_craft_mesh(crate::data::CraftType::Heron, 1.0, 0.5).into_iter().take(6) {
+                mb.bx(vec3(cb.offset[0], cb.offset[1], cb.offset[2]), vec3(cb.size[0], cb.size[1], cb.size[2]), cb.yaw, Color::new(cb.color[0], cb.color[1], cb.color[2], 1.0), 1.0);
+            }
+            for eb in crate::craft_and_lunar_scene::build_enemy_craft_mesh(crate::UfoKind::Taproot, crate::craft_and_lunar_scene::CraftHullState::Landed, 1.0).into_iter().take(6) {
+                mb.bx(vec3(eb.offset[0], eb.offset[1], eb.offset[2]), vec3(eb.size[0], eb.size[1], eb.size[2]), eb.yaw, Color::new(eb.color[0], eb.color[1], eb.color[2], 1.0), 1.0);
+            }
+            for wb in crate::gear_and_base_visuals::build_weapon_mesh("Lattice Rifle").into_iter().take(6) {
+                mb.bx(vec3(wb.offset[0], wb.offset[1], wb.offset[2]), vec3(wb.size[0], wb.size[1], wb.size[2]), wb.yaw, Color::new(wb.color[0], wb.color[1], wb.color[2], 1.0), 1.0);
+            }
+            for gb in crate::gear_and_base_visuals::build_material_or_ordnance_mesh("TRIP MINE") {
+                mb.bx(vec3(gb.offset[0], gb.offset[1], gb.offset[2]), vec3(gb.size[0], gb.size[1], gb.size[2]), gb.yaw, Color::new(gb.color[0], gb.color[1], gb.color[2], 1.0), 1.0);
+            }
+        }
+        let meshes = mb.finish();
+        assert!(!meshes.lit.is_empty());
+        for m in meshes.lit.iter().chain(meshes.over.iter()).chain(meshes.glow.iter()) {
+            assert!(m.vertices.len() <= MB_MAX, "mesh exceeded MB_MAX: {}", m.vertices.len());
+            assert!(m.vertices.len() <= u16::MAX as usize, "mesh exceeded u16::MAX: {}", m.vertices.len());
+            assert!(m.indices.len() % 3 == 0);
+        }
+    }
 }
