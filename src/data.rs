@@ -83,17 +83,22 @@ const SURFACE_ITEMS: &[ItemRow] = &[
     (10, "KNIFE", 24, 6, [0, 110, 0], [0, 14, 0], 0, 1),
     (12, "AT LAUNCHER", 0, 0, [0, 50, 108], [0, 42, 74], 0, 7),
     (13, "HE ROCKET", 90, 2, [0, 0, 0], [0, 0, 0], 1, 3),
+    (14, "NEUTRALISING SPRAY", 0, 0, [0, 0, 0], [0, 18, 0], 4, 2),
+    (15, "BROODER CUBE CORE", 0, 0, [0, 0, 0], [0, 0, 0], 0, 4),
     (16, "CORED PISTOL", 42, 3, [30, 62, 82], [26, 18, 46], 0, 3),
     (17, "CORED RIFLE", 56, 3, [44, 64, 98], [32, 24, 52], 0, 5),
     (18, "CORED HEAVY GUN", 78, 3, [0, 48, 88], [0, 32, 72], 0, 12),
     (19, "FRAG GRENADE", 64, 2, [0, 65, 85], [0, 24, 50], 0, 1),
     (20, "SMOKE GRENADE", 48, 5, [0, 65, 85], [0, 24, 50], 0, 1),
+    (21, "LATHE SPHERE CORE", 0, 0, [0, 0, 0], [0, 0, 0], 0, 3),
     (22, "DEMO CHARGE", 105, 2, [0, 55, 75], [0, 30, 55], 0, 3),
     (23, "TRIP MINE", 70, 2, [0, 0, 0], [0, 0, 0], 0, 2),
     (24, "TRAUMA KIT", 0, 0, [0, 0, 0], [0, 0, 0], 0, 2),
     (25, "HANDHELD RADAR", 0, 0, [0, 0, 0], [0, 0, 0], 0, 2),
     (26, "STUN BATON", 60, 5, [0, 100, 0], [0, 28, 0], 0, 2),
+    (27, "SKY FLARE", 0, 0, [0, 70, 88], [0, 22, 42], 1, 1),
     (28, "NATURAL WEAPON", 58, 6, [0, 90, 0], [0, 22, 0], 0, 0),
+    (29, "COMBAT STIM", 0, 0, [0, 0, 0], [0, 16, 0], 2, 1),
     (34, "ARC TORCH", 0, 0, [46, 70, 108], [36, 30, 62], 0, 9),
     (35, "TORCH CELL", 104, 4, [0, 0, 0], [0, 0, 0], 36, 2),
     (36, "ARC CUTTER", 0, 0, [52, 78, 96], [34, 28, 58], 0, 6),
@@ -1752,7 +1757,7 @@ pub struct ResearchTopic {
     pub unlocks: &'static str,
 }
 
-pub const RESEARCH_SURFACE: [ResearchTopic; 22] = [
+pub const RESEARCH_SURFACE: [ResearchTopic; 24] = [
     ResearchTopic { id: "CORED_WEAPONS", name: "CORED WEAPONS", game: 0, points: 140, prereqs: &[], category: "Weapons", description: "A recovered core holds a charge no battery can. Put one behind a barrel and it throws a discharge instead of a bullet.", unlocks: "Cored Pistol, Cored Rifle, Cored Heavy Gun" },
     ResearchTopic { id: "CORED_PISTOL", name: "CORED PISTOL", game: 0, points: 90, prereqs: &["CORED_WEAPONS"], category: "Weapons", description: "A service pistol frame rebuilt around a sealed core. No magazine to change.", unlocks: "Armoury: Cored Pistol" },
     ResearchTopic { id: "CORED_RIFLE", name: "CORED RIFLE", game: 0, points: 180, prereqs: &["CORED_WEAPONS"], category: "Weapons", description: "The service rifle's layout with a core where the magazine well was. Accurate, and it never runs dry.", unlocks: "Armoury: Cored Rifle" },
@@ -1775,6 +1780,8 @@ pub const RESEARCH_SURFACE: [ResearchTopic; 22] = [
     ResearchTopic { id: "STUDY_REGENT", name: "LIVE STUDY: REGENT", game: 0, points: 310, prereqs: &[], category: "Live Study", description: "A living Regent, observed until it stops. Keep the Reach-sensitive staff away.", unlocks: "Regent file" },
     ResearchTopic { id: "ALIEN_FOOD", name: "REFUGEE RATIONS", game: 0, points: 150, prereqs: &["STUDY_TENDER"], category: "Biology", description: "What a freed creature can eat once cut off from the Registrar's vats. Cured Gorger flesh keeps them alive.", unlocks: "Mess Hall: refugee feeding" },
     ResearchTopic { id: "CONTROL_REMOVAL", name: "CONTROL HARDWARE REMOVAL", game: 0, points: 260, prereqs: &["STUDY_TENDER", "LATTICE"], category: "Biology", description: "Cutting the Registrar's receiver out of a living captive without stopping the nervous system underneath.", unlocks: "Holding Block: Free Captive; Workshop: Refugee Harnesses" },
+    ResearchTopic { id: "NEUTRALISING_SPRAY", name: "NEUTRALISING SPRAY", game: 0, points: 150, prereqs: &["ELECTROLYTE"], category: "Equipment", description: "A buffered reagent canister that quenches active Glow pools and chemical fires on contact without spreading fumes.", unlocks: "Workshop: Neutralising Spray" },
+    ResearchTopic { id: "COMBAT_STIMS", name: "COMBAT STIMS", game: 0, points: 180, prereqs: &["STUDY_LASH"], category: "Biology", description: "A metered field auto-injector derived from Lash adrenal chemistry that clears stun shock and restores short-term exertion.", unlocks: "Workshop: Combat Stim" },
 ];
 
 pub const RESEARCH_WATER: [ResearchTopic; 20] = [
@@ -1815,7 +1822,7 @@ pub struct ProductionBlueprint {
     pub desc: &'static str,
 }
 
-pub const WORKSHOP_BLUEPRINTS: [ProductionBlueprint; 17] = [
+pub const WORKSHOP_BLUEPRINTS: [ProductionBlueprint; 20] = [
     ProductionBlueprint { id: "LATTICE_CARRIER", name: "SPINE CARRIER", game: 0, tech_req: "LATTICE_CARRIER", engineer_hours: 700, cost: 20_000, structure: 4, power: 0, slag: 0, desc: "Plate carrier with cut Spine plates." },
     ProductionBlueprint { id: "SEALED_FRAME", name: "SEALED FRAME", game: 0, tech_req: "SEALED_FRAME", engineer_hours: 1100, cost: 48_000, structure: 6, power: 4, slag: 0, desc: "Powered sealed shell on a Spine frame." },
     ProductionBlueprint { id: "CORED_PISTOL", name: "CORED PISTOL", game: 0, tech_req: "CORED_PISTOL", engineer_hours: 250, cost: 9_000, structure: 1, power: 0, slag: 0, desc: "Service pistol frame with a sealed core." },
@@ -1835,6 +1842,10 @@ pub const WORKSHOP_BLUEPRINTS: [ProductionBlueprint; 17] = [
     ProductionBlueprint { id: "TENDER_HARNESS", name: "TENDER HARNESS", game: 0, tech_req: "CONTROL_REMOVAL", engineer_hours: 180, cost: 8_000, structure: 1, power: 0, slag: 0, desc: "Canvas and cut-Spine harness tailored for a freed Tender." },
     ProductionBlueprint { id: "LASH_HARNESS", name: "LASH HARNESS", game: 0, tech_req: "CONTROL_REMOVAL", engineer_hours: 260, cost: 12_000, structure: 2, power: 0, slag: 0, desc: "Segmented trunk harness tailored for a freed Lash." },
     ProductionBlueprint { id: "REGENT_HARNESS", name: "REGENT HARNESS", game: 0, tech_req: "CONTROL_REMOVAL", engineer_hours: 280, cost: 14_000, structure: 2, power: 1, slag: 0, desc: "Mantle collar-shield tailored for a freed Regent." },
+    // Waves 34–35: Ordnance and field stims (appended at indices 17..=19)
+    ProductionBlueprint { id: "NEUTRALISING_SPRAY", name: "NEUTRALISING SPRAY", game: 0, tech_req: "NEUTRALISING_SPRAY", engineer_hours: 90, cost: 3_500, structure: 0, power: 1, slag: 0, desc: "Buffered reagent canister that quenches Glow pools and fire." },
+    ProductionBlueprint { id: "SKY_FLARE", name: "SKY FLARE", game: 0, tech_req: "", engineer_hours: 40, cost: 1_200, structure: 0, power: 0, slag: 0, desc: "Issue parachute flare shell illuminating a wide radius overhead." },
+    ProductionBlueprint { id: "COMBAT_STIM", name: "COMBAT STIM", game: 0, tech_req: "COMBAT_STIMS", engineer_hours: 110, cost: 4_800, structure: 0, power: 1, slag: 0, desc: "Metered auto-injector clearing stun shock and restoring exertion." },
 ];
 
 // ---------------------------------------------------------------- FUNDING NATIONS & BLOCS
