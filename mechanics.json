@@ -3688,6 +3688,94 @@
       },
       "unit": "rules",
       "source": "src/stories_and_agent.rs, src/tactical/actions.rs"
+    },
+    {
+      "name": "Sight, weather & handheld radar/sonar detection (Wave 33)",
+      "group": "tactical, sight, sensors",
+      "value": {
+        "day_sight_sq": 18,
+        "night_sight_sq": 11,
+        "storm_rain_penalty_sq": 3,
+        "storm_heavy_penalty_sq": 6,
+        "underwater_murk_sight_sq": 12,
+        "sky_flare_lit_radius_sq": 7,
+        "sky_flare_duration_turns": 4,
+        "radar_scan_tu": 14,
+        "radar_reveal_radius_sq": 11
+      },
+      "unit": "squares / TU",
+      "source": "src/sight_and_detection.rs"
+    },
+    {
+      "name": "Field ordnance, neutralising spray, trip mines & intact machine cores (Wave 34)",
+      "group": "tactical, ordnance, salvage",
+      "value": {
+        "sky_flare_launch_tu": 16,
+        "neutralising_spray_tu": 14,
+        "neutralising_spray_radius_sq": 1,
+        "trip_mine_place_tu": 18,
+        "trip_mine_blast_damage": 58,
+        "trip_mine_blast_radius_sq": 3,
+        "intact_core_requires_non_explosive_exposed_kill": true,
+        "brooder_cube_core_item_idx": 14,
+        "lathe_sphere_core_item_idx": 15
+      },
+      "unit": "TU / HP / index",
+      "source": "src/ordnance_and_cores.rs"
+    },
+    {
+      "name": "Refugee daily upkeep, starvation morale, combat stims & harnesses (Waves 35 & 42)",
+      "group": "campaign, refugees, medical, armors",
+      "value": {
+        "refugee_food_rations_per_day": 1,
+        "unfed_morale_penalty_per_day": 6,
+        "unfed_morale_penalty_cap": 24,
+        "combat_stim_tu_cost": 8,
+        "combat_stim_tu_restored": 18,
+        "combat_stim_stun_cleared": 22,
+        "combat_stim_overdose_threshold": 2,
+        "combat_stim_overdose_stun": 28,
+        "tender_harness_armor_front_side_rear_under": [
+          26,
+          22,
+          18,
+          18
+        ],
+        "lash_harness_armor_front_side_rear_under": [
+          30,
+          26,
+          20,
+          20
+        ],
+        "regent_harness_armor_front_side_rear_under": [
+          36,
+          32,
+          26,
+          26
+        ]
+      },
+      "unit": "rations / morale / TU / armor",
+      "source": "src/refugee_upkeep_and_stims.rs, src/data.rs"
+    },
+    {
+      "name": "Bursting husks, raid civilian panic AI, 10C local photo-fit & 4-tier skill bots (Waves 36\u201341)",
+      "group": "tactical, husks, photo_fit, bench",
+      "value": {
+        "husk_incubation_turns": 3,
+        "husk_burst_brood_kind": 5,
+        "civilian_flee_step_cap": 4,
+        "photo_fit_sliders": 26,
+        "photo_fit_persists_bytes": false,
+        "lunar_gravity_mps2": 1.625,
+        "skill_bot_tiers": [
+          "rookie",
+          "regular",
+          "veteran",
+          "commander"
+        ]
+      },
+      "unit": "turns / sliders / m*s^-2",
+      "source": "src/husks_and_civilians.rs, src/photo_fit_10c.rs, src/craft_and_lunar_scene.rs, src/skill_bots.rs"
     }
   ]
 }

@@ -1276,7 +1276,7 @@ pub(super) fn draw_soldier(mb: &mut MB, b: &Battle, g: &Game, u: &Unit, base: Ve
     }
     // The old stand-in (a glowing square on the ground) is kept only for
     // `--lights off`, so that mode draws exactly what the game drew before.
-    if g.dbg_lights == 2 && ambient < 0.38 {
+    if crate::gear_and_base_visuals::should_draw_legacy_lamp_ground_square(g.dbg_lights != 2) && g.dbg_lights == 2 && ambient < 0.38 {
         let f_dir = vec3(yaw.sin(), 0.0, yaw.cos());
         let light_spot = base + f_dir * 1.8 + vec3(0.0, 0.02, 0.0);
         let beam_c = Color::new(0.85, 0.92, 1.0, (0.38 - ambient) * 0.7);
