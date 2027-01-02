@@ -1270,6 +1270,41 @@ fn draw_facility_blueprint_tile(
     }
 }
 
+fn draw_item_vector_icon(r: Rect, name: &str) {
+    let upper = name.trim().to_ascii_uppercase();
+    let rects = if let Some(idx) = crate::gear_and_base_visuals::ARMOR_VISUAL_NAMES
+        .iter()
+        .position(|a| upper.contains(a))
+    {
+        crate::gear_and_base_visuals::build_armor_icon(idx)
+    } else if upper.contains("SPINE")
+        || upper.contains("GLOW")
+        || upper.contains("SLAG")
+        || upper.contains("NACRE")
+        || upper.contains("BRINE")
+        || upper.contains("CORE")
+        || upper.contains("SPRAY")
+        || upper.contains("FLARE")
+        || upper.contains("MINE")
+        || upper.contains("STIM")
+    {
+        crate::gear_and_base_visuals::build_material_or_ordnance_icon(&upper)
+    } else {
+        crate::gear_and_base_visuals::build_weapon_icon(&upper)
+    };
+    draw_rectangle(r.x, r.y, r.w, r.h, Color { r: 0.015, g: 0.032, b: 0.044, a: 0.90 });
+    draw_rectangle_lines(r.x, r.y, r.w, r.h, 0.75, Color { a: 0.35, ..CYAN_DIM });
+    for rc in rects {
+        draw_rectangle(
+            r.x + rc.x * r.w,
+            r.y + rc.y * r.h,
+            (rc.w * r.w).max(1.5),
+            (rc.h * r.h).max(1.5),
+            Color::new(rc.color[0], rc.color[1], rc.color[2], rc.color[3]),
+        );
+    }
+}
+
 fn draw_facilities(g: &mut Game, c: Rect) {
     let grid_w = c.w * 0.56;
     let grid_panel = Rect::new(c.x + 10.0, c.y + 10.0, grid_w, c.h - 20.0);
@@ -1353,20 +1388,26 @@ fn draw_facilities(g: &mut Game, c: Rect) {
                     if g.base_architecture_mode {
                         draw_facility_blueprint_tile(fr, fac.ftype, b.water, is_sel, hover, fac.days_left, fac.disabled_days, fdef.build_days, fdef.upkeep, g.elapsed, &g.ui, fname);
                     } else {
-                        let theme_col = match fac.ftype {
-                            FacilityType::Entry => AMBER,
-                            FacilityType::Barracks => Color::new(0.2, 0.4, 0.7, 1.0),
-                            FacilityType::Laboratory => CYAN,
-                            FacilityType::Workshop => Color::new(0.8, 0.5, 0.2, 1.0),
-                            FacilityType::SearchSensor | FacilityType::LongRangeSensor => Color::new(0.1, 0.7, 0.8, 1.0),
-                            FacilityType::MissileBattery | FacilityType::AdaptedBattery | FacilityType::CapturedBattery | FacilityType::DerivedBattery => ui::RED,
-                            FacilityType::SupplyBay => Color::new(0.4, 0.4, 0.5, 1.0),
-                            FacilityType::Holding => Color::new(0.6, 0.2, 0.7, 1.0),
-                            FacilityType::Hangar => Color::new(0.3, 0.5, 0.6, 1.0),
-                            FacilityType::MessHall => Color::new(0.8, 0.65, 0.2, 1.0),
-                            FacilityType::ScrubRoom => Color::new(0.2, 0.75, 0.55, 1.0),
-                            FacilityType::RefugeeQuarters => Color::new(0.55, 0.42, 0.80, 1.0),
-                            FacilityType::DefenceScreen | FacilityType::PsiDamper | FacilityType::PsiWing | FacilityType::SigintStation => CYAN_DIM,
+                        let sab = fac.disabled_days > 0;
+                        let theme_col = if sab {
+                            let rgb = crate::gear_and_base_visuals::SABOTAGED_EMERGENCY_AMBER_RGB;
+                            Color::new(rgb[0], rgb[1], rgb[2], 1.0)
+                        } else {
+                            match fac.ftype {
+                                FacilityType::Entry => AMBER,
+                                FacilityType::Barracks => Color::new(0.2, 0.4, 0.7, 1.0),
+                                FacilityType::Laboratory => CYAN,
+                                FacilityType::Workshop => Color::new(0.8, 0.5, 0.2, 1.0),
+                                FacilityType::SearchSensor | FacilityType::LongRangeSensor => Color::new(0.1, 0.7, 0.8, 1.0),
+                                FacilityType::MissileBattery | FacilityType::AdaptedBattery | FacilityType::CapturedBattery | FacilityType::DerivedBattery => ui::RED,
+                                FacilityType::SupplyBay => Color::new(0.4, 0.4, 0.5, 1.0),
+                                FacilityType::Holding => Color::new(0.6, 0.2, 0.7, 1.0),
+                                FacilityType::Hangar => Color::new(0.3, 0.5, 0.6, 1.0),
+                                FacilityType::MessHall => Color::new(0.8, 0.65, 0.2, 1.0),
+                                FacilityType::ScrubRoom => Color::new(0.2, 0.75, 0.55, 1.0),
+                                FacilityType::RefugeeQuarters => Color::new(0.55, 0.42, 0.80, 1.0),
+                                FacilityType::DefenceScreen | FacilityType::PsiDamper | FacilityType::PsiWing | FacilityType::SigintStation => CYAN_DIM,
+                            }
                         };
                         draw_rectangle(fr.x, fr.y, fr.w, fr.h, Color { a: if is_sel { 0.45 } else if hover { 0.35 } else { 0.22 }, ..theme_col });
                         draw_rectangle_lines(fr.x, fr.y, fr.w, fr.h, if is_sel { 2.0 } else { 1.0 }, if is_sel { ui::WHITE } else { theme_col });
@@ -1374,12 +1415,38 @@ fn draw_facilities(g: &mut Game, c: Rect) {
                         if fac.days_left > 0 {
                             g.ui.bold(fr.x + 6.0, fr.y + 32.0, 8.5, AMBER, &format!("BUILD ({}d)", fac.days_left));
                             bar(Rect::new(fr.x + 6.0, fr.y + fr.h - 10.0, fr.w - 12.0, 4.0), (fdef.build_days - fac.days_left) as f32, fdef.build_days as f32, AMBER, Color { a: 0.3, ..BLACK });
-                        } else if fac.disabled_days > 0 {
-                            g.ui.bold(fr.x + 6.0, fr.y + 32.0, 8.0, ui::RED, &format!("DARK ({}d)", fac.disabled_days));
+                        } else if sab {
+                            g.ui.bold(fr.x + 6.0, fr.y + 32.0, 8.0, theme_col, &format!("DARK ({}d)", fac.disabled_days));
                             g.ui.text(fr.x + 6.0, fr.y + fr.h - 8.0, 7.5, DIM, "SABOTAGED");
                         } else {
                             g.ui.text(fr.x + 6.0, fr.y + 32.0, 8.0, ui::GREEN, "ONLINE");
                             g.ui.text(fr.x + 6.0, fr.y + fr.h - 8.0, 7.5, DIM, &format!("-${}k/mo", fdef.upkeep / 1000));
+                        }
+                    }
+
+                    // Wave 48: animated living-base staff & sparking damage-control indicators
+                    if fac.days_left == 0 {
+                        let staff_n = match fac.ftype {
+                            FacilityType::Laboratory | FacilityType::SigintStation => b.scientists.max(1) as usize,
+                            FacilityType::Workshop | FacilityType::Hangar | FacilityType::ScrubRoom => b.engineers.max(1) as usize,
+                            _ => g.soldiers.len().clamp(1, 4),
+                        };
+                        let acts = crate::gear_and_base_visuals::base_module_activities(
+                            fac.ftype,
+                            staff_n,
+                            fac.disabled_days > 0,
+                            g.elapsed,
+                        );
+                        let mcx = fr.x + fr.w * 0.5;
+                        let mcy = fr.y + fr.h * 0.56;
+                        for act in acts {
+                            let dx = (act.local_pos[0] / 2.2) * (fr.w * 0.30);
+                            let dy = (act.local_pos[2] / 2.2) * (fr.h * 0.24);
+                            let col = Color::new(act.light_rgb[0], act.light_rgb[1], act.light_rgb[2], 0.90);
+                            draw_circle(mcx + dx, mcy + dy, if act.sparking { 3.5 } else { 2.2 }, col);
+                            if act.sparking {
+                                draw_circle_lines(mcx + dx, mcy + dy, 6.0, 1.0, Color { a: 0.65, ..col });
+                            }
                         }
                     }
 
@@ -1472,6 +1539,17 @@ fn draw_facilities(g: &mut Game, c: Rect) {
             for line in wrap(&g.ui, fdef.desc, 9.5, info_panel.w - 24.0) {
                 g.ui.text(info_panel.x + 12.0, dy, 9.5, TEXT, &line);
                 dy += 16.0;
+            }
+            if fac.ftype == FacilityType::MessHall {
+                dy += 8.0;
+                draw_item_vector_icon(Rect::new(info_panel.x + 12.0, dy - 12.0, 22.0, 22.0), "COMBAT STIM");
+                g.ui.bold(
+                    info_panel.x + 40.0,
+                    dy + 3.0,
+                    9.5,
+                    AMBER,
+                    &format!("GORGER-MEAT RATIONS: {} PORTIONS", b.gorger_meat),
+                );
             }
 
             dy += 12.0;
@@ -1761,9 +1839,10 @@ fn draw_workshop(g: &mut Game, c: Rect) {
         draw_rectangle(r.x, r.y, r.w, r.h, if sel { Color { r: 0.06, g: 0.18, b: 0.22, a: 1.0 } } else if hover { Color { a: 0.15, ..PANEL_2 } } else { Color { a: 0.08, ..PANEL } });
         draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, if sel { CYAN } else { Color { a: 0.3, ..CYAN_DIM } });
 
-        g.ui.bold(r.x + 10.0, r.y + 16.0, 10.5, if sel { CYAN } else { TEXT }, bp.name);
+        draw_item_vector_icon(Rect::new(r.x + 8.0, r.y + 8.0, 28.0, 28.0), bp.name);
+        g.ui.bold(r.x + 42.0, r.y + 16.0, 10.5, if sel { CYAN } else { TEXT }, bp.name);
         let mat_str = format_blueprint_cost(bp);
-        g.ui.text(r.x + 10.0, r.y + 30.0, 8.5, DIM, &format!("{} ENG-HOURS  //  {}", bp.engineer_hours, mat_str));
+        g.ui.text(r.x + 42.0, r.y + 30.0, 8.5, DIM, &format!("{} ENG-HOURS  //  {}", bp.engineer_hours, mat_str));
 
         let can_build = can_afford_blueprint(g.funds, &b, bp);
 
@@ -1894,8 +1973,14 @@ fn draw_market(g: &mut Game, c: Rect) {
         draw_rectangle(r.x, r.y, r.w, r.h, if hover { Color { a: 0.15, ..PANEL_2 } } else { Color { a: 0.08, ..PANEL } });
         draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, Color { a: 0.25, ..CYAN_DIM });
 
-        g.ui.bold(r.x + 10.0, r.y + 14.0, 9.5, TEXT, opt.name);
-        g.ui.text(r.x + 10.0, r.y + 26.0, 8.0, DIM, &format!("{}  //  COST: ${}", opt.category, crate::fmt_money(opt.cost)));
+        if opt.is_person == 0 {
+            draw_item_vector_icon(Rect::new(r.x + 6.0, r.y + 6.0, 24.0, 24.0), opt.name);
+            g.ui.bold(r.x + 36.0, r.y + 14.0, 9.5, TEXT, opt.name);
+            g.ui.text(r.x + 36.0, r.y + 26.0, 8.0, DIM, &format!("{}  //  COST: ${}", opt.category, crate::fmt_money(opt.cost)));
+        } else {
+            g.ui.bold(r.x + 10.0, r.y + 14.0, 9.5, TEXT, opt.name);
+            g.ui.text(r.x + 10.0, r.y + 26.0, 8.0, DIM, &format!("{}  //  COST: ${}", opt.category, crate::fmt_money(opt.cost)));
+        }
 
         let can_afford = g.funds >= opt.cost;
         let can_living = opt.is_person == 0 || opt.is_person == 4 || living_used < living_cap;
@@ -2651,6 +2736,31 @@ pub fn draw_editor(g: &mut Game) {
     if button(&g.ui, Rect::new(x + 170.0, by, 130.0, 34.0), "CANCEL", Btn::Ghost, true) {
         g.editor_active_field = None;
         g.screen = g.editor_return;
+    }
+    let cli_args: Vec<String> = std::env::args().collect();
+    let is_dbg = crate::pool::pool_disabled_for_debug_args(&cli_args)
+        || g.dbg_seed.is_some()
+        || g.dbg_clock.is_some()
+        || g.dbg_biome.is_some()
+        || g.dbg_site.is_some()
+        || g.dbg_weather.is_some()
+        || g.dbg_frametime;
+    if button(&g.ui, Rect::new(x + 310.0, by, 168.0, 34.0), "FIT PHOTO [IMPORT]", Btn::Amber, !is_dbg) {
+        g.editor_active_field = None;
+        match crate::pool::default_photo_import_dir() {
+            Some(dir) => match crate::pool::fit_first_portrait_in_dir(&dir, is_dbg) {
+                Ok((hs, _stem)) => {
+                    let base_look = g.soldiers[idx].look;
+                    let fs = crate::pool::head_sliders_26_to_face_sliders(&hs, &base_look);
+                    g.soldiers[idx].history.face_sliders = Some(fs);
+                    g.toast("PHOTO FITTED TO 26 SLIDERS (ZERO BYTES KEPT)");
+                }
+                Err(msg) => {
+                    g.toast(msg);
+                }
+            },
+            None => g.toast("IMPORT DIR UNAVAILABLE"),
+        }
     }
     if button(&g.ui, Rect::new(w - 214.0, by, 190.0, 34.0), "SAVE & RETURN", Btn::Primary, true) {
         g.editor_active_field = None;
