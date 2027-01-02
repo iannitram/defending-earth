@@ -1,6 +1,6 @@
 # DEFENDING EARTH — ROADMAP
 
-Working draft 7, 2027-01-01 (updated through Waves 33–42 stacked PR trains). Companions: `ART_BIBLE.md` (look), `LORE.md`
+Working draft 8, 2027-01-01 (Waves 33–42 merged on `main` via PRs #14 `246532b` & #15 `18a6145`; Waves 43–52 Trains 5 & 6 close live ordnance/stim/husk gameplay, Package `10c` external-dir photo-fit UI, active `scripts/release.yml` CI, Phases 6–9 live 3D/HUD/base/lighting wiring, and second-pass `VERDICTS.md` creature rules). Companions: `ART_BIBLE.md` (look), `LORE.md`
 (story), `NAMES.md` (every name in the game), `STATUS.md` (where the work
 stands right now), `HANDOFF.md` (next swarm waves), `DESIGN_AUDIT.md` (2026-12-17
 code and roadmap audit).
