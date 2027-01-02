@@ -15,8 +15,13 @@ use std::env;
 pub mod audio;
 pub mod base;
 pub mod base_interior;
+pub mod photo_fit_10c;
 pub mod dem_cache;
 pub mod head_sliders;
+pub mod husks_and_civilians;
+pub mod ordnance_and_cores;
+pub mod refugee_upkeep_and_stims;
+pub mod sight_and_detection;
 pub mod machines_and_footprints;
 pub mod map_recipes;
 pub mod refugees;
@@ -945,6 +950,7 @@ impl Game {
             for i in 0..8 {
                 let mut s = self.make_soldier();
                 s.assigned = i < 8;
+                s.armor = sight_and_detection::starting_armor_for_campaign(true) as u8;
                 s.weapon = if i < 5 { self.weapon_index("DIVE RIFLE") } else if i < 7 { self.weapon_index("HEAVY DIVE RIFLE") } else { self.weapon_index("DIVE PISTOL") };
                 s.ammo = self.data.clip_size(&self.data.weapons[s.weapon]);
                 s.spare = 2;
@@ -2245,7 +2251,27 @@ impl Game {
             }
         }
 
-        // 6. Soldier Mess Hall rations & wound recovery (2x slower healing when unfed; nobody starves to death)
+        // 6a. Freed non-Human refugee Gorger-meat rations (auto-butchers GORGER CORPSE -> +6 meat; zero Dice draws)
+        let alien_food_researched = self.researched_techs.iter().any(|t| t == "ALIEN_FOOD");
+        let ref_sum = refugee_upkeep_and_stims::step_daily_refugee_rations(
+            &mut self.bases,
+            &mut self.soldiers,
+            alien_food_researched,
+        );
+        if ref_sum.corpses_butchered > 0 {
+            self.log(
+                format!("MESS: BUTCHERED {} GORGER CORPSE(S) FOR REFUGEE RATIONS.", ref_sum.corpses_butchered),
+                CYAN,
+            );
+        }
+        if ref_sum.refugees_unfed > 0 {
+            self.log(
+                format!("RATION SHORTAGE: {} REFUGEE SOLDIERS WENT UNFED TODAY (MORALE PENALTY).", ref_sum.refugees_unfed),
+                AMBER,
+            );
+        }
+
+        // 6b. Soldier Mess Hall rations & wound recovery (2x slower healing when unfed; nobody starves to death)
         let (unfed_cnt, recovered_names) = run_daily_hunger_and_wounds(
             &mut self.bases,
             &mut self.soldiers,
@@ -3994,43 +4020,7 @@ pub(crate) fn apply_give_slag_to_bases(bases: &mut [Base], amount: i32) {
 }
 
 pub(crate) fn salvage_item_sell_price(name: &str) -> Option<i64> {
-    match name {
-        "ARC TORCH" => Some(160_000),
-        "ARC CUTTER" => Some(115_000),
-        "ARC STYLUS" => Some(72_000),
-        "TORCH CELL" => Some(12_000),
-        "CUTTER CELL" => Some(8_000),
-        "STYLUS CELL" => Some(5_000),
-        "PRESSURE RAM" => Some(175_000),
-        "PRESSURE BORE" => Some(130_000),
-        "PRESSURE AWL" => Some(78_000),
-        "ALIEN CORPSE" => Some(18_000),
-        // Surface species corpses & machine wrecks (SURFACE_ITEMS 50..=60)
-        "TENDER CORPSE" => Some(12_000),
-        "KITE CORPSE" => Some(15_000),
-        "LASH CORPSE" => Some(22_000),
-        "MAUL CORPSE" => Some(34_000),
-        "REGENT CORPSE" => Some(42_000),
-        "BROODER CORPSE" => Some(32_000),
-        "LATHE WRECK" => Some(38_000),
-        "GORGER CORPSE" => Some(28_000),
-        "TRESTLE WRECK" => Some(40_000),
-        "BLOAT CORPSE" => Some(16_000),
-        "CINDER CORPSE" => Some(14_000),
-        // Underwater species corpses & machine wrecks (WATER_ITEMS 50..=58)
-        "FATHOM CORPSE" => Some(14_000),
-        "WADER CORPSE" => Some(18_000),
-        "MANTLE CORPSE" => Some(28_000),
-        "DEACON CORPSE" => Some(45_000),
-        "BELL CORPSE" => Some(30_000),
-        "SILT CORPSE" => Some(12_000),
-        "LAMP WRECK" => Some(36_000),
-        "WREATH CORPSE" => Some(24_000),
-        "HULK CORPSE" => Some(42_000),
-        "SERVICE RIFLE" => Some(1_300),
-        "DIVE RIFLE" => Some(1_450),
-        _ => None,
-    }
+    sight_and_detection::complete_salvage_sell_price(name)
 }
 
 pub(crate) fn credit_battle_loot_to_base(b: &mut Base, underwater: bool, loot: &tactical::BattleLoot, kills: u32) {
@@ -4046,6 +4036,12 @@ pub(crate) fn credit_battle_loot_to_base(b: &mut Base, underwater: bool, loot: &
         b.electrolyte += loot.glow_or_brine;
         b.slag += loot.slag;
         b.gorger_meat += loot.gorger_meat;
+        if loot.intact_brooder_cores > 0 {
+            b.add_item("BROODER CUBE CORE", loot.intact_brooder_cores as i32);
+        }
+        if loot.intact_lathe_cores > 0 {
+            b.add_item("LATHE SPHERE CORE", loot.intact_lathe_cores as i32);
+        }
         if kills > 0 {
             b.add_item("ARC TORCH", (kills / 3).max(1) as i32);
             b.add_item("ARC CUTTER", (kills / 2).max(1) as i32);
@@ -4191,19 +4187,24 @@ pub(crate) fn run_daily_hunger_and_wounds(
         if s.dead {
             continue;
         }
-        let mut fed = false;
-        if seats_left > 0 {
-            if let Some(b) = bases.iter_mut().find(|b| b.mess_capacity() > 0 && b.meals > 0) {
-                b.meals -= 1;
-                seats_left -= 1;
-                fed = true;
+        if !matches!(
+            s.history.species,
+            refugees::Species::Tender | refugees::Species::Lash | refugees::Species::Regent
+        ) {
+            let mut fed = false;
+            if seats_left > 0 {
+                if let Some(b) = bases.iter_mut().find(|b| b.mess_capacity() > 0 && b.meals > 0) {
+                    b.meals -= 1;
+                    seats_left -= 1;
+                    fed = true;
+                }
             }
-        }
-        if fed {
-            s.unfed_days = 0;
-        } else {
-            s.unfed_days = s.unfed_days.saturating_add(1);
-            unfed_count += 1;
+            if fed {
+                s.unfed_days = 0;
+            } else {
+                s.unfed_days = s.unfed_days.saturating_add(1);
+                unfed_count += 1;
+            }
         }
 
         if s.wounded_days > 0 {
