@@ -225,6 +225,10 @@
             shieldings: Vec::new(),
             footprints: crate::stories_and_agent::FootprintTracker::default(),
             breached_tiles: Vec::new(), split_vote_armed: false,
+            weather_sight_rules_enabled: false,
+            sky_flare_zones: Vec::new(),
+            armed_trip_mines: Vec::new(),
+            husk_nodes: Vec::new(),
         }
     }
 
@@ -3077,4 +3081,66 @@ quit
         assert!(txt.contains("STATE turn=1"));
         assert!(txt.contains("OK overwatch unit=0"));
         assert!(txt.contains("BYE turn="));
+    }
+
+    #[test]
+    fn carbon_waves_33_36_live_overwatch_sight_mines_husks_cores_and_civilians() {
+        let data = GameData::load();
+        let w = rifle(&data);
+
+        // 1. F-1: Night Overwatch is blocked beyond unlit 6-sq sight until Sky Flare illuminates target.
+        let mut b = open_battle(2027, vec![unit(Side::Player, 4, 8, w), unit(Side::Alien, 14, 8, w)]);
+        b.mission.minute_of_day = 60; // 01:00 deep night
+        b.weather_sight_rules_enabled = true;
+        b.units[0].overwatch = true;
+        b.units[0].reactions = 95;
+        b.units[1].reactions = 10;
+        let _ = b.resolve_move(&data, 1, &[(13, 8)]); // 9 sq away in dark -> no reaction shot
+        assert_eq!(b.reaction_shots, 0);
+
+        let _ = b.resolve_launch_sky_flare(0, 13, 8).unwrap();
+        b.units[0].tu = 60.0;
+        b.units[0].overwatch = true;
+        let _ = b.resolve_move(&data, 1, &[(12, 8)]); // lit by sky flare -> Overwatch fires!
+        assert!(b.reaction_shots >= 1);
+
+        // 2. F-2: Trip Mine & Husk proximity burst during resolve_move + Neutralising Spray safe clear.
+        let mut b2 = open_battle(2028, vec![unit(Side::Player, 4, 8, w), unit(Side::Alien, 8, 8, w)]);
+        b2.resolve_place_trip_mine(0, 7, 8).unwrap();
+        b2.husk_nodes.push(crate::husks_and_civilians::HuskNode::new(5, 9));
+        let hp_before = b2.units[1].hp;
+        let _ = b2.resolve_move(&data, 1, &[(7, 8)]);
+        assert!(b2.units[1].hp < hp_before);
+        assert!(b2.armed_trip_mines.is_empty());
+
+        let _ = b2.resolve_move(&data, 0, &[(5, 8)]); // unsealed step adjacent to Husk (5, 9)
+        assert_eq!(b2.units[0].stun, crate::husks_and_civilians::HUSK_CHOKE_STUN);
+        b2.husk_nodes.push(crate::husks_and_civilians::HuskNode::new(6, 8));
+        b2.units[0].tu = 40.0;
+        b2.resolve_use_neutralising_spray(0, 6, 8).unwrap();
+        assert!(b2.husk_nodes[1].neutralised);
+
+        // 3. F-4: Intact Brooder/Lathe cores recovered on clean kills, destroyed on explosive kills.
+        let mut brooder = unit(Side::Alien, 10, 10, w);
+        brooder.alien_kind = 5;
+        brooder.alive = false;
+        brooder.hp = -10;
+        let mut lathe_blasted = unit(Side::Alien, 12, 10, w);
+        lathe_blasted.alien_kind = 6;
+        lathe_blasted.alive = false;
+        lathe_blasted.hp = -5;
+        lathe_blasted.status.killed_by_explosion = true;
+        let mut b3 = open_battle(2029, vec![unit(Side::Player, 4, 4, w), brooder, lathe_blasted]);
+        b3.phase = Phase::Victory;
+        let mut roster = Vec::new();
+        let out = b3.resolve_post_battle_outcome(&mut roster);
+        assert_eq!(out.loot.intact_brooder_cores, 1);
+        assert_eq!(out.loot.intact_lathe_cores, 0);
+
+        // 4. F-7: Civilian raid evacuation boards craft and increments civilians_saved.
+        let mut civ = unit(Side::Civilian, 4, 13, w);
+        civ.status.ordered_to_craft = true;
+        let mut b4 = open_battle(2030, vec![unit(Side::Player, 2, 2, w), civ]);
+        assert_eq!(b4.step_all_civilians_raid_ai(), 1);
+        assert_eq!(b4.civilians_saved, 1);
     }
