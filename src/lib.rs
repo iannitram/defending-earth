@@ -15,6 +15,10 @@ use std::env;
 pub mod audio;
 pub mod base;
 pub mod base_interior;
+pub mod biome_props_and_dress;
+pub mod craft_and_lunar_scene;
+pub mod gear_and_base_visuals;
+pub mod skill_bots;
 pub mod photo_fit_10c;
 pub mod dem_cache;
 pub mod head_sliders;
@@ -3334,6 +3338,13 @@ impl Game {
         self.ui.center(w * 0.5, h * 0.40, 13.5, TEXT, body_text);
         if self.won && self.campaign_type == 0 {
             self.ui.bcenter(w * 0.5, h * 0.455, 16.0, CYAN, lunar_copy.last_words);
+            let surviving_tenders = self
+                .soldiers
+                .iter()
+                .filter(|s| !s.dead && s.history.species == refugees::Species::Tender)
+                .count();
+            let finale = craft_and_lunar_scene::LunarFinaleScene::build(surviving_tenders, self.elapsed);
+            self.ui.center(w * 0.5, h * 0.48, 10.5, AMBER, finale.caption);
         }
         self.ui.center(w * 0.5, h * 0.50, 12.0, DIM, &format!("FINAL SCORE {}   OPERATIONS {}", self.score, if self.campaign_type == 1 { self.water_missions } else { self.missions_won }));
         if button(&self.ui, Rect::new(w * 0.5 - 110.0, h * 0.62, 220.0, 42.0), "NEW CAMPAIGN", Btn::Primary, true) {
