@@ -437,3 +437,105 @@ fn soak_user_data_paths_os_resolution_and_repo_cwd_isolation() {
     )
     .is_err());
 }
+
+#[test]
+fn wave43_agent_play_ordnance_stim_and_evac_orders() {
+    let script = "\
+look
+flare 0 12 12
+spray 0 12 12
+mine 0 5 5
+stim 0
+evac 99
+look
+quit
+";
+    let mut out = Vec::new();
+    defending_earth::bench::run_agent_play_session(2027, script.as_bytes(), &mut out)
+        .expect("agent-play session should succeed");
+    let text = String::from_utf8(out).expect("utf-8 output");
+    assert!(text.contains("OK flare unit=0"), "{text}");
+    assert!(text.contains("OK spray unit=0"), "{text}");
+    assert!(text.contains("OK mine unit=0"), "{text}");
+    assert!(text.contains("OK stim unit=0"), "{text}");
+    assert!(text.contains("ERR invalid civilian unit"), "{text}");
+    assert!(text.contains("flares=1 mines=1"), "{text}");
+    assert!(text.contains("husks="), "{text}");
+    assert!(text.contains("BYE turn="), "{text}");
+}
+
+#[test]
+fn wave44_husk_lifecycle_and_raid_evac_satisfaction_bonus() {
+    let mut nations = vec![defending_earth::data::NationState {
+        name: "TEST CHARTER".into(),
+        game: 0,
+        lat: 40.0,
+        lon: -105.0,
+        funding: 200_000,
+        satisfaction: 60,
+        pact_signed: false,
+        last_delta: 0,
+        defence_activity: 0,
+        alien_activity: 0,
+        panic: 10,
+    }];
+    let delta = defending_earth::apply_raid_evac_satisfaction_bonus(&mut nations, 40.2, -104.8, 2);
+    assert_eq!(delta, 30);
+    assert_eq!(nations[0].satisfaction, 90);
+
+    let mut husk = defending_earth::husks_and_civilians::HuskNode::new(20, 12);
+    assert!(!defending_earth::husks_and_civilians::damage_husk(&mut husk, 22));
+    assert_eq!(husk.hp, 20);
+    assert!(defending_earth::husks_and_civilians::neutralise_husk_with_spray_or_fire(&mut husk));
+    assert!(husk.neutralised);
+}
+
+#[test]
+fn wave45_workshop_ordnance_and_stim_completion_delivery() {
+    let mut base = defending_earth::Base::new("HEARTH-1".into(), 40.0, -105.0, false);
+    assert_eq!(
+        defending_earth::deliver_workshop_ordnance_item(&mut base, "NEUTRALISING_SPRAY"),
+        Some(("NEUTRALISING SPRAY", 2))
+    );
+    assert_eq!(
+        defending_earth::deliver_workshop_ordnance_item(&mut base, "SKY_FLARE"),
+        Some(("SKY FLARE", 2))
+    );
+    assert_eq!(
+        defending_earth::deliver_workshop_ordnance_item(&mut base, "COMBAT_STIM"),
+        Some(("COMBAT STIM", 2))
+    );
+    assert_eq!(base.item_count("NEUTRALISING SPRAY"), 2);
+    assert_eq!(base.item_count("SKY FLARE"), 2);
+    assert_eq!(base.item_count("COMBAT STIM"), 2);
+}
+
+#[test]
+fn wave45_campaign_bench_auditors_zero_violations() {
+    let cfg = defending_earth::campaign_bench::CampaignBenchConfig {
+        campaigns: 12,
+        seed: 2027,
+        out_path: None,
+    };
+    let rep = defending_earth::campaign_bench::run_campaign_bench(&cfg);
+    assert_eq!(rep.dice_zero_pct_violations, 0);
+    assert_eq!(rep.dice_hundred_pct_violations, 0);
+    assert_eq!(rep.rule_zero_fire_count, 0);
+    let txt = defending_earth::campaign_bench::format_campaign_bench_report(&rep);
+    assert!(txt.contains("audits: dice_zero_pct_violations=0"), "{txt}");
+    assert!(txt.contains("wave34-45:"), "{txt}");
+}
+
+#[test]
+fn wave47_bench_6_seed_2027_exact_887_rolls() {
+    let cfg = defending_earth::bench::BenchConfig {
+        battles: 6,
+        seed: 2027,
+        tier: None,
+        underwater: false,
+        max_turns: 40,
+        out_path: None,
+    };
+    let rep = defending_earth::bench::run_bench(&cfg);
+    assert_eq!(rep.total_logged_rolls, 887);
+}

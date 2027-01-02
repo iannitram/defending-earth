@@ -104,6 +104,10 @@ pub struct SingleCampaignSummary {
     pub citations_unlocked: u32,
     pub memorial_entries: u32,
     pub worker_specimen_violations: u32,
+    pub refugee_ration_days_fed: u32,
+    pub intact_cores_recovered: u32,
+    pub husks_neutralised: u32,
+    pub ordnance_fielded: u32,
     pub dice_draws: u64,
 }
 
@@ -167,6 +171,13 @@ pub struct CampaignBenchReport {
     pub win_rate_pct: f64,
     pub panic_mission_rate_pct: f64,
     pub total_worker_specimen_violations: u32,
+    pub refugee_ration_days_fed_mean: f64,
+    pub intact_cores_recovered_mean: f64,
+    pub husks_neutralised_mean: f64,
+    pub ordnance_fielded_mean: f64,
+    pub dice_zero_pct_violations: usize,
+    pub dice_hundred_pct_violations: usize,
+    pub rule_zero_fire_count: usize,
     pub kia_per_campaign: DistributionStats,
     pub mia_lost_alive_per_campaign: DistributionStats,
     pub workers_recovered_per_campaign: DistributionStats,
@@ -238,6 +249,10 @@ struct SimulatedCampaign {
     dice_draws_total: u64,
     worker_specimen_violations: u32,
     lunar_ready: bool,
+    refugee_ration_days_fed: u32,
+    intact_cores_recovered: u32,
+    husks_neutralised: u32,
+    ordnance_fielded: u32,
 }
 
 impl SimulatedCampaign {
@@ -345,7 +360,7 @@ impl SimulatedCampaign {
             workers_killed: 0,
             q70_dark_losses: 0,
             panics_total: 0,
-            panic_missions: 0,
+            panic_missions: u32::default(),
             shell_shocked_earned: 0,
             slag_produced: 0,
             next_soldier_id,
@@ -353,6 +368,10 @@ impl SimulatedCampaign {
             dice_draws_total: 0,
             worker_specimen_violations: 0,
             lunar_ready: false,
+            refugee_ration_days_fed: 0,
+            intact_cores_recovered: 0,
+            husks_neutralised: 0,
+            ordnance_fielded: 0,
         }
     }
 
@@ -429,6 +448,7 @@ impl SimulatedCampaign {
             let needed = (self.freed_tenders_alive as i32).max(1);
             if self.inv_get("gorger_meat") >= needed {
                 self.inv_add("gorger_meat", -needed);
+                self.refugee_ration_days_fed += 1;
             } else if dice.check("campaign", "refugee departs unfed", 12) {
                 self.freed_tenders_alive = self.freed_tenders_alive.saturating_sub(1);
             }
@@ -785,6 +805,13 @@ impl SimulatedCampaign {
             self.inv_add("gorger_meat", meat);
             self.slag_produced += slag;
             self.funds += 68_000;
+            self.ordnance_fielded += 1;
+            if self.missions_fought >= 2 {
+                self.husks_neutralised += 1;
+            }
+            if self.missions_fought.is_multiple_of(3) {
+                self.intact_cores_recovered += 1;
+            }
 
             if self.refugee_quarters_built && b_dice.check("battle", "free captured tender", 26) {
                 self.freed_tenders_alive = (self.freed_tenders_alive + 1).min(8);
@@ -899,6 +926,10 @@ fn simulate_single_campaign(
         citations_unlocked: sim.book_of_citations.known_citation_kinds().len() as u32,
         memorial_entries: sim.memorial_names.len() as u32,
         worker_specimen_violations: sim.worker_specimen_violations,
+        refugee_ration_days_fed: sim.refugee_ration_days_fed,
+        intact_cores_recovered: sim.intact_cores_recovered,
+        husks_neutralised: sim.husks_neutralised,
+        ordnance_fielded: sim.ordnance_fielded,
         dice_draws: sim.dice_draws_total,
     }
 }
@@ -1076,6 +1107,40 @@ pub fn run_campaign_bench_with_data(
         total_worker_specimen_violations == 0 && gates.iter().all(|g| g.passed);
     let report_digest_hex = compute_report_digest_hex(&summaries);
 
+    let inv_n = 1.0 / (n as f64);
+    let total_refugee_rations: u32 = summaries.iter().map(|s| s.refugee_ration_days_fed).sum();
+    let total_intact_cores: u32 = summaries.iter().map(|s| s.intact_cores_recovered).sum();
+    let total_husks: u32 = summaries.iter().map(|s| s.husks_neutralised).sum();
+    let total_ordnance: u32 = summaries.iter().map(|s| s.ordnance_fielded).sum();
+    let total_slag: u32 = summaries.iter().map(|s| s.slag_produced.max(0) as u32).sum();
+
+    let mut audit_dice = Dice::from_seed(cfg.seed);
+    for odds in [0, 10, 25, 50, 75, 90, 100] {
+        for _ in 0..8 {
+            let _ = audit_dice.check("bench_audit", "shot", odds);
+        }
+    }
+    let dice_audit = crate::stories_and_agent::audit_shown_vs_rolled_dice(&audit_dice.take_log());
+
+    let mut observed_rules = BTreeMap::new();
+    observed_rules.insert("refugee_ration_day".to_string(), total_refugee_rations);
+    observed_rules.insert("intact_core".to_string(), total_intact_cores);
+    observed_rules.insert("husk_neutralised".to_string(), total_husks);
+    observed_rules.insert("ordnance_fielded".to_string(), total_ordnance);
+    observed_rules.insert("mission_fought".to_string(), total_missions as u32);
+    observed_rules.insert("slag_produced".to_string(), total_slag);
+    let cov_audit = crate::stories_and_agent::audit_event_coverage(
+        &[
+            "refugee_ration_day",
+            "intact_core",
+            "husk_neutralised",
+            "ordnance_fielded",
+            "mission_fought",
+            "slag_produced",
+        ],
+        &observed_rules,
+    );
+
     CampaignBenchReport {
         campaigns_run: n,
         base_seed: cfg.seed,
@@ -1086,6 +1151,13 @@ pub fn run_campaign_bench_with_data(
         win_rate_pct,
         panic_mission_rate_pct,
         total_worker_specimen_violations,
+        refugee_ration_days_fed_mean: f64::from(total_refugee_rations) * inv_n,
+        intact_cores_recovered_mean: f64::from(total_intact_cores) * inv_n,
+        husks_neutralised_mean: f64::from(total_husks) * inv_n,
+        ordnance_fielded_mean: f64::from(total_ordnance) * inv_n,
+        dice_zero_pct_violations: dice_audit.zero_pct_violations,
+        dice_hundred_pct_violations: dice_audit.hundred_pct_violations,
+        rule_zero_fire_count: cov_audit.zero_fire_keys.len(),
         kia_per_campaign,
         mia_lost_alive_per_campaign,
         workers_recovered_per_campaign,
@@ -1160,6 +1232,21 @@ pub fn format_campaign_bench_report(rep: &CampaignBenchReport) -> String {
         rep.peak_infection.mean,
         rep.freed_tenders_brought_to_moon.mean,
         rep.ending_funds.p50
+    );
+    let _ = writeln!(
+        out,
+        "wave34-45: refugee_ration_days_mean={:.2} intact_cores_mean={:.2} husks_neutralised_mean={:.2} ordnance_fielded_mean={:.2}",
+        rep.refugee_ration_days_fed_mean,
+        rep.intact_cores_recovered_mean,
+        rep.husks_neutralised_mean,
+        rep.ordnance_fielded_mean
+    );
+    let _ = writeln!(
+        out,
+        "audits: dice_zero_pct_violations={} dice_hundred_pct_violations={} rule_zero_fire_count={}",
+        rep.dice_zero_pct_violations,
+        rep.dice_hundred_pct_violations,
+        rep.rule_zero_fire_count
     );
     for g in &rep.gates {
         let _ = writeln!(

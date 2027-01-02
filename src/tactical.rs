@@ -74,6 +74,7 @@ pub struct CreatureStatus {
     pub consumed: bool,
     pub killed_by_explosion: bool,
     pub ordered_to_craft: bool,
+    pub stim_doses_used: u8,
 }
 
 impl CreatureStatus {
@@ -1766,10 +1767,62 @@ impl Battle {
             u.armor = ak.armor.min(255) as u8;
             b.units.push(u);
         }
+        b.spawn_deterministic_husks(
+            campaign_seed ^ (battle_number as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+        );
         b.compute_visibility();
         b.log(format!("DEPLOYED: {}", spec.name), CYAN);
         b.log(if spec.underwater { "DIVE GEAR ON. SURFACE WEAPONS STAY IN THE RACK." } else { "SQUAD DEPLOYED. GOOD HUNTING." }, if spec.underwater { CYAN } else { AMBER });
         b
+    }
+
+    /// Wave 44: Deterministically places `1..=3` `HuskNode` hazards on far-side open ground
+    /// tiles for surface raids, base defenses, and tier >= 2 missions (zero `Dice` draws).
+    pub(crate) fn spawn_deterministic_husks(&mut self, seed: u64) {
+        if self.underwater {
+            return;
+        }
+        let is_base_def = self.mission.name.to_ascii_uppercase().contains("BASE DEFENSE");
+        if !(self.mission.raid || is_base_def || self.mission.tier >= 2) {
+            return;
+        }
+        let count = if self.mission.raid || is_base_def {
+            3usize
+        } else {
+            ((self.mission.tier.saturating_sub(1)) as usize).clamp(1, 3)
+        };
+        let mut h = seed.wrapping_add(0x4855_534B_5F53_4544);
+        let mut placed = 0usize;
+        for attempt in 0..96u64 {
+            if placed >= count {
+                break;
+            }
+            h = h.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1442695040888963407 ^ attempt);
+            let x = 18 + (((h >> 16) % (TW - 20).max(1) as u64) as i32);
+            let y = 2 + (((h >> 32) % (TH - 4).max(1) as u64) as i32);
+            if !in_bounds(x, y) {
+                continue;
+            }
+            if x <= 10 && (8..=17).contains(&y) {
+                continue;
+            }
+            if self.tiles[tile_idx(x, y)].obstacle != 0 {
+                continue;
+            }
+            if self.husk_nodes.iter().any(|n| n.x == x && n.y == y) {
+                continue;
+            }
+            let near_unit = self.units.iter().any(|u| {
+                let dx = u.x.round() as i32 - x;
+                let dy = u.y.round() as i32 - y;
+                dx * dx + dy * dy <= 4
+            });
+            if near_unit {
+                continue;
+            }
+            self.husk_nodes.push(crate::husks_and_civilians::HuskNode::new(x, y));
+            placed += 1;
+        }
     }
 
     pub(super) fn new(g: &mut Game, mut spec: MissionSpec) -> Self {
@@ -2924,6 +2977,7 @@ impl Battle {
         u.tu = new_tu;
         u.stun = new_stun;
         u.morale = new_morale;
+        u.status.stim_doses_used = new_doses;
         Ok(crate::refugee_upkeep_and_stims::CombatStimOutcome {
             new_tu,
             new_stun,
@@ -3303,6 +3357,11 @@ impl Battle {
         }
 
         if side == Side::Player {
+            for h in &mut self.husk_nodes {
+                if !h.neutralised && !h.burst && in_bounds(h.x, h.y) && self.tiles[tile_idx(h.x, h.y)].fire > 0 {
+                    let _ = crate::husks_and_civilians::neutralise_husk_with_spray_or_fire(h);
+                }
+            }
             self.tick_fire_and_smoke_tiles();
         }
 

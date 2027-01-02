@@ -598,6 +598,7 @@ pub struct Game {
     pub last_mission: String,
     pub last_reward: i64,
     pub last_workers_stunned: u32,
+    pub last_civilians_saved: u8,
     pub last_workers_killed: u32,
     /// Lighting pipeline for the battle view; made the first time it is needed.
     pub gfx: Option<gfx::Gfx>,
@@ -706,7 +707,7 @@ impl Game {
             equip_scroll: 0,
             demo: false,
             last_kills: 0, last_lost: 0, last_shots: 0, last_hits: 0, last_mission: String::new(), last_reward: 0,
-            last_workers_stunned: 0, last_workers_killed: 0,
+            last_workers_stunned: 0, last_civilians_saved: 0, last_workers_killed: 0,
             gfx: None, dbg_clock: None, dbg_weather: None, dbg_frametime: false, dbg_biome: None, dbg_site: None, dbg_seed: None, dbg_view: 0, dbg_t: 0.0, dbg_lights: 0, dbg_fx: 0, dbg_give_slag: 0,
             debrief_ui: debrief_ui::DebriefUiState::default(),
             pool: pool::PoolFile::default(),
@@ -1663,14 +1664,22 @@ impl Game {
             }
 
             // Award country activity and reassure funding nation
+            let civs_saved = u32::from(self.last_civilians_saved);
+            self.last_civilians_saved = 0;
             if let Some(s_idx) = site {
-                if let Some(s) = self.sites.get(s_idx) {
-                    if let Some(n_idx) = self.find_nearest_nation(s.lat, s.lon, s.underwater) {
-                        let boost = if s.raid { 280 } else { 130 };
+                if let Some((slat, slon, suw, sraid)) = self.sites.get(s_idx).map(|s| (s.lat, s.lon, s.underwater, s.raid)) {
+                    if let Some(n_idx) = self.find_nearest_nation(slat, slon, suw) {
+                        let boost = if sraid { 280 } else { 130 };
                         self.nations[n_idx].defence_activity += boost;
                         self.nations[n_idx].panic = (self.nations[n_idx].panic - 25).max(0);
                         self.nations[n_idx].satisfaction = (self.nations[n_idx].satisfaction + 15).min(100);
                         self.log(format!("{} DEFENDED: +{} HEARTH ACTIVITY, PANIC REDUCED.", self.nations[n_idx].name, boost), ui::GREEN);
+                    }
+                    if sraid && civs_saved > 0 {
+                        let bonus = apply_raid_evac_satisfaction_bonus(&mut self.nations, slat, slon, civs_saved);
+                        if bonus > 0 {
+                            self.log(format!("RAID EVACUATION: {} CIVILIAN(S) SAVED (+{} SATISFACTION).", civs_saved, bonus), CYAN);
+                        }
                     }
                 }
             }
@@ -2174,6 +2183,11 @@ impl Game {
                             ammo: [60, 60],
                         });
                         self.log("EMPEROR TRANSPORT SUB DELIVERED TO WET DOCK.", AMBER);
+                    }
+                    "NEUTRALISING_SPRAY" | "SKY_FLARE" | "COMBAT_STIM" => {
+                        if let Some((item_name, qty)) = deliver_workshop_ordnance_item(b, bpid.as_str()) {
+                            self.log(format!("{} x{} TRANSFERRED TO ARMORY STORES.", item_name, qty), ui::GREEN);
+                        }
                     }
                     other => {
                         let item_name = bp_def.map(|bp| bp.name).unwrap_or(other);
@@ -4032,6 +4046,46 @@ pub(crate) fn apply_give_slag_to_bases(bases: &mut [Base], amount: i32) {
 
 pub(crate) fn salvage_item_sell_price(name: &str) -> Option<i64> {
     sight_and_detection::complete_salvage_sell_price(name)
+}
+
+/// Wave 44: Applies the raid evacuation satisfaction bonus to the nearest surface Charter nation.
+pub fn apply_raid_evac_satisfaction_bonus(
+    nations: &mut [NationState],
+    lat: f32,
+    lon: f32,
+    evacuated_civilians: u32,
+) -> i32 {
+    if evacuated_civilians == 0 {
+        return 0;
+    }
+    let Some((idx, _)) = nations
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.game == 0)
+        .min_by(|(_, a), (_, b)| {
+            let da = (a.lat - lat).powi(2) + (a.lon - lon).powi(2);
+            let db = (b.lat - lat).powi(2) + (b.lon - lon).powi(2);
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        })
+    else {
+        return 0;
+    };
+    let bonus = crate::husks_and_civilians::evac_raid_nation_bonus(evacuated_civilians);
+    let before = nations[idx].satisfaction;
+    nations[idx].satisfaction = (before + bonus).clamp(0, 100);
+    nations[idx].satisfaction - before
+}
+
+/// Wave 45: Delivers completed ordnance/stim Workshop batches (+2 units each) to base stores.
+pub fn deliver_workshop_ordnance_item(b: &mut Base, bpid: &str) -> Option<(&'static str, i32)> {
+    let (item_name, qty) = match bpid {
+        "NEUTRALISING_SPRAY" => ("NEUTRALISING SPRAY", 2),
+        "SKY_FLARE" => ("SKY FLARE", 2),
+        "COMBAT_STIM" => ("COMBAT STIM", 2),
+        _ => return None,
+    };
+    b.add_item(item_name, qty);
+    Some((item_name, qty))
 }
 
 pub(crate) fn credit_battle_loot_to_base(b: &mut Base, underwater: bool, loot: &tactical::BattleLoot, kills: u32) {

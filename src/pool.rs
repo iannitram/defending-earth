@@ -164,6 +164,156 @@ pub fn default_pool_path() -> Option<PathBuf> {
     )
 }
 
+/// Returns `true` when CLI arguments indicate a headless, benchmark, or debug capture session
+/// where external photo import must be disabled.
+pub fn pool_disabled_for_debug_args(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "--bench"
+                | "--campaign-bench"
+                | "--headless"
+                | "--shot"
+                | "--shots"
+                | "--check"
+                | "--test"
+                | "--debug"
+                | "--soak"
+        )
+    })
+}
+
+/// Resolves the player's external photo import directory (`<user_data_dir>/import`) alongside
+/// `default_pool_path()`, strictly outside the repository and current working directory.
+pub fn default_photo_import_dir() -> Option<PathBuf> {
+    let dir = default_pool_path()?.with_file_name("import");
+    let repo_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cwd = std::env::current_dir().ok();
+    if !dir.is_absolute() || is_inside_dir(&dir, Some(repo_dir)) || is_inside_dir(&dir, cwd.as_deref()) {
+        return None;
+    }
+    Some(dir)
+}
+
+/// Converts the 26 normalized `photo_fit_10c::HeadSliders` values into clamped `FaceSliders`.
+/// Uses `base` only if a value is non-finite.
+pub fn head_sliders_26_to_face_sliders(
+    hs: &crate::photo_fit_10c::HeadSliders,
+    base: &Look,
+) -> crate::head_sliders::FaceSliders {
+    let fallback = crate::head_sliders::FaceSliders::from_look(base);
+    let mut out = crate::head_sliders::FaceSliders::default();
+    for (i, def) in crate::head_sliders::SLIDER_DEFS.iter().enumerate() {
+        let raw = hs.values[i];
+        let v = if raw.is_finite() {
+            raw * def.limit
+        } else {
+            fallback.get(i)
+        };
+        out.set(i, v);
+    }
+    out.clamp_all();
+    out
+}
+
+/// Converts `FaceSliders` back into normalized `[-1.0, 1.0]` `photo_fit_10c::HeadSliders` for
+/// 3D morph silhouette preview rendering.
+pub fn face_sliders_to_head_sliders_26(
+    fs: &crate::head_sliders::FaceSliders,
+) -> crate::photo_fit_10c::HeadSliders {
+    let mut out = crate::photo_fit_10c::HeadSliders::default();
+    for (i, def) in crate::head_sliders::SLIDER_DEFS.iter().enumerate() {
+        let lim = def.limit.max(1e-4);
+        out.values[i] = (fs.get(i) / lim).clamp(-1.0, 1.0);
+    }
+    out
+}
+
+struct ZeroizeBytes(Vec<u8>);
+
+impl Drop for ZeroizeBytes {
+    fn drop(&mut self) {
+        self.0.fill(0);
+    }
+}
+
+const MAX_IMPORT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Scans `dir` in sorted filename order for the first `.png`/`.jpg`/`.jpeg` file `<= 4 MB`,
+/// decodes and fits its facial proportions to 26 `HeadSliders`, immediately zeroizes the raw
+/// file buffer via a `Drop` guard, and returns `(sliders, sanitized_stem)` without retaining
+/// any image bytes or filesystem path.
+pub fn fit_first_portrait_in_dir(
+    dir: &Path,
+    headless_or_debug: bool,
+) -> Result<(crate::photo_fit_10c::HeadSliders, String), &'static str> {
+    if headless_or_debug {
+        return Err("PHOTO IMPORT DISABLED IN HEADLESS/DEBUG MODE");
+    }
+    let repo_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cwd = std::env::current_dir().ok();
+    if is_inside_dir(dir, Some(repo_dir)) || is_inside_dir(dir, cwd.as_deref()) {
+        return Err("IMPORT DIR MUST BE OUTSIDE REPO/CWD");
+    }
+    let entries = std::fs::read_dir(dir).map_err(|_| "IMPORT FOLDER NOT FOUND")?;
+    let mut candidates: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| {
+                        let lo = e.to_ascii_lowercase();
+                        lo == "png" || lo == "jpg" || lo == "jpeg"
+                    })
+                    .unwrap_or(false)
+        })
+        .collect();
+    candidates.sort();
+    let path = candidates.into_iter().next().ok_or("NO PNG/JPG FOUND IN IMPORT DIR")?;
+    let meta = std::fs::metadata(&path).map_err(|_| "FAILED TO STAT PORTRAIT")?;
+    if meta.len() == 0 || meta.len() > MAX_IMPORT_BYTES {
+        return Err("PORTRAIT EXCEEDS 4 MB LIMIT");
+    }
+    let buf = ZeroizeBytes(std::fs::read(&path).map_err(|_| "FAILED TO READ PORTRAIT")?);
+    let fit = crate::photo_fit_10c::fit_portrait_bytes_to_sliders(&buf.0)
+        .map_err(|_| "PORTRAIT DECODE FAILED")?;
+    drop(buf);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| sanitize_pool_text(s, MAX_NAME_LEN))
+        .unwrap_or_else(|| "IMPORT".to_string());
+    Ok((fit.sliders, stem))
+}
+
+/// Renders a compact 26-part 3D-projected morph silhouette preview box using
+/// `photo_fit_10c::build_head_morph_boxes`.
+pub fn draw_head_morph_preview(
+    r: Rect,
+    hs: &crate::photo_fit_10c::HeadSliders,
+    look: &Look,
+    stage: crate::photo_fit_10c::WearStage,
+) {
+    draw_rectangle(r.x, r.y, r.w, r.h, Color { r: 0.014, g: 0.028, b: 0.038, a: 0.94 });
+    draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, Color { a: 0.45, ..CYAN_DIM });
+    let parts = crate::photo_fit_10c::build_head_morph_boxes(hs, look, stage);
+    let cx = r.x + r.w * 0.5;
+    let cy = r.y + r.h * 0.54;
+    let scale = r.h.min(r.w) * 1.95;
+    // Project front-3/4 view (slight perspective from offset[2]).
+    for p in parts {
+        let z_persp = 1.0 / (1.0 - p.offset[2] * 0.65).max(0.5);
+        let pw = (p.size[0] * scale * z_persp).max(1.5);
+        let ph = (p.size[1] * scale * z_persp).max(1.5);
+        let px = cx + p.offset[0] * scale * z_persp - pw * 0.5;
+        let py = cy - p.offset[1] * scale * z_persp - ph * 0.5;
+        let col = Color::new(p.rgba[0], p.rgba[1], p.rgba[2], p.rgba[3].clamp(0.2, 1.0));
+        draw_rectangle(px, py, pw, ph, col);
+        draw_rectangle_lines(px, py, pw, ph, 0.5, Color { r: 0.02, g: 0.06, b: 0.08, a: 0.45 });
+    }
+}
+
 // ---------------------------------------------------------------- JSON SERIALIZATION
 fn gender_to_str(g: Gender) -> &'static str {
     match g {
@@ -904,6 +1054,27 @@ pub fn draw_pool(g: &mut Game) {
             g.ui.text(pr.x, cy, 9.0, TEXT, &line);
             cy += 13.0;
         }
+        cy += 6.0;
+    }
+
+    // Compact 26-part 3D-projected morph silhouette preview (Wave 46)
+    if cy + 88.0 <= right.bottom() - 12.0 {
+        let preview_fs = ps_snapshot
+            .face_sliders
+            .unwrap_or_else(|| crate::head_sliders::FaceSliders::from_look(&ps_snapshot.look));
+        let preview_hs = face_sliders_to_head_sliders_26(&preview_fs);
+        let stage = crate::photo_fit_10c::WearStage::from_history(
+            ps_snapshot.deployments,
+            0,
+            0,
+        );
+        g.ui.label(pr.x, cy + 8.0, 7.5, DIM, "3D MORPH PREVIEW");
+        draw_head_morph_preview(
+            Rect::new(pr.x, cy + 12.0, card_w, 72.0),
+            &preview_hs,
+            &ps_snapshot.look,
+            stage,
+        );
     }
 
     // Right sub-panel: text inputs + favoured ribbon + shared Look controls
@@ -1107,7 +1278,7 @@ pub fn draw_pool(g: &mut Game) {
     ) {
         g.pool_ui.show_face_sliders = !g.pool_ui.show_face_sliders;
     }
-    let dress_btn_r = Rect::new(slider_btn_r.right() + 8.0, right.bottom() - 38.0, 128.0, 28.0);
+    let dress_btn_r = Rect::new(slider_btn_r.right() + 8.0, right.bottom() - 38.0, 118.0, 28.0);
     if button(
         &g.ui,
         dress_btn_r,
@@ -1116,6 +1287,39 @@ pub fn draw_pool(g: &mut Game) {
         true,
     ) {
         g.pool_ui.dress_preview = !g.pool_ui.dress_preview;
+    }
+    let fit_btn_r = Rect::new(dress_btn_r.right() + 8.0, right.bottom() - 38.0, 148.0, 28.0);
+    let cli_args: Vec<String> = std::env::args().collect();
+    let is_dbg = pool_disabled_for_debug_args(&cli_args)
+        || g.dbg_seed.is_some()
+        || g.dbg_clock.is_some()
+        || g.dbg_biome.is_some()
+        || g.dbg_site.is_some()
+        || g.dbg_weather.is_some()
+        || g.dbg_frametime;
+    if button(&g.ui, fit_btn_r, "FIT PHOTO [IMPORT]", Btn::Amber, !is_dbg) {
+        g.pool_ui.active_field = None;
+        match default_photo_import_dir() {
+            Some(dir) => match fit_first_portrait_in_dir(&dir, is_dbg) {
+                Ok((hs, _stem)) => {
+                    let base_look = g.pool.soldiers[sel].look;
+                    let fs = head_sliders_26_to_face_sliders(&hs, &base_look);
+                    g.pool.soldiers[sel].face_sliders = Some(fs);
+                    let _ = save_default_pool(&g.pool);
+                    g.pool_ui.dirty = false;
+                    g.toast("PHOTO FITTED TO 26 SLIDERS (ZERO BYTES KEPT)");
+                }
+                Err(msg) => {
+                    g.pool_warning = Some(msg.to_string());
+                    g.toast(msg);
+                }
+            },
+            None => {
+                let msg = "IMPORT DIR UNAVAILABLE";
+                g.pool_warning = Some(msg.to_string());
+                g.toast(msg);
+            }
+        }
     }
 }
 
@@ -1456,5 +1660,99 @@ mod tests {
         }
         assert_eq!(buf, "WATCHTOWER_ALPHA");
         assert_eq!(buf.len(), 16);
+    }
+
+    fn crc32_test(data: &[u8]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for &b in data {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    }
+
+    fn adler32_test(data: &[u8]) -> u32 {
+        let (mut a, mut b) = (1u32, 0u32);
+        for &x in data {
+            a = (a + x as u32) % 65_521;
+            b = (b + a) % 65_521;
+        }
+        (b << 16) | a
+    }
+
+    fn synth_png_16x16() -> Vec<u8> {
+        let (w, h) = (16usize, 16usize);
+        let mut raw = Vec::with_capacity(h * (1 + w * 3));
+        for y in 0..h {
+            raw.push(0); // filter none
+            for x in 0..w {
+                let skin = (4..12).contains(&x) && (3..14).contains(&y);
+                let px = if skin { [214u8, 172, 144] } else { [32, 28, 26] };
+                raw.extend_from_slice(&px);
+            }
+        }
+        let mut z = vec![0x78u8, 0x01, 0x01];
+        let len = raw.len() as u16;
+        z.extend_from_slice(&len.to_le_bytes());
+        z.extend_from_slice(&(!len).to_le_bytes());
+        z.extend_from_slice(&raw);
+        z.extend_from_slice(&adler32_test(&raw).to_be_bytes());
+
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut push_chunk = |tag: &[u8; 4], data: &[u8]| {
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            let mut body = Vec::with_capacity(4 + data.len());
+            body.extend_from_slice(tag);
+            body.extend_from_slice(data);
+            out.extend_from_slice(&body);
+            out.extend_from_slice(&crc32_test(&body).to_be_bytes());
+        };
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&(w as u32).to_be_bytes());
+        ihdr.extend_from_slice(&(h as u32).to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        push_chunk(b"IHDR", &ihdr);
+        push_chunk(b"IDAT", &z);
+        push_chunk(b"IEND", &[]);
+        out
+    }
+
+    #[test]
+    fn wave_46_photo_import_refuses_headless_fits_png_and_retains_zero_bytes() {
+        assert!(pool_disabled_for_debug_args(&["defending-earth".to_string(), "--bench".to_string()]));
+        assert!(!pool_disabled_for_debug_args(&["defending-earth".to_string()]));
+
+        let tmp = std::env::temp_dir().join(format!("de_w46_import_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let png_path = tmp.join("a_test_portrait.png");
+        std::fs::write(&png_path, synth_png_16x16()).unwrap();
+
+        // Headless/debug refusal
+        assert!(fit_first_portrait_in_dir(&tmp, true).is_err());
+
+        // Normal fit returns 26 clamped sliders & sanitized stem
+        let (hs, stem) = fit_first_portrait_in_dir(&tmp, false).expect("fit synthetic png");
+        assert_eq!(stem, "a_test_portrait");
+        assert!(hs.values.iter().all(|v| v.is_finite() && (-1.0..=1.0).contains(v)));
+
+        // Convert to FaceSliders and round-trip into PoolFile JSON verifying zero image retention
+        let mut rng = crate::data::Rng::new(77);
+        let mut pool = PoolFile::default();
+        let mut ps = PoolSoldier::new_random(1, &mut rng);
+        let fs = head_sliders_26_to_face_sliders(&hs, &ps.look);
+        ps.face_sliders = Some(fs);
+        pool.soldiers.push(ps);
+        let json = pool_to_json(&pool);
+        assert!(!json.contains("a_test_portrait"));
+        assert!(!json.contains("PNG"));
+        assert!(json.contains("face_sliders"));
+
+        let round = face_sliders_to_head_sliders_26(&fs);
+        assert!(round.values.iter().all(|v| v.is_finite() && (-1.0..=1.0).contains(v)));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

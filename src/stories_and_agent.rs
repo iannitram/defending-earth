@@ -205,6 +205,11 @@ pub enum AgentOrder {
     Shoot { unit: usize, target: usize, mode: &'static str },
     Overwatch { unit: usize },
     Throw { unit: usize, x: i32, y: i32, smoke: bool },
+    Flare { unit: usize, x: i32, y: i32 },
+    Spray { unit: usize, x: i32, y: i32 },
+    Mine { unit: usize, x: i32, y: i32 },
+    Stim { unit: usize },
+    Evac { civilian: usize },
     Withdraw,
     EndTurn,
     Quit,
@@ -247,6 +252,27 @@ pub fn parse_agent_order(line: &str) -> Result<AgentOrder, String> {
             x: p[2].parse().map_err(|_| "bad x")?,
             y: p[3].parse().map_err(|_| "bad y")?,
             smoke: matches!(p.get(4).map(|s| s.to_ascii_lowercase()).as_deref(), Some("smoke")),
+        }),
+        "flare" if p.len() == 4 => Ok(AgentOrder::Flare {
+            unit: p[1].parse().map_err(|_| "bad unit")?,
+            x: p[2].parse().map_err(|_| "bad x")?,
+            y: p[3].parse().map_err(|_| "bad y")?,
+        }),
+        "spray" if p.len() == 4 => Ok(AgentOrder::Spray {
+            unit: p[1].parse().map_err(|_| "bad unit")?,
+            x: p[2].parse().map_err(|_| "bad x")?,
+            y: p[3].parse().map_err(|_| "bad y")?,
+        }),
+        "mine" if p.len() == 4 => Ok(AgentOrder::Mine {
+            unit: p[1].parse().map_err(|_| "bad unit")?,
+            x: p[2].parse().map_err(|_| "bad x")?,
+            y: p[3].parse().map_err(|_| "bad y")?,
+        }),
+        "stim" if p.len() == 2 => Ok(AgentOrder::Stim {
+            unit: p[1].parse().map_err(|_| "bad unit")?,
+        }),
+        "evac" if p.len() == 2 => Ok(AgentOrder::Evac {
+            civilian: p[1].parse().map_err(|_| "bad civilian")?,
         }),
         _ => Err("unknown order".into()),
     }
@@ -392,6 +418,26 @@ mod tests {
         assert_eq!(
             parse_agent_order("shoot 0 5 aimed").unwrap(),
             AgentOrder::Shoot { unit: 0, target: 5, mode: "aim" }
+        );
+        assert_eq!(
+            parse_agent_order("flare 0 12 14").unwrap(),
+            AgentOrder::Flare { unit: 0, x: 12, y: 14 }
+        );
+        assert_eq!(
+            parse_agent_order("spray 1 8 9").unwrap(),
+            AgentOrder::Spray { unit: 1, x: 8, y: 9 }
+        );
+        assert_eq!(
+            parse_agent_order("mine 2 5 6").unwrap(),
+            AgentOrder::Mine { unit: 2, x: 5, y: 6 }
+        );
+        assert_eq!(
+            parse_agent_order("stim 0").unwrap(),
+            AgentOrder::Stim { unit: 0 }
+        );
+        assert_eq!(
+            parse_agent_order("evac 7").unwrap(),
+            AgentOrder::Evac { civilian: 7 }
         );
         assert_eq!(audit_shown_vs_rolled_dice(&[pr(0, true), pr(100, false)]).zero_pct_violations, 1);
         let mut m = BTreeMap::new();
