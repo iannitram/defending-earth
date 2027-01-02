@@ -6,7 +6,7 @@ Every name in the game and what it is for. All of them are this project's own.
 The code is the authority for spelling; this file is the readable list. When a
 name changes in `src/`, change it here in the same edit.
 
-Last matched to the code on 2027-01-01 (Waves 23–32). This file lists the names shown on
+Last matched to the code on 2027-01-01 (Waves 33–42). This file lists the names shown on
 screen. Some labels inside the code still use older words (`lattice`,
 `electrolyte`, `psi_strength`, `PsiDamper`, `PsiWing`, `DerivedBattery`, and
 research ids such as `LATTICE`, `LATTICE_CARRIER`, `ELECTROLYTE`, `PSI_WING`,
@@ -151,6 +151,11 @@ Both item tables hold 80 fixed slots; unused slots are named `RESERVED`.
 |---|---|---|
 | SMOKE GRENADE | Land | Thrown smoke |
 | TRIP MINE | Land | Placed charge set off by movement |
+| NEUTRALISING SPRAY | Land | Buffered reagent canister that quenches Glow pools, fire and live Husks |
+| SKY FLARE | Land | Parachute flare shell illuminating a 13-square radius for 4 turns |
+| COMBAT STIM | Land | Metered field auto-injector clearing stun shock and restoring time units |
+| BROODER CUBE CORE | Land | Intact core recovered from a working Brooder felled without blast overkill |
+| LATHE SPHERE CORE | Land | Intact core sphere recovered from a working Lathe felled without blast overkill |
 | HANDHELD RADAR | Land | Short-range movement detector |
 | HANDHELD SONAR | Sea | The same, underwater |
 | TRAUMA KIT | Both | Healing item |
@@ -170,6 +175,7 @@ for a carried smoke grenade) and `EMPTY COMPARTMENT`.
 |---|---|---|---|
 | SPINE | — | LANDFALL | The printed frame under every creature and hull, cut from their wrecks and their dead. Structure material |
 | GLOW | — | LANDFALL | The shining fluid every enemy machine runs on, gathered from the pools they leave. Power material and Adapted craft fuel |
+| SLAG | — | LANDFALL | Dense mineral residue refined inside fed Mauls and Cinders; high-value salvage and late-war Derived feedstock |
 | NACRE PLATE | NACRE | UNDERTOW | The layered shell the sea-going builds grow in place of Spine. Structure material |
 | LIVE BRINE | BRINE | UNDERTOW | The sea match for Glow; stays charged only while cold and dark. Power material and Adapted craft fuel |
 | JET FUEL | — | LANDFALL | Fuel for Issue aircraft |
@@ -193,6 +199,9 @@ BRINE (SEA).
 | 3 | DIVE RIG | Issue | Chest plate and twin rebreather bottles |
 | 4 | NACRE DIVE RIG | Adapted | The dive rig with nacre plate over it |
 | 5 | DEEP FRAME | Derived | Powered pressure suit grown in nacre |
+| 6 | TENDER HARNESS | Adapted | Canvas and cut-Spine harness tailored for a freed Tender (`ARMORS[6]`) |
+| 7 | LASH HARNESS | Adapted | Segmented trunk and recoil-brace harness tailored for a freed Lash (`ARMORS[7]`) |
+| 8 | REGENT HARNESS | Derived | Mantle collar-shield and resonator harness tailored for a freed Regent (`ARMORS[8]`) |
 
 DEEP FRAME THRUST PACK is the workshop upgrade that adds a guided thrust pack
 and trim fins to the Deep Frame.
