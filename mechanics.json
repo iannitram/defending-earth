@@ -3776,6 +3776,50 @@
       },
       "unit": "turns / sliders / m*s^-2",
       "source": "src/husks_and_civilians.rs, src/photo_fit_10c.rs, src/craft_and_lunar_scene.rs, src/skill_bots.rs"
+    },
+    {
+      "name": "Live tactical ordnance hotkeys, stim doses, husks, raid evac & Workshop batches (Waves 43\u201352)",
+      "group": "tactical, ordnance, medical, husks, campaign, visuals",
+      "value": {
+        "sky_flare_hotkey": "Y",
+        "sky_flare_tu": 14,
+        "sky_flare_radius_sq": 13,
+        "sky_flare_duration_turns": 4,
+        "neutralising_spray_hotkey": "U",
+        "neutralising_spray_tu": 8,
+        "trip_mine_hotkey": "M",
+        "trip_mine_place_tu": 12,
+        "trip_mine_power_he": 70,
+        "combat_stim_hotkey": "J",
+        "combat_stim_tu_cost": 10,
+        "combat_stim_net_tu": 16,
+        "combat_stim_stun_clear": 24,
+        "combat_stim_morale_gain": 12,
+        "combat_stim_overdose_stun": 6,
+        "combat_stim_max_doses": 3,
+        "husk_hp": 32,
+        "husk_armor": 10,
+        "husk_burst_radius_sq": 2,
+        "husk_choke_stun": 18,
+        "raid_evac_satisfaction_per_civilian": 15,
+        "raid_evac_satisfaction_cap": 100,
+        "workshop_ordnance_batch_yield": 2,
+        "workshop_ordnance_blueprints": [
+          "NEUTRALISING_SPRAY",
+          "SKY_FLARE",
+          "COMBAT_STIM"
+        ],
+        "agent_play_added_orders": [
+          "flare",
+          "spray",
+          "mine",
+          "stim",
+          "evac"
+        ],
+        "mb_max_vertices": 60000
+      },
+      "unit": "TU / HP / satisfaction / count",
+      "source": "src/ordnance_and_cores.rs, src/refugee_upkeep_and_stims.rs, src/husks_and_civilians.rs, src/lib.rs, src/tactical/actions.rs, src/creatures_vis.rs"
     }
   ]
 }

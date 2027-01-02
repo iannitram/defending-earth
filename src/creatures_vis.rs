@@ -235,6 +235,52 @@ pub fn buried_dust_wisp_alpha(time_s: f32) -> f32 {
     }
 }
 
+/// Second-pass silhouette and material constraints codified from
+/// `source_assets/blender/creatures/VERDICTS.md` (Wave 51).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CreatureSecondPassRules {
+    pub kind: usize,
+    /// Minimum limb read thickness in metres from the tactical camera (Regent >= 0.10 m).
+    pub min_limb_thickness_m: f32,
+    /// Minimum PBR matte roughness floor (Lash >= 0.78 to avoid shiny reptile hide).
+    pub matte_roughness_min: f32,
+    /// Tender: rounded asymmetric sensory plate, no avian beak.
+    pub non_beak_head_plate: bool,
+    /// Gorger: beveled dry-riverbed stone slab read.
+    pub stone_beveled_plates: bool,
+    /// Kite: organic tensioned membrane with curved wing spars (no straight metal struts).
+    pub curved_wing_spars: bool,
+    /// Bloat: off-center pale seam, zero central cyclops eye.
+    pub asymmetric_non_eye_patch: bool,
+    /// Maul: asymmetric collar lens & stake (no sword-hilt crossguard).
+    pub asymmetric_collar_lens_stake: bool,
+    /// Optional strict bounding-side cap in metres (Cinder <= 1.00 m across all growth 0..=255).
+    pub max_side_cap_m: Option<f32>,
+}
+
+/// Returns the second-pass `VERDICTS.md` visual rules for any active surface creature `kind`.
+pub fn creature_second_pass_rules(kind: usize) -> Option<CreatureSecondPassRules> {
+    if !ACTIVE_SURFACE_CREATURE_KINDS.contains(&kind) {
+        return None;
+    }
+    let (min_limb_thickness_m, matte_roughness_min) = match kind {
+        4 => (0.10, 0.55), // Regent: >= 10 cm minimum leg read
+        2 => (0.06, 0.78), // Lash: matte botanical hide >= 0.78
+        _ => (0.05, 0.55),
+    };
+    Some(CreatureSecondPassRules {
+        kind,
+        min_limb_thickness_m,
+        matte_roughness_min,
+        non_beak_head_plate: kind == 0,
+        stone_beveled_plates: kind == 7,
+        curved_wing_spars: kind == 1,
+        asymmetric_non_eye_patch: kind == 9,
+        asymmetric_collar_lens_stake: kind == 3,
+        max_side_cap_m: if kind == 10 { Some(1.00) } else { None },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,5 +313,43 @@ mod tests {
             resolve_creature_pose(true, false, false, 2, true, false),
             CreaturePose::WorkExposed
         );
+    }
+
+    #[test]
+    fn wave_51_second_pass_verdict_rules_and_cinder_cap() {
+        let tender = creature_second_pass_rules(0).unwrap();
+        assert!(tender.non_beak_head_plate);
+
+        let kite = creature_second_pass_rules(1).unwrap();
+        assert!(kite.curved_wing_spars);
+
+        let lash_spec = surface_creature_visual_spec(2).unwrap();
+        let lash = creature_second_pass_rules(2).unwrap();
+        assert!(lash.matte_roughness_min >= 0.78);
+        assert!(lash_spec.has_foliage_clumps);
+
+        let maul = creature_second_pass_rules(3).unwrap();
+        assert!(maul.asymmetric_collar_lens_stake);
+
+        let regent = creature_second_pass_rules(4).unwrap();
+        assert!(regent.min_limb_thickness_m >= 0.10);
+
+        let gorger = creature_second_pass_rules(7).unwrap();
+        assert!(gorger.stone_beveled_plates);
+
+        let bloat = creature_second_pass_rules(9).unwrap();
+        assert!(bloat.asymmetric_non_eye_patch);
+
+        let cinder = creature_second_pass_rules(10).unwrap();
+        assert_eq!(cinder.max_side_cap_m, Some(1.00));
+        for g in 0u8..=255 {
+            assert!(
+                cinder_side_m(g) <= 1.00 + 1e-6,
+                "cinder growth {} exceeded 1.00 m cap: {}",
+                g,
+                cinder_side_m(g)
+            );
+        }
+        assert!(creature_second_pass_rules(RESERVED_TRESTLE_KIND).is_none());
     }
 }
